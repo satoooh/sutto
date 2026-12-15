@@ -1,0 +1,73 @@
+/* App Menu */
+"menu.app.about" = "Sutto について";
+"menu.app.hide" = "Sutto を隠す";
+"menu.app.hideOthers" = "ほかを隠す";
+"menu.app.showAll" = "すべてを表示";
+"menu.app.quit" = "Sutto を終了";
+
+/* File Menu */
+"menu.file" = "ファイル";
+"menu.file.new" = "新規";
+"menu.file.open" = "開く…";
+"menu.file.close" = "閉じる";
+"menu.file.save" = "保存";
+"menu.file.saveAs" = "別名で保存…";
+"menu.file.revert" = "保存した状態に戻す";
+
+/* Edit Menu */
+"menu.edit" = "編集";
+"menu.edit.undo" = "取り消す";
+"menu.edit.redo" = "やり直す";
+"menu.edit.cut" = "カット";
+"menu.edit.copy" = "コピー";
+"menu.edit.paste" = "ペースト";
+"menu.edit.selectAll" = "すべてを選択";
+"menu.edit.find" = "検索…";
+"menu.edit.findAndReplace" = "検索と置換…";
+"menu.edit.findNext" = "次を検索";
+"menu.edit.findPrevious" = "前を検索";
+
+/* View Menu */
+"menu.view" = "表示";
+"menu.view.togglePreview" = "プレビューを切り替え";
+"menu.view.toggleSplit" = "分割表示を切り替え";
+"menu.view.previewAsMarkdown" = "Markdown としてプレビュー";
+"menu.view.zoomIn" = "拡大";
+"menu.view.zoomOut" = "縮小";
+"menu.view.actualSize" = "実際のサイズ";
+"menu.view.extensions" = "拡張機能";
+"menu.view.ext.alerts" = "GitHub Alerts";
+"menu.view.ext.math" = "TeX 数式 (KaTeX)";
+"menu.view.ext.mermaid" = "Mermaid 図";
+
+/* Window Menu */
+"menu.window" = "ウインドウ";
+"menu.window.minimize" = "しまう";
+"menu.window.zoom" = "拡大/縮小";
+"menu.window.bringAllToFront" = "すべてを手前に移動";
+
+/* Toolbar */
+"toolbar.mode.edit" = "編集";
+"toolbar.mode.split" = "分割";
+"toolbar.mode.preview" = "プレビュー";
+"toolbar.mode.label" = "表示モード";
+"toolbar.mode.tooltip" = "編集・分割 (⇧⌘R)・プレビュー (⌘R) を切り替え";
+
+/* Document & Save Panel */
+"doc.untitled" = "名称未設定";
+"save.format.label" = "形式:";
+"save.format.markdown" = "Markdown (.md)";
+"save.format.plainText" = "プレーンテキスト (.txt)";
+
+/* Alerts */
+"alert.external.missing.title" = "このファイルは別のアプリによって移動または削除されました。";
+"alert.external.missing.info" = "編集内容を保存するには「別名で保存…」を、編集を続けるには「キャンセル」を選んでください。";
+"alert.external.changed.title" = "このファイルは別のアプリによって変更されました。";
+"alert.external.changed.info" = "このまま保存すると Sutto 以外での変更が上書きされます。操作を選んでください。";
+"alert.button.cancel" = "キャンセル";
+"alert.button.saveAs" = "別名で保存…";
+"alert.button.reload" = "変更を破棄して再読み込み";
+"alert.writeFailed.title" = "ファイルを保存できませんでした。";
+"alert.writeFailed.relocated" = "%@\n\n編集中の内容はエディタに残っています。元のファイルは次の場所に移動されました:\n%@";
+"alert.writeFailed.intact" = "%@\n\n元のファイルと編集中の内容は変更されていません。別の場所に保存できます。";
+"preview.copyCode" = "コードをコピー";

@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          uname -m
+          swift --version
+
+      - name: Run unit tests
+        run: swift test
+
+      - name: Build Release Sutto.app and verify asset checksums
+        run: bash scripts/build-app.sh 1.1.0-ci
+
+      - name: Run C Markdown renderer microbenchmark
+        run: swift run -c release SuttoBench

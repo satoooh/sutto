@@ -55,6 +55,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     private let benchPreviewMode: Bool
     private let benchExtensionsMode: Bool
     private let benchToggle50Mode: Bool
+    private let benchTypingMode: Bool
+    private let benchE2EGUIMode: Bool
+    private let captureScreenshotsDir: String?
     private let processStartTimeNs: UInt64
     private let settingsStore = ExtensionSettingsStore()
 
@@ -64,6 +67,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         benchPreviewMode: Bool,
         benchExtensionsMode: Bool,
         benchToggle50Mode: Bool,
+        benchTypingMode: Bool = false,
+        benchE2EGUIMode: Bool = false,
+        captureScreenshotsDir: String? = nil,
         processStartTimeNs: UInt64
     ) {
         self.benchLaunchMode = benchLaunchMode
@@ -71,6 +77,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         self.benchPreviewMode = benchPreviewMode
         self.benchExtensionsMode = benchExtensionsMode
         self.benchToggle50Mode = benchToggle50Mode
+        self.benchTypingMode = benchTypingMode
+        self.benchE2EGUIMode = benchE2EGUIMode
+        self.captureScreenshotsDir = captureScreenshotsDir
         self.processStartTimeNs = processStartTimeNs
         super.init()
     }
@@ -118,6 +127,30 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             runExtensionsLiveVerification()
         } else if benchToggle50Mode {
             runToggle50AndIdleCPUBenchmark()
+        } else if benchTypingMode {
+            if let doc = NSDocumentController.shared.documents.first as? SuttoDocument,
+               let wc = doc.windowControllers.first as? SuttoWindowController
+            {
+                BenchAndCaptureRunner.runTypingLatencyBenchmark(windowController: wc)
+            } else {
+                exit(1)
+            }
+        } else if benchE2EGUIMode {
+            if let doc = NSDocumentController.shared.documents.first as? SuttoDocument,
+               let wc = doc.windowControllers.first as? SuttoWindowController
+            {
+                BenchAndCaptureRunner.runGUIEndToEndVerification(document: doc, windowController: wc)
+            } else {
+                exit(1)
+            }
+        } else if let outDir = captureScreenshotsDir {
+            if let doc = NSDocumentController.shared.documents.first as? SuttoDocument,
+               let wc = doc.windowControllers.first as? SuttoWindowController
+            {
+                BenchAndCaptureRunner.runScreenshotCapture(outputDirectory: outDir, document: doc, windowController: wc)
+            } else {
+                exit(1)
+            }
         } else {
             NSApp.activate(ignoringOtherApps: true)
             if benchMemoryMode {
@@ -126,7 +159,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
                     let mib = Double(footprintBytes) / (1024.0 * 1024.0)
                     print(String(format: "SUTTO_MEMORY_FOOTPRINT bytes=%llu mib=%.2f", footprintBytes, mib))
                     fflush(stdout)
-                    NSApp.terminate(nil)
+                    exit(0)
                 }
             }
         }
@@ -195,7 +228,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     }
 
     private func restoreRecoveryDraftsIfNeeded() {
-        guard !hasRestoredRecoveryDrafts, !benchLaunchMode, !benchMemoryMode, !benchPreviewMode, !benchExtensionsMode, !benchToggle50Mode else { return }
+        let isAutomatedMode = benchLaunchMode || benchMemoryMode || benchPreviewMode
+            || benchExtensionsMode || benchToggle50Mode || benchTypingMode
+            || benchE2EGUIMode || (captureScreenshotsDir != nil)
+        guard !hasRestoredRecoveryDrafts, !isAutomatedMode else { return }
         hasRestoredRecoveryDrafts = true
 
         let store = RecoveryDraftStore(directoryURL: RecoveryDraftStore.defaultDirectoryURL())
@@ -259,7 +295,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         ```
 
         """
-        var text = "# Sutto 100 KiB Benchmark\n\n"
+        var text = "# Sutto 100 KiB Benchmark\n\nIntro paragraph for single-block DOM patch test.\n\n"
         while text.utf8.count < 102_400 {
             text.append(sampleUnit)
         }
@@ -538,74 +574,75 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
 
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "About Sutto", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: L10n.tr("menu.app.about", fallback: "About Sutto"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Hide Sutto", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        let hideOthers = appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: L10n.tr("menu.app.hide", fallback: "Hide Sutto"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = appMenu.addItem(withTitle: L10n.tr("menu.app.hideOthers", fallback: "Hide Others"), action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
         hideOthers.keyEquivalentModifierMask = [.command, .option]
-        appMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: L10n.tr("menu.app.showAll", fallback: "Show All"), action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit Sutto", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: L10n.tr("menu.app.quit", fallback: "Quit Sutto"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 
         let fileMenuItem = NSMenuItem()
-        let fileMenu = NSMenu(title: "File")
-        fileMenu.addItem(withTitle: "New", action: #selector(NSDocumentController.newDocument(_:)), keyEquivalent: "n")
-        fileMenu.addItem(withTitle: "Open…", action: #selector(NSDocumentController.openDocument(_:)), keyEquivalent: "o")
+        let fileMenu = NSMenu(title: L10n.tr("menu.file", fallback: "File"))
+        fileMenu.addItem(withTitle: L10n.tr("menu.file.new", fallback: "New"), action: #selector(NSDocumentController.newDocument(_:)), keyEquivalent: "n")
+        fileMenu.addItem(withTitle: L10n.tr("menu.file.open", fallback: "Open…"), action: #selector(NSDocumentController.openDocument(_:)), keyEquivalent: "o")
         fileMenu.addItem(.separator())
-        fileMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        fileMenu.addItem(withTitle: "Save", action: #selector(NSDocument.save(_:)), keyEquivalent: "s")
-        let saveAsItem = fileMenu.addItem(withTitle: "Save As…", action: #selector(NSDocument.saveAs(_:)), keyEquivalent: "S")
+        fileMenu.addItem(withTitle: L10n.tr("menu.file.close", fallback: "Close"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        fileMenu.addItem(withTitle: L10n.tr("menu.file.save", fallback: "Save"), action: #selector(NSDocument.save(_:)), keyEquivalent: "s")
+        let saveAsItem = fileMenu.addItem(withTitle: L10n.tr("menu.file.saveAs", fallback: "Save As…"), action: #selector(NSDocument.saveAs(_:)), keyEquivalent: "S")
         saveAsItem.keyEquivalentModifierMask = [.command, .shift]
-        fileMenu.addItem(withTitle: "Revert to Saved", action: #selector(NSDocument.revertToSaved(_:)), keyEquivalent: "")
+        fileMenu.addItem(withTitle: L10n.tr("menu.file.revert", fallback: "Revert to Saved"), action: #selector(NSDocument.revertToSaved(_:)), keyEquivalent: "")
         fileMenuItem.submenu = fileMenu
         mainMenu.addItem(fileMenuItem)
 
         let editMenuItem = NSMenuItem()
-        let editMenu = NSMenu(title: "Edit")
-        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
-        let redoItem = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        let editMenu = NSMenu(title: L10n.tr("menu.edit", fallback: "Edit"))
+        editMenu.addItem(withTitle: L10n.tr("menu.edit.undo", fallback: "Undo"), action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = editMenu.addItem(withTitle: L10n.tr("menu.edit.redo", fallback: "Redo"), action: Selector(("redo:")), keyEquivalent: "Z")
         redoItem.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: L10n.tr("menu.edit.cut", fallback: "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: L10n.tr("menu.edit.copy", fallback: "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: L10n.tr("menu.edit.paste", fallback: "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: L10n.tr("menu.edit.selectAll", fallback: "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenu.addItem(.separator())
 
-        let findItem = editMenu.addItem(withTitle: "Find…", action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "f")
+        let findItem = editMenu.addItem(withTitle: L10n.tr("menu.edit.find", fallback: "Find…"), action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "f")
         findItem.tag = Int(NSTextFinder.Action.showFindInterface.rawValue)
-        let replaceItem = editMenu.addItem(withTitle: "Find and Replace…", action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "f")
+        let replaceItem = editMenu.addItem(withTitle: L10n.tr("menu.edit.findAndReplace", fallback: "Find and Replace…"), action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "f")
         replaceItem.keyEquivalentModifierMask = [.command, .option]
         replaceItem.tag = Int(NSTextFinder.Action.showReplaceInterface.rawValue)
-        let findNext = editMenu.addItem(withTitle: "Find Next", action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "g")
+        let findNext = editMenu.addItem(withTitle: L10n.tr("menu.edit.findNext", fallback: "Find Next"), action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "g")
         findNext.tag = Int(NSTextFinder.Action.nextMatch.rawValue)
-        let findPrev = editMenu.addItem(withTitle: "Find Previous", action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "G")
+        let findPrev = editMenu.addItem(withTitle: L10n.tr("menu.edit.findPrevious", fallback: "Find Previous"), action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "G")
         findPrev.keyEquivalentModifierMask = [.command, .shift]
         findPrev.tag = Int(NSTextFinder.Action.previousMatch.rawValue)
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
 
         let viewMenuItem = NSMenuItem()
-        let viewMenu = NSMenu(title: "View")
-        viewMenu.addItem(withTitle: "Toggle Preview", action: #selector(SuttoWindowController.togglePreview(_:)), keyEquivalent: "r")
-        let splitItem = viewMenu.addItem(withTitle: "Toggle Split View", action: #selector(SuttoWindowController.toggleSplitView(_:)), keyEquivalent: "R")
+        let viewMenu = NSMenu(title: L10n.tr("menu.view", fallback: "View"))
+        viewMenu.addItem(withTitle: L10n.tr("menu.view.togglePreview", fallback: "Toggle Preview"), action: #selector(SuttoWindowController.togglePreview(_:)), keyEquivalent: "r")
+        let splitItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.toggleSplit", fallback: "Toggle Split View"), action: #selector(SuttoWindowController.toggleSplitView(_:)), keyEquivalent: "R")
         splitItem.keyEquivalentModifierMask = [.command, .shift]
-        viewMenu.addItem(withTitle: "Preview as Markdown", action: #selector(SuttoWindowController.togglePreviewAsMarkdown(_:)), keyEquivalent: "")
+        viewMenu.addItem(withTitle: L10n.tr("menu.view.previewAsMarkdown", fallback: "Preview as Markdown"), action: #selector(SuttoWindowController.togglePreviewAsMarkdown(_:)), keyEquivalent: "")
         viewMenu.addItem(.separator())
-        viewMenu.addItem(withTitle: "Zoom In", action: #selector(SuttoWindowController.zoomIn(_:)), keyEquivalent: "+")
-        viewMenu.addItem(withTitle: "Zoom Out", action: #selector(SuttoWindowController.zoomOut(_:)), keyEquivalent: "-")
-        viewMenu.addItem(withTitle: "Actual Size", action: #selector(SuttoWindowController.resetZoom(_:)), keyEquivalent: "0")
+        viewMenu.addItem(withTitle: L10n.tr("menu.view.zoomIn", fallback: "Zoom In"), action: #selector(SuttoWindowController.zoomIn(_:)), keyEquivalent: "+")
+        viewMenu.addItem(withTitle: L10n.tr("menu.view.zoomOut", fallback: "Zoom Out"), action: #selector(SuttoWindowController.zoomOut(_:)), keyEquivalent: "-")
+        viewMenu.addItem(withTitle: L10n.tr("menu.view.actualSize", fallback: "Actual Size"), action: #selector(SuttoWindowController.resetZoom(_:)), keyEquivalent: "0")
         if MarkdownPreviewController.hasBundledExtensionsDirectory() {
             viewMenu.addItem(.separator())
-            let extMenuItem = NSMenuItem(title: "Extensions", action: nil, keyEquivalent: "")
-            let extMenu = NSMenu(title: "Extensions")
-            let alertsItem = extMenu.addItem(withTitle: "GitHub Alerts", action: #selector(toggleGitHubAlertsExtension(_:)), keyEquivalent: "")
+            let extTitle = L10n.tr("menu.view.extensions", fallback: "Extensions")
+            let extMenuItem = NSMenuItem(title: extTitle, action: nil, keyEquivalent: "")
+            let extMenu = NSMenu(title: extTitle)
+            let alertsItem = extMenu.addItem(withTitle: L10n.tr("menu.view.ext.alerts", fallback: "GitHub Alerts"), action: #selector(toggleGitHubAlertsExtension(_:)), keyEquivalent: "")
             alertsItem.target = self
-            let mathItem = extMenu.addItem(withTitle: "TeX Math (KaTeX)", action: #selector(toggleTeXMathExtension(_:)), keyEquivalent: "")
+            let mathItem = extMenu.addItem(withTitle: L10n.tr("menu.view.ext.math", fallback: "TeX Math (KaTeX)"), action: #selector(toggleTeXMathExtension(_:)), keyEquivalent: "")
             mathItem.target = self
-            let mermaidItem = extMenu.addItem(withTitle: "Mermaid Diagrams", action: #selector(toggleMermaidExtension(_:)), keyEquivalent: "")
+            let mermaidItem = extMenu.addItem(withTitle: L10n.tr("menu.view.ext.mermaid", fallback: "Mermaid Diagrams"), action: #selector(toggleMermaidExtension(_:)), keyEquivalent: "")
             mermaidItem.target = self
             extMenuItem.submenu = extMenu
             viewMenu.addItem(extMenuItem)
@@ -615,11 +652,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         mainMenu.addItem(viewMenuItem)
 
         let windowMenuItem = NSMenuItem()
-        let windowMenu = NSMenu(title: "Window")
-        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        let windowMenu = NSMenu(title: L10n.tr("menu.window", fallback: "Window"))
+        windowMenu.addItem(withTitle: L10n.tr("menu.window.minimize", fallback: "Minimize"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: L10n.tr("menu.window.zoom", fallback: "Zoom"), action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         windowMenu.addItem(.separator())
-        windowMenu.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        windowMenu.addItem(withTitle: L10n.tr("menu.window.bringAllToFront", fallback: "Bring All to Front"), action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)
 

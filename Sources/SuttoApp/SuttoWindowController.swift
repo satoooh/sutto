@@ -14,6 +14,35 @@ private enum PipelineCommand: Sendable {
     case deactivate
 }
 
+private final class SuttoSplitView: NSSplitView {
+    override var dividerThickness: CGFloat { 1.0 }
+
+    override var dividerColor: NSColor {
+        SuttoTheme.hairlineSeparator
+    }
+}
+
+private final class DropHighlightOverlayView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        autoresizingMask = [.width, .height]
+        layer?.cornerRadius = 8
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 2
+        layer?.opacity = 0
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+}
+
 @MainActor
 public final class SuttoWindowController: NSWindowController, NSTextViewDelegate, NSWindowDelegate, NSToolbarDelegate, NSSplitViewDelegate, NSMenuItemValidation {
     public let textView: SuttoTextView
@@ -23,7 +52,8 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     private let editorScrollView: NSScrollView
     private let previewHostView: NSView
     private var plainTextReadView: PlainTextReadView?
-    private let modeSegmentedControl: NSSegmentedControl
+    private let modeControl: SuttoModeControl
+    private let dropOverlayView: DropHighlightOverlayView
 
     private let pipeline: PreviewPipeline
     private let commandContinuation: AsyncStream<PipelineCommand>.Continuation
@@ -57,22 +87,25 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         window.titleVisibility = .visible
         window.titlebarAppearsTransparent = false
         window.toolbarStyle = .unifiedCompact
+        window.backgroundColor = SuttoTheme.canvasBackground
         window.isRestorable = false
         window.center()
 
-        let splitView = NSSplitView(frame: contentRect)
+        let splitView = SuttoSplitView(frame: contentRect)
         splitView.isVertical = true
         splitView.dividerStyle = .thin
         splitView.autoresizingMask = [.width, .height]
+        splitView.wantsLayer = true
 
         let editorScrollView = NSScrollView(frame: contentRect)
         editorScrollView.hasVerticalScroller = true
         editorScrollView.hasHorizontalScroller = false
         editorScrollView.autohidesScrollers = true
+        editorScrollView.scrollerStyle = .overlay
         editorScrollView.borderType = .noBorder
         editorScrollView.autoresizingMask = [.width, .height]
         editorScrollView.drawsBackground = true
-        editorScrollView.backgroundColor = .textBackgroundColor
+        editorScrollView.backgroundColor = SuttoTheme.canvasBackground
         editorScrollView.contentView.postsBoundsChangedNotifications = true
 
         let textView = SuttoTextView.makeTextKit2Editor(frame: contentRect)
@@ -80,21 +113,39 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
 
         let previewHostView = NSView(frame: contentRect)
         previewHostView.autoresizingMask = [.width, .height]
+        previewHostView.wantsLayer = true
 
         splitView.addArrangedSubview(editorScrollView)
         splitView.addArrangedSubview(previewHostView)
         previewHostView.isHidden = true
 
-        window.contentView = splitView
+        let rootContainer = NSView(frame: contentRect)
+        rootContainer.autoresizingMask = [.width, .height]
+        splitView.frame = rootContainer.bounds
+        rootContainer.addSubview(splitView)
 
-        let segmented = NSSegmentedControl(
-            labels: ["Edit", "Split", "Preview"],
-            trackingMode: .selectOne,
-            target: nil,
-            action: nil
-        )
-        segmented.segmentStyle = .automatic
-        segmented.selectedSegment = 0
+        let dropOverlayView = DropHighlightOverlayView(frame: contentRect.insetBy(dx: 8, dy: 8))
+        rootContainer.addSubview(dropOverlayView)
+
+        window.contentView = rootContainer
+
+        let modeControl = SuttoModeControl(specs: [
+            .init(
+                title: L10n.tr("toolbar.mode.edit", fallback: "Edit"),
+                symbolName: "pencil",
+                accessibilityTitle: L10n.tr("toolbar.mode.edit", fallback: "Edit")
+            ),
+            .init(
+                title: L10n.tr("toolbar.mode.split", fallback: "Split"),
+                symbolName: "rectangle.split.2x1",
+                accessibilityTitle: L10n.tr("toolbar.mode.split", fallback: "Split")
+            ),
+            .init(
+                title: L10n.tr("toolbar.mode.preview", fallback: "Preview"),
+                symbolName: "book",
+                accessibilityTitle: L10n.tr("toolbar.mode.preview", fallback: "Preview")
+            )
+        ])
 
         let pipeline = PreviewPipeline(documentID: document.documentID)
         let (stream, continuation) = AsyncStream<PipelineCommand>.makeStream()
@@ -103,7 +154,8 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         self.editorScrollView = editorScrollView
         self.textView = textView
         self.previewHostView = previewHostView
-        self.modeSegmentedControl = segmented
+        self.modeControl = modeControl
+        self.dropOverlayView = dropOverlayView
         self.markdownPreview = MarkdownPreviewController(documentID: document.documentID)
         self.pipeline = pipeline
         self.commandContinuation = continuation
@@ -114,14 +166,15 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
 
         window.delegate = self
         splitView.delegate = self
-        segmented.target = self
-        segmented.action = #selector(modeSegmentChanged(_:))
+        modeControl.onSelectSegment = { [weak self] index in
+            self?.modeSegmentChanged(index) ?? false
+        }
 
         let toolbar = NSToolbar(identifier: "SuttoMinimalToolbar")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
-        toolbar.showsBaselineSeparator = false
+        toolbar.showsBaselineSeparator = true
         window.toolbar = toolbar
 
         textView.delegate = self
@@ -141,6 +194,9 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             if let plain = self.plainTextReadView, !plain.isHidden {
                 plain.setText(self.editorText, fontSize: fontSize)
             }
+        }
+        textView.onFileDragHighlightChanged = { [weak self] active in
+            self?.setDropHighlightVisible(active)
         }
         textView.onFilesDropped = { urls in
             for url in urls {
@@ -223,8 +279,10 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.markdownPreview.updateAppearance(isDark: self.isWindowDarkMode)
+                self.updateSurfaceColorsForAppearance()
             }
         }
+        updateSurfaceColorsForAppearance()
     }
 
     deinit {
@@ -315,13 +373,13 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
 
     @IBAction public func togglePreview(_ sender: Any?) {
         if modeStateMachine.handle(.togglePreview, isComposingIME: textView.hasMarkedText()) {
-            applyDisplayModeTransition()
+            applyDisplayModeTransition(animatedControl: false)
         }
     }
 
     @IBAction public func toggleSplitView(_ sender: Any?) {
         if modeStateMachine.handle(.toggleSplit, isComposingIME: textView.hasMarkedText()) {
-            applyDisplayModeTransition()
+            applyDisplayModeTransition(animatedControl: false)
         }
     }
 
@@ -333,9 +391,9 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         }
     }
 
-    @objc private func modeSegmentChanged(_ sender: NSSegmentedControl) {
+    private func modeSegmentChanged(_ selectedIndex: Int) -> Bool {
         let target: DisplayMode
-        switch sender.selectedSegment {
+        switch selectedIndex {
         case 0:
             target = .editor
         case 1:
@@ -345,10 +403,10 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             target = .preview
         }
         if modeStateMachine.handle(.selectMode(target), isComposingIME: textView.hasMarkedText()) {
-            applyDisplayModeTransition()
-        } else {
-            syncModeSegmentedControl()
+            applyDisplayModeTransition(animatedControl: true)
+            return true
         }
+        return false
     }
 
     @IBAction public func zoomIn(_ sender: Any?) {
@@ -371,20 +429,41 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         return true
     }
 
-    private func syncModeSegmentedControl() {
+    private func syncModeControl(animated: Bool) {
         switch modeStateMachine.mode {
         case .editor:
-            modeSegmentedControl.selectedSegment = 0
+            modeControl.setSelectedSegment(0, animated: animated)
         case .split:
-            modeSegmentedControl.selectedSegment = 1
+            modeControl.setSelectedSegment(1, animated: animated)
         case .preview:
-            modeSegmentedControl.selectedSegment = 2
+            modeControl.setSelectedSegment(2, animated: animated)
         }
     }
 
-    private func applyDisplayModeTransition() {
+    private func updateSurfaceColorsForAppearance() {
+        let appearance = window?.effectiveAppearance ?? NSApp.effectiveAppearance
+        appearance.performAsCurrentDrawingAppearance {
+            previewHostView.layer?.backgroundColor = SuttoTheme.canvasBackground.cgColor
+            dropOverlayView.layer?.borderColor = SuttoTheme.accentTint.withAlphaComponent(0.65).cgColor
+            dropOverlayView.layer?.backgroundColor = SuttoTheme.accentTint.withAlphaComponent(0.06).cgColor
+        }
+        splitView.needsDisplay = true
+    }
+
+    private func setDropHighlightVisible(_ visible: Bool) {
+        if let parentBounds = dropOverlayView.superview?.bounds {
+            dropOverlayView.frame = parentBounds.insetBy(dx: 8, dy: 8)
+        }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(visible ? 0.16 : 0.14)
+        CATransaction.setAnimationTimingFunction(SuttoTheme.easeOutTimingFunction)
+        dropOverlayView.layer?.opacity = visible ? 1.0 : 0.0
+        CATransaction.commit()
+    }
+
+    private func applyDisplayModeTransition(animatedControl: Bool = false) {
         let mode = modeStateMachine.mode
-        syncModeSegmentedControl()
+        syncModeControl(animated: animatedControl)
 
         if !editorScrollView.isHidden {
             savedSelectedRanges = textView.selectedRanges
@@ -398,6 +477,8 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         case .editor:
             editorScrollView.isHidden = false
             previewHostView.isHidden = true
+            textView.usesCenteredMeasure = true
+            textView.updateAdaptiveInsets()
             textView.onEditDelta = nil
             markdownPreview.markHidden()
             commandContinuation.yield(.deactivate)
@@ -425,11 +506,13 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         case .split:
             editorScrollView.isHidden = false
             previewHostView.isHidden = false
+            textView.usesCenteredMeasure = false
             splitView.adjustSubviews()
             let half = floor(splitView.bounds.width * 0.5)
             if half > 100 {
                 splitView.setPosition(half, ofDividerAt: 0)
             }
+            textView.updateAdaptiveInsets()
             lastEditorScrollOriginY = editorScrollView.contentView.bounds.origin.y
             scrollSyncState.reset()
             installEditorDeltaHookIfNeeded()
@@ -585,9 +668,9 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     ) -> NSToolbarItem? {
         guard itemIdentifier == .suttoModeSwitcher else { return nil }
         let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-        item.view = modeSegmentedControl
-        item.label = "View Mode"
-        item.toolTip = "Switch between Edit, Split (⇧⌘R), and Preview (⌘R)"
+        item.view = modeControl
+        item.label = L10n.tr("toolbar.mode.label", fallback: "View Mode")
+        item.toolTip = L10n.tr("toolbar.mode.tooltip", fallback: "Switch between Edit, Split (⇧⌘R), and Preview (⌘R)")
         return item
     }
 

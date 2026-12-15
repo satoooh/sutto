@@ -210,12 +210,13 @@ static void render_attribute_escaped(SuttoBuf *out, const MD_ATTRIBUTE *attr) {
     }
 }
 
-static int is_safe_http_href(const char *href, size_t len) {
+static int is_safe_http_or_fragment_href(const char *href, size_t len) {
     size_t i = 0;
     while (i < len && (unsigned char)href[i] <= 0x20) i++;
     if (i >= len) return 0;
 
     size_t rem = len - i;
+    if (href[i] == '#' && rem > 1) return 1;
     if (rem >= 7 && strncasecmp(href + i, "http://", 7) == 0) return 1;
     if (rem >= 8 && strncasecmp(href + i, "https://", 8) == 0) return 1;
     return 0;
@@ -378,6 +379,18 @@ typedef struct {
 #define SUTTO_MAX_LINK_DEPTH 32
 
 typedef struct {
+    char *key;
+    uint64_t hash;
+    unsigned next_suffix;
+} SuttoSlugSlot;
+
+typedef struct {
+    SuttoSlugSlot *slots;
+    size_t cap;
+    size_t count;
+} SuttoSlugMap;
+
+typedef struct {
     uint32_t options;
     SuttoLineIndex line_index;
     SuttoBuf arena;
@@ -400,6 +413,13 @@ typedef struct {
     uint8_t link_safe_stack[SUTTO_MAX_LINK_DEPTH];
     int link_depth;
 
+    int in_heading;
+    unsigned heading_level;
+    size_t heading_inner_start;
+    SuttoBuf heading_text;
+    SuttoSlugMap emitted_slugs;
+    SuttoSlugMap base_slugs;
+
     int in_code_block;
     int code_is_math;
     int code_is_mermaid;
@@ -408,6 +428,189 @@ typedef struct {
     uint32_t doc_flags;
     int oom;
 } SuttoRenderCtx;
+
+static void slug_map_free(SuttoSlugMap *m) {
+    if (m->slots != NULL) {
+        for (size_t i = 0; i < m->cap; i++) {
+            free(m->slots[i].key);
+        }
+        free(m->slots);
+        m->slots = NULL;
+        m->cap = 0;
+        m->count = 0;
+    }
+}
+
+static void slugs_free(SuttoRenderCtx *r) {
+    slug_map_free(&r->emitted_slugs);
+    slug_map_free(&r->base_slugs);
+}
+
+static int slug_map_grow(SuttoSlugMap *m, size_t new_cap) {
+    if (new_cap == 0 || new_cap > SIZE_MAX / sizeof(SuttoSlugSlot)) return -1;
+    SuttoSlugSlot *next = (SuttoSlugSlot *)calloc(new_cap, sizeof(SuttoSlugSlot));
+    if (next == NULL) return -1;
+    size_t mask = new_cap - 1;
+    for (size_t i = 0; i < m->cap; i++) {
+        if (m->slots[i].key != NULL) {
+            size_t idx = (size_t)(m->slots[i].hash & mask);
+            while (next[idx].key != NULL) {
+                idx = (idx + 1) & mask;
+            }
+            next[idx] = m->slots[i];
+        }
+    }
+    free(m->slots);
+    m->slots = next;
+    m->cap = new_cap;
+    return 0;
+}
+
+static SuttoSlugSlot *slug_map_find(const SuttoSlugMap *m, const char *key, uint64_t hash) {
+    if (m->cap == 0 || m->slots == NULL) return NULL;
+    size_t mask = m->cap - 1;
+    size_t idx = (size_t)(hash & mask);
+    while (m->slots[idx].key != NULL) {
+        if (m->slots[idx].hash == hash && strcmp(m->slots[idx].key, key) == 0) {
+            return &m->slots[idx];
+        }
+        idx = (idx + 1) & mask;
+    }
+    return NULL;
+}
+
+static SuttoSlugSlot *slug_map_insert(SuttoSlugMap *m, const char *key, size_t len, uint64_t hash, unsigned initial_suffix) {
+    if (m->cap == 0 || (m->count + 1) * 10 >= m->cap * 7) {
+        size_t next_cap = m->cap == 0 ? 32 : m->cap * 2;
+        if (next_cap < m->cap || slug_map_grow(m, next_cap) != 0) {
+            return NULL;
+        }
+    }
+    size_t mask = m->cap - 1;
+    size_t idx = (size_t)(hash & mask);
+    while (m->slots[idx].key != NULL) {
+        if (m->slots[idx].hash == hash && strcmp(m->slots[idx].key, key) == 0) {
+            return &m->slots[idx];
+        }
+        idx = (idx + 1) & mask;
+    }
+    char *copy = (char *)malloc(len + 1);
+    if (copy == NULL) return NULL;
+    memcpy(copy, key, len);
+    copy[len] = '\0';
+    m->slots[idx].key = copy;
+    m->slots[idx].hash = hash;
+    m->slots[idx].next_suffix = initial_suffix;
+    m->count++;
+    return &m->slots[idx];
+}
+
+static int slug_is_taken(const SuttoRenderCtx *r, const char *candidate, size_t len) {
+    if (len == 10 && memcmp(candidate, "sutto-root", 10) == 0) {
+        return 1;
+    }
+    uint64_t h = fnv1a_hash(0, 0, candidate, len);
+    return slug_map_find(&r->emitted_slugs, candidate, h) != NULL;
+}
+
+static void build_unique_slug(SuttoRenderCtx *r, const char *raw, size_t len, SuttoBuf *out) {
+    SuttoBuf base;
+    buf_init(&base, len + 16);
+    if (base.oom) {
+        r->oom = 1;
+        return;
+    }
+    int prev_was_dash = 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)raw[i];
+        if (c >= 'A' && c <= 'Z') {
+            char lc = (char)(c - 'A' + 'a');
+            buf_append(&base, &lc, 1);
+            prev_was_dash = 0;
+        } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+            char ch = (char)c;
+            buf_append(&base, &ch, 1);
+            prev_was_dash = 0;
+        } else if (c == ' ' || c == '\t' || c == '-') {
+            if (base.len > 0 && !prev_was_dash) {
+                buf_append(&base, "-", 1);
+                prev_was_dash = 1;
+            }
+        } else if (c >= 0x80) {
+            char ch = (char)c;
+            buf_append(&base, &ch, 1);
+            prev_was_dash = 0;
+        }
+    }
+    while (base.len > 0 && base.data[base.len - 1] == '-') {
+        base.len--;
+        base.data[base.len] = '\0';
+    }
+    if (base.oom || base.len == 0) {
+        if (base.oom) r->oom = 1;
+        buf_free(&base);
+        return;
+    }
+
+    uint64_t base_hash = fnv1a_hash(0, 0, base.data, base.len);
+    SuttoSlugSlot *base_entry = slug_map_find(&r->base_slugs, base.data, base_hash);
+
+    SuttoBuf candidate;
+    buf_init(&candidate, base.len + 24);
+    if (candidate.oom) {
+        r->oom = 1;
+        buf_free(&base);
+        return;
+    }
+
+    unsigned dup_index = 1;
+    if (base_entry == NULL && !slug_is_taken(r, base.data, base.len)) {
+        buf_append(&candidate, base.data, base.len);
+        if (slug_map_insert(&r->base_slugs, base.data, base.len, base_hash, 1) == NULL) {
+            r->oom = 1;
+        }
+    } else {
+        if (base_entry == NULL) {
+            base_entry = slug_map_insert(&r->base_slugs, base.data, base.len, base_hash, 1);
+            if (base_entry == NULL) {
+                r->oom = 1;
+                buf_free(&candidate);
+                buf_free(&base);
+                return;
+            }
+        }
+        dup_index = base_entry->next_suffix;
+        for (;;) {
+            candidate.len = 0;
+            candidate.data[0] = '\0';
+            buf_append(&candidate, base.data, base.len);
+            char suffix[24];
+            snprintf(suffix, sizeof(suffix), "-%u", dup_index);
+            buf_append_cstr(&candidate, suffix);
+            dup_index++;
+            if (candidate.oom || !slug_is_taken(r, candidate.data, candidate.len)) {
+                break;
+            }
+        }
+        base_entry->next_suffix = dup_index;
+    }
+
+    if (candidate.oom || r->oom) {
+        r->oom = 1;
+        buf_free(&candidate);
+        buf_free(&base);
+        return;
+    }
+
+    uint64_t cand_hash = fnv1a_hash(0, 0, candidate.data, candidate.len);
+    if (slug_map_insert(&r->emitted_slugs, candidate.data, candidate.len, cand_hash, 0) == NULL) {
+        r->oom = 1;
+    } else {
+        buf_append(out, candidate.data, candidate.len);
+    }
+    buf_free(&candidate);
+    buf_free(&base);
+}
 
 static SuttoBlockKind map_top_block_kind(MD_BLOCKTYPE type) {
     switch (type) {
@@ -483,7 +686,7 @@ static int is_code_lang(const MD_ATTRIBUTE *lang, const char *target) {
 }
 
 static int check_ctx_oom(SuttoRenderCtx *r) {
-    if (r->oom || r->arena.oom || r->image_alt.oom || r->image_src.oom || r->code_raw.oom) {
+    if (r->oom || r->arena.oom || r->image_alt.oom || r->image_src.oom || r->code_raw.oom || r->heading_text.oom) {
         r->oom = 1;
         return -1;
     }
@@ -510,10 +713,10 @@ static int on_enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
             break;
         case MD_BLOCK_H: {
             const MD_BLOCK_H_DETAIL *d = (const MD_BLOCK_H_DETAIL *)detail;
-            char tag[8];
-            unsigned lvl = (d && d->level >= 1 && d->level <= 6) ? d->level : 1;
-            snprintf(tag, sizeof(tag), "<h%u>", lvl);
-            buf_append_cstr(&r->arena, tag);
+            r->heading_level = (d && d->level >= 1 && d->level <= 6) ? d->level : 1;
+            r->in_heading = 1;
+            r->heading_text.len = 0;
+            r->heading_inner_start = r->arena.len;
             break;
         }
         case MD_BLOCK_QUOTE:
@@ -645,11 +848,45 @@ static int on_leave_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
             buf_append_cstr(&r->arena, "</p>");
             break;
         case MD_BLOCK_H: {
-            const MD_BLOCK_H_DETAIL *d = (const MD_BLOCK_H_DETAIL *)detail;
-            char tag[8];
-            unsigned lvl = (d && d->level >= 1 && d->level <= 6) ? d->level : 1;
-            snprintf(tag, sizeof(tag), "</h%u>", lvl);
-            buf_append_cstr(&r->arena, tag);
+            unsigned lvl = (r->heading_level >= 1 && r->heading_level <= 6) ? r->heading_level : 1;
+            SuttoBuf slug;
+            buf_init(&slug, 32);
+            if (r->heading_text.len > 0) {
+                build_unique_slug(r, r->heading_text.data, r->heading_text.len, &slug);
+            }
+            SuttoBuf open_tag;
+            buf_init(&open_tag, slug.len + 24);
+            char head_prefix[12];
+            snprintf(head_prefix, sizeof(head_prefix), "<h%u", lvl);
+            buf_append_cstr(&open_tag, head_prefix);
+            if (!slug.oom && slug.len > 0) {
+                buf_append_cstr(&open_tag, " id=\"");
+                buf_append_escaped_html(&open_tag, slug.data, slug.len);
+                buf_append_cstr(&open_tag, "\"");
+            }
+            buf_append_cstr(&open_tag, ">");
+
+            if (!open_tag.oom && !slug.oom && buf_reserve(&r->arena, open_tag.len + 8) == 0) {
+                size_t inner_len = r->arena.len - r->heading_inner_start;
+                memmove(
+                    r->arena.data + r->heading_inner_start + open_tag.len,
+                    r->arena.data + r->heading_inner_start,
+                    inner_len
+                );
+                memcpy(r->arena.data + r->heading_inner_start, open_tag.data, open_tag.len);
+                r->arena.len += open_tag.len;
+                r->arena.data[r->arena.len] = '\0';
+            } else {
+                r->oom = 1;
+            }
+            buf_free(&open_tag);
+            buf_free(&slug);
+
+            char close_tag[12];
+            snprintf(close_tag, sizeof(close_tag), "</h%u>", lvl);
+            buf_append_cstr(&r->arena, close_tag);
+            r->in_heading = 0;
+            r->heading_text.len = 0;
             break;
         }
         case MD_BLOCK_QUOTE:
@@ -743,7 +980,7 @@ static int on_enter_span(MD_SPANTYPE type, void *detail, void *userdata) {
                 buf_free(&href_decoded);
                 return -1;
             }
-            int safe = (href_decoded.len > 0 && is_safe_http_href(href_decoded.data, href_decoded.len)) ? 1 : 0;
+            int safe = (href_decoded.len > 0 && is_safe_http_or_fragment_href(href_decoded.data, href_decoded.len)) ? 1 : 0;
             if (r->link_depth < SUTTO_MAX_LINK_DEPTH) {
                 r->link_safe_stack[r->link_depth] = (uint8_t)safe;
             }
@@ -865,6 +1102,16 @@ static int on_text(MD_TEXTTYPE type, const MD_CHAR *text, MD_SIZE size, void *us
         return check_ctx_oom(r);
     }
 
+    if (r->in_heading) {
+        if (type == MD_TEXT_ENTITY) {
+            decode_entity_into(&r->heading_text, text, size, 0);
+        } else if (type == MD_TEXT_BR || type == MD_TEXT_SOFTBR) {
+            buf_append(&r->heading_text, " ", 1);
+        } else if (type != MD_TEXT_NULLCHAR) {
+            buf_append(&r->heading_text, text, size);
+        }
+    }
+
     switch (type) {
         case MD_TEXT_NULLCHAR:
             append_utf8_codepoint_escaped(&r->arena, 0xFFFD);
@@ -913,12 +1160,14 @@ SuttoRenderResult sutto_md4c_render(const char *utf8_data, size_t utf8_len, uint
     buf_init(&ctx.image_alt, 64);
     buf_init(&ctx.image_src, 64);
     buf_init(&ctx.code_raw, 128);
+    buf_init(&ctx.heading_text, 64);
     if (check_ctx_oom(&ctx) != 0) {
         line_index_free(&ctx.line_index);
         buf_free(&ctx.arena);
         buf_free(&ctx.image_alt);
         buf_free(&ctx.image_src);
         buf_free(&ctx.code_raw);
+        buf_free(&ctx.heading_text);
         result.status = -1;
         return result;
     }
@@ -949,6 +1198,8 @@ SuttoRenderResult sutto_md4c_render(const char *utf8_data, size_t utf8_len, uint
     buf_free(&ctx.image_alt);
     buf_free(&ctx.image_src);
     buf_free(&ctx.code_raw);
+    buf_free(&ctx.heading_text);
+    slugs_free(&ctx);
 
     if (rc != 0 || check_ctx_oom(&ctx) != 0) {
         line_index_free(&ctx.line_index);

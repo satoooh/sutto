@@ -28,6 +28,19 @@ public enum PreviewSecurityPolicy {
         return scheme == "http" || scheme == "https"
     }
 
+    public static func extractLocalFragment(from url: URL) -> String? {
+        guard url.scheme?.lowercased() == assetScheme,
+              (url.host ?? "").lowercased() == "app",
+              url.path.isEmpty || url.path == "/",
+              let rawFragment = url.fragment,
+              !rawFragment.isEmpty
+        else {
+            return nil
+        }
+        let decoded = rawFragment.removingPercentEncoding ?? rawFragment
+        return decoded.isEmpty ? nil : decoded
+    }
+
     public static func contentSecurityPolicy(nonce: String) -> String {
         [
             "default-src 'none'",

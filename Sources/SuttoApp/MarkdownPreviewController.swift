@@ -89,6 +89,7 @@ private struct PatchEnvelope: Encodable {
     let isFullRefresh: Bool
     let texMathEnabled: Bool
     let mermaidEnabled: Bool
+    let blockedMermaidHashes: [String]
     let patch: BlockDiffPatch
 }
 
@@ -99,6 +100,7 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
 
     public var onUserManualScroll: ((Int) -> Void)?
     public var onPatchApplied: ((UInt64, Double) -> Void)?
+    public var onMermaidWatchdogTriggered: ((String) -> Void)?
 
     public private(set) var webView: WKWebView?
     public private(set) var renderedBlocks: [RenderedBlock] = []
@@ -106,8 +108,14 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
     public private(set) var lastAppliedSettings: ExtensionSettings?
     public private(set) var isWebViewReady = false
     public private(set) var nativeShellLoadCount: Int = 0
+    public private(set) var mermaidWatchdogRecoveryCount: Int = 0
 
     private var webViewEpoch: UInt64 = 0
+    private var mermaidWatchdog: MermaidWatchdogPolicy
+    private var mermaidWatchdogTask: Task<Void, Never>?
+    private var recentTerminationDates: [Date] = []
+    private static let maxConsecutiveTerminations = 2
+    private static let terminationWindowSeconds: TimeInterval = 10.0
     private var isSendingPatch = false
     private var queuedOutput: PreviewRenderOutput?
     private var latestKnownOutput: PreviewRenderOutput?
@@ -119,8 +127,9 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
     private var isMarkedHidden = false
     private var isVisible = false
 
-    public init(documentID: UUID) {
+    public init(documentID: UUID, mermaidWatchdog: MermaidWatchdogPolicy = MermaidWatchdogPolicy()) {
         self.previewDocumentID = documentID
+        self.mermaidWatchdog = mermaidWatchdog
         self.containerView = NSView(frame: .zero)
         self.containerView.autoresizingMask = [.width, .height]
         super.init()
@@ -174,7 +183,15 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         self.nativeShellLoadCount += 1
 
         let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
-        let shellHTML = PreviewShellHTML.makeShell(nonce: nonce, isDark: isDark, zoomScale: zoomScale)
+        let lang = Locale.preferredLanguages.first ?? "en"
+        let copyLabel = L10n.tr("preview.copyCode", fallback: "Copy code")
+        let shellHTML = PreviewShellHTML.makeShell(
+            nonce: nonce,
+            isDark: isDark,
+            zoomScale: zoomScale,
+            languageCode: lang,
+            copyCodeLabel: copyLabel
+        )
         let baseURL = URL(string: "\(PreviewSecurityPolicy.assetScheme)://app/")
         wv.loadHTMLString(shellHTML, baseURL: baseURL)
     }
@@ -191,6 +208,9 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
     }
 
     public func releaseWebView() {
+        mermaidWatchdogTask?.cancel()
+        mermaidWatchdogTask = nil
+        mermaidWatchdog.clearActiveRender()
         guard let wv = webView else { return }
         webViewEpoch &+= 1
         wv.navigationDelegate = nil
@@ -232,6 +252,30 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         cachedTopBlockIndex = target.blockIndex
         let js = String(format: "window.__sutto && window.__sutto.scrollToTarget(%d, %.6f);", target.blockIndex, target.fractionWithinBlock)
         wv.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    public func scrollToFragment(_ fragment: String, completion: (@MainActor (Bool) -> Void)? = nil) {
+        guard isWebViewReady, let wv = webView, !fragment.isEmpty else {
+            completion?(false)
+            return
+        }
+        wv.callAsyncJavaScript(
+            "return Boolean(window.__sutto && window.__sutto.scrollToFragment(id));",
+            arguments: ["id": fragment],
+            in: nil,
+            in: .page
+        ) { result in
+            let found: Bool
+            switch result {
+            case .success(let value):
+                found = (value as? Bool) ?? false
+            case .failure:
+                found = false
+            }
+            Task { @MainActor in
+                completion?(found)
+            }
+        }
     }
 
     public var lastKnownTopBlockIndex: Int {
@@ -286,6 +330,7 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
             isFullRefresh: needsFullRefresh,
             texMathEnabled: output.settings.texMathEnabled,
             mermaidEnabled: output.settings.mermaidEnabled,
+            blockedMermaidHashes: mermaidWatchdog.sortedBlockedHashes,
             patch: patchToSend
         )
 
@@ -313,6 +358,7 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
                 if succeeded {
                     self.lastAppliedGeneration = gen
                     self.lastAppliedSettings = settings
+                    self.recentTerminationDates.removeAll()
                     self.onPatchApplied?(gen, jsDomMs)
                 }
                 if let next = self.queuedOutput {
@@ -347,13 +393,108 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
                 cachedTopBlockIndex = idx
                 onUserManualScroll?(idx)
             }
+        case "mermaidStart":
+            if let hash = body["hash"] as? String {
+                startMermaidWatchdog(hash: hash)
+            }
+        case "mermaidDone":
+            if let hash = body["hash"] as? String {
+                mermaidWatchdog.finishRender(hash: hash)
+                mermaidWatchdogTask?.cancel()
+                mermaidWatchdogTask = nil
+            }
+        case "copyText":
+            if let text = body["text"] as? String {
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(text, forType: .string)
+            }
         default:
             break
         }
     }
 
-    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    private func startMermaidWatchdog(hash: String) {
+        let token = mermaidWatchdog.beginRender(hash: hash)
+        let epoch = webViewEpoch
+        let renderWaitNs = UInt64(mermaidWatchdog.renderTimeoutSeconds * 1_000_000_000)
+        let probeWaitNs = UInt64(mermaidWatchdog.probeTimeoutSeconds * 1_000_000_000)
+
+        mermaidWatchdogTask?.cancel()
+        mermaidWatchdogTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: renderWaitNs)
+            } catch {
+                return
+            }
+            guard let self,
+                  self.webViewEpoch == epoch,
+                  self.mermaidWatchdog.isActive(hash: hash, token: token),
+                  let wv = self.webView
+            else {
+                return
+            }
+            let alive = await self.probeWebContentAlive(webView: wv, timeoutNs: probeWaitNs)
+            guard self.webViewEpoch == epoch,
+                  self.mermaidWatchdog.isActive(hash: hash, token: token)
+            else {
+                return
+            }
+            if !alive {
+                self.recoverFromHungMermaid(hash: hash)
+            }
+        }
+    }
+
+    private func probeWebContentAlive(webView: WKWebView, timeoutNs: UInt64) async -> Bool {
+        await withCheckedContinuation { continuation in
+            var resumed = false
+            let finish: @MainActor (Bool) -> Void = { ok in
+                guard !resumed else { return }
+                resumed = true
+                continuation.resume(returning: ok)
+            }
+            let timeoutTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: timeoutNs)
+                finish(false)
+            }
+            webView.evaluateJavaScript("1") { _, error in
+                Task { @MainActor in
+                    timeoutTask.cancel()
+                    finish(error == nil)
+                }
+            }
+        }
+    }
+
+    private func recoverFromHungMermaid(hash: String) {
+        mermaidWatchdog.markBlocked(hash: hash)
+        mermaidWatchdogRecoveryCount += 1
+        onMermaidWatchdogTriggered?(hash)
         let shouldRebuild = isVisible
+        let replay = latestKnownOutput
+        releaseWebView()
+        if shouldRebuild {
+            ensureWebViewCreated(isDark: currentThemeIsDark, zoomScale: currentZoomScale)
+            if let replay {
+                queuedOutput = replay
+            }
+        }
+    }
+
+    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if let activeHash = mermaidWatchdog.activeHash, !activeHash.isEmpty {
+            mermaidWatchdog.markBlocked(hash: activeHash)
+            mermaidWatchdogRecoveryCount += 1
+            onMermaidWatchdogTriggered?(activeHash)
+        }
+        let now = Date()
+        recentTerminationDates = recentTerminationDates.filter {
+            now.timeIntervalSince($0) <= Self.terminationWindowSeconds
+        }
+        recentTerminationDates.append(now)
+
+        let shouldRebuild = isVisible && recentTerminationDates.count <= Self.maxConsecutiveTerminations
         let replay = latestKnownOutput
         releaseWebView()
         if shouldRebuild {
@@ -381,7 +522,9 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
             return
         }
         if navigationAction.navigationType == .linkActivated {
-            if PreviewSecurityPolicy.isAllowedExternalNavigation(url) {
+            if let fragment = PreviewSecurityPolicy.extractLocalFragment(from: url) {
+                scrollToFragment(fragment)
+            } else if PreviewSecurityPolicy.isAllowedExternalNavigation(url) {
                 NSWorkspace.shared.open(url)
             }
             decisionHandler(.cancel)
