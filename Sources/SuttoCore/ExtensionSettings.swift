@@ -19,13 +19,15 @@ public struct ExtensionSettings: Codable, Sendable, Equatable {
 }
 
 public final class ExtensionSettingsStore: @unchecked Sendable {
+    public nonisolated(unsafe) static var activeDefaults: UserDefaults = .standard
+
     private let defaults: UserDefaults
     private let alertsKey = "sutto.extension.githubAlerts"
     private let mathKey = "sutto.extension.texMath"
     private let mermaidKey = "sutto.extension.mermaid"
 
-    public init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
+    public init(defaults: UserDefaults? = nil) {
+        self.defaults = defaults ?? Self.activeDefaults
     }
 
     public func load() -> ExtensionSettings {

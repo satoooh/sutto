@@ -582,7 +582,7 @@ static int on_enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
             r->code_is_mermaid = 0;
             r->code_raw.len = 0;
 
-            if (d && (r->options & SUTTO_OPT_TEX_MATH) && is_code_lang(&d->lang, "math")) {
+            if (d && (r->options & SUTTO_OPT_TEX_MATH) && (d->fence_char == '$' || is_code_lang(&d->lang, "math"))) {
                 r->code_is_math = 1;
                 r->cur_top.flags |= SUTTO_BLOCK_FLAG_HAS_MATH;
                 if (r->block_depth == 1) r->cur_top.kind = SUTTO_BLOCK_MATH;

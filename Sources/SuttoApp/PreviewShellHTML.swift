@@ -161,6 +161,24 @@ public enum PreviewShellHTML {
         .sutto-alert-caution .sutto-alert-title { color: var(--alert-caution); }
         .sutto-math-block { overflow-x: auto; padding: 0.4em 0; text-align: center; }
         .sutto-math-source { text-align: left; }
+        .sutto-math-inline:not([data-rendered-math-key]) {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+            font-size: 0.88em;
+            background: var(--code-bg);
+            padding: 0.1em 0.3em;
+            border-radius: 4px;
+        }
+        .sutto-math-inline:not([data-rendered-math-key])::before { content: "$"; color: var(--muted); }
+        .sutto-math-inline:not([data-rendered-math-key])::after { content: "$"; color: var(--muted); }
+        .sutto-math-display:not([data-rendered-math-key]) {
+            display: block;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+            font-size: 0.88em;
+            background: var(--code-bg);
+            padding: 0.5em 0.8em;
+            border-radius: 6px;
+            white-space: pre-wrap;
+        }
         .sutto-mermaid-block { overflow-x: auto; text-align: center; }
         .sutto-mermaid-block svg { max-width: 100%; height: auto; }
         </style>
@@ -257,17 +275,45 @@ public enum PreviewShellHTML {
             const mathCache = new Map();
             let mermaidInitializedTheme = null;
             let mermaidRenderSeq = 0;
+            let enhanceChain = Promise.resolve();
+            let taggedSvgNode = null;
 
             function isNearViewport(el) {
                 const rect = el.getBoundingClientRect();
                 return rect.bottom >= -200 && rect.top <= window.innerHeight + 400;
             }
 
+            function namespaceSvgIds(svgText, suffix) {
+                const idMap = new Map();
+                const idPattern = /\\bid="([^"]+)"/g;
+                let m;
+                while ((m = idPattern.exec(svgText)) !== null) {
+                    const oldId = m[1];
+                    if (!idMap.has(oldId)) {
+                        idMap.set(oldId, oldId + '-' + suffix);
+                    }
+                }
+                if (idMap.size === 0) return svgText;
+                let out = svgText;
+                for (const [oldId, newId] of idMap.entries()) {
+                    const esc = oldId.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
+                    out = out.replace(new RegExp('id="' + esc + '"', 'g'), 'id="' + newId + '"');
+                    out = out.replace(new RegExp('url\\\\(#' + esc + '\\\\)', 'g'), 'url(#' + newId + ')');
+                    out = out.replace(new RegExp('href="#' + esc + '"', 'g'), 'href="#' + newId + '"');
+                }
+                return out;
+            }
+
+            function enqueueEnhancement(nodes, opts) {
+                enhanceChain = enhanceChain.then(() => enhanceExtensions(nodes, opts)).catch(() => {});
+                return enhanceChain;
+            }
+
             async function enhanceExtensions(nodes, opts) {
-                const theme = document.documentElement.getAttribute('data-theme') || 'light';
                 const mathNodes = [];
                 const mermaidNodes = [];
                 for (const block of nodes) {
+                    if (!block.isConnected) continue;
                     if (opts.texMathEnabled) {
                         block.querySelectorAll('.sutto-math-inline, .sutto-math-display, .sutto-math-block').forEach(n => mathNodes.push(n));
                     }
@@ -284,12 +330,14 @@ public enum PreviewShellHTML {
                         ]);
                         if (window.katex) {
                             mathNodes.sort((a, b) => (isNearViewport(b) ? 1 : 0) - (isNearViewport(a) ? 1 : 0));
+                            let sliceStart = performance.now();
                             for (const node of mathNodes) {
                                 if (!node.isConnected) continue;
                                 const displayMode = node.dataset.mathDisplay === 'true';
                                 const sourceEl = node.querySelector('.sutto-math-source code');
                                 const rawSource = node.dataset.rawMath || (sourceEl ? sourceEl.textContent : node.textContent) || '';
                                 node.dataset.rawMath = rawSource;
+                                if (!rawSource || rawSource.length > 10000) continue;
                                 const cacheKey = (displayMode ? 'D:' : 'I:') + rawSource;
                                 if (node.dataset.renderedMathKey === cacheKey) continue;
                                 try {
@@ -313,6 +361,10 @@ public enum PreviewShellHTML {
                                 } catch (_) {
                                     // Keep raw source visible on TeX error without modal
                                 }
+                                if (performance.now() - sliceStart >= 8) {
+                                    await new Promise(r => setTimeout(r, 0));
+                                    sliceStart = performance.now();
+                                }
                             }
                         }
                     } catch (_) {}
@@ -322,19 +374,22 @@ public enum PreviewShellHTML {
                     try {
                         await loadScriptOnce('mermaid', 'sutto-asset:///mermaid/mermaid.min.js');
                         if (window.mermaid) {
-                            const mermaidTheme = theme === 'dark' ? 'dark' : 'default';
-                            if (mermaidInitializedTheme !== mermaidTheme) {
-                                window.mermaid.initialize({
-                                    startOnLoad: false,
-                                    securityLevel: 'strict',
-                                    theme: mermaidTheme,
-                                    maxTextSize: 65536
-                                });
-                                mermaidInitializedTheme = mermaidTheme;
-                            }
                             mermaidNodes.sort((a, b) => (isNearViewport(b) ? 1 : 0) - (isNearViewport(a) ? 1 : 0));
                             for (const node of mermaidNodes) {
                                 if (!node.isConnected) continue;
+                                const currentTheme = document.documentElement.getAttribute('data-theme') || 'light';
+                                const mermaidTheme = currentTheme === 'dark' ? 'dark' : 'default';
+                                if (mermaidInitializedTheme !== mermaidTheme) {
+                                    window.mermaid.initialize({
+                                        startOnLoad: false,
+                                        securityLevel: 'strict',
+                                        htmlLabels: false,
+                                        flowchart: { htmlLabels: false },
+                                        theme: mermaidTheme,
+                                        maxTextSize: 65536
+                                    });
+                                    mermaidInitializedTheme = mermaidTheme;
+                                }
                                 const codeEl = node.querySelector('.sutto-mermaid-source code');
                                 const rawSource = node.dataset.rawMermaid || (codeEl ? codeEl.textContent : '') || '';
                                 node.dataset.rawMermaid = rawSource;
@@ -343,7 +398,9 @@ public enum PreviewShellHTML {
                                 if (node.dataset.renderedMermaidKey === cacheKey) continue;
                                 const cachedSvg = mermaidCache.get(cacheKey);
                                 if (cachedSvg) {
-                                    node.innerHTML = cachedSvg;
+                                    if ((document.documentElement.getAttribute('data-theme') || 'light') !== currentTheme) continue;
+                                    const uniqueSuffix = 'c' + (++mermaidRenderSeq);
+                                    node.innerHTML = namespaceSvgIds(cachedSvg, uniqueSuffix);
                                     node.dataset.renderedMermaidKey = cacheKey;
                                     continue;
                                 }
@@ -352,10 +409,11 @@ public enum PreviewShellHTML {
                                     const renderPromise = window.mermaid.render(id, rawSource);
                                     const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3000));
                                     const out = await Promise.race([renderPromise, timeoutPromise]);
-                                    if (!node.isConnected) continue;
                                     if (out && out.svg) {
                                         if (mermaidCache.size > 128) mermaidCache.clear();
                                         mermaidCache.set(cacheKey, out.svg);
+                                        const liveTheme = document.documentElement.getAttribute('data-theme') || 'light';
+                                        if (!node.isConnected || liveTheme !== currentTheme) continue;
                                         node.innerHTML = out.svg;
                                         node.dataset.renderedMermaidKey = cacheKey;
                                         metrics.mermaidRenders += 1;
@@ -409,7 +467,7 @@ public enum PreviewShellHTML {
                     const domMs = performance.now() - t0;
 
                     if ((payload.texMathEnabled || payload.mermaidEnabled) && insertedNodes.length > 0) {
-                        enhanceExtensions(insertedNodes, {
+                        enqueueEnhancement(insertedNodes, {
                             texMathEnabled: !!payload.texMathEnabled,
                             mermaidEnabled: !!payload.mermaidEnabled
                         });
@@ -434,7 +492,7 @@ public enum PreviewShellHTML {
                     document.documentElement.setAttribute('data-theme', theme);
                     if (prev !== theme && opts && opts.mermaidEnabled) {
                         const allBlocks = Array.from(root.children);
-                        enhanceExtensions(allBlocks, { texMathEnabled: false, mermaidEnabled: true });
+                        enqueueEnhancement(allBlocks, { texMathEnabled: false, mermaidEnabled: true });
                     }
                 },
                 setZoom: function(scale) {
@@ -443,13 +501,26 @@ public enum PreviewShellHTML {
                 getTopVisibleBlockIndex: function() {
                     return findTopVisibleBlockIndex();
                 },
+                tagFirstMermaidSvg: function() {
+                    taggedSvgNode = root.querySelector('.sutto-mermaid-block svg');
+                    return !!taggedSvgNode;
+                },
                 getMetrics: function() {
                     const firstText = root.children.length > 0 ? (root.children[0].textContent || '').slice(0, 80) : '';
                     const secondText = root.children.length > 1 ? (root.children[1].textContent || '').slice(0, 80) : '';
+                    const currentFirstSvg = root.querySelector('.sutto-mermaid-block svg');
                     return Object.assign({}, metrics, {
                         blockCount: root.children.length,
                         firstText: firstText,
-                        secondText: secondText
+                        secondText: secondText,
+                        alertCount: root.querySelectorAll('.sutto-alert').length,
+                        katexCount: root.querySelectorAll('.katex').length,
+                        mermaidSvgCount: root.querySelectorAll('.sutto-mermaid-block svg').length,
+                        mermaidFallbackCount: root.querySelectorAll('.sutto-mermaid-block .sutto-mermaid-source').length,
+                        mathFallbackCount: root.querySelectorAll('.sutto-math-inline:not([data-rendered-math-key]), .sutto-math-display:not([data-rendered-math-key]), .sutto-math-block:not([data-rendered-math-key])').length,
+                        hasJavascriptHref: root.querySelectorAll('a[href^="javascript:"]').length,
+                        imgTagCount: root.querySelectorAll('img').length,
+                        taggedSvgUnchanged: taggedSvgNode !== null && taggedSvgNode === currentFirstSvg && taggedSvgNode.isConnected
                     });
                 }
             };

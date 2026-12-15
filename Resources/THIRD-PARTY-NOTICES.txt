@@ -1,0 +1,21 @@
+Third-Party Notices for Sutto
+
+Sutto bundles the following open-source software:
+
+1. MD4C 0.6.0 (MIT License)
+   Upstream: https://github.com/mity/md4c (tag v0.6.0)
+   License file: Sources/CMD4C/LICENSE-MD4C.md
+   Local modifications:
+   - Exact per-block UTF-8 byte source span callback (`md_parse_sutto`)
+   - Refined inline `$` closer rule (`ISALNUM(tmp)`) to prevent currency from closing math spans
+   - Block-level standalone `$$` fenced display math when `MD_FLAG_LATEXMATHSPANS` is enabled
+
+2. KaTeX 0.19.1 (MIT License)
+   Upstream: https://www.npmjs.com/package/katex (version 0.19.1)
+   Bundled files: Extensions/katex/katex.min.js, katex.min.css, fonts/*.woff2
+   License file: Extensions/katex/LICENSE.txt
+
+3. Mermaid 12.4.1 (MIT License)
+   Upstream: https://www.npmjs.com/package/mermaid (version 12.4.1)
+   Bundled file: Extensions/mermaid/mermaid.min.js (includes bundled runtime dependencies such as d3, DOMPurify, dagre-d3-es, khroma, stylis, chevrotain, langium under their respective MIT/ISC/BSD/Apache-2.0 licenses)
+   License file: Extensions/mermaid/LICENSE.txt

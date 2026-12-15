@@ -3680,15 +3680,17 @@ md_collect_marks(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines, int table_m
                 while(tmp < line->end && CH(tmp) == _T('$'))
                     tmp++;
 
-                if(tmp - off <= 2) {
-                    unsigned flags = MD_MARK_POTENTIAL_OPENER | MD_MARK_POTENTIAL_CLOSER;
-
-                    if(off > line->beg  &&  !ISUNICODEWHITESPACEBEFORE(off)  &&  !ISUNICODEPUNCTBEFORE(off))
-                        flags &= ~MD_MARK_POTENTIAL_OPENER;
-                    if(tmp < line->end  &&  !ISUNICODEWHITESPACE(tmp)  &&  !ISUNICODEPUNCT(tmp))
-                        flags &= ~MD_MARK_POTENTIAL_CLOSER;
+                if(tmp - off == 1) {
+                    unsigned flags = 0;
+                    if(tmp < line->end  &&  !ISUNICODEWHITESPACE(tmp))
+                        flags |= MD_MARK_POTENTIAL_OPENER;
+                    if(off > line->beg  &&  !ISUNICODEWHITESPACEBEFORE(off)  &&
+                       !(tmp < line->end  &&  ISALNUM(tmp)))
+                        flags |= MD_MARK_POTENTIAL_CLOSER;
                     if(flags != 0)
                         ADD_MARK(ch, off, tmp, flags);
+                } else if(tmp - off == 2) {
+                    ADD_MARK(ch, off, tmp, MD_MARK_POTENTIAL_OPENER | MD_MARK_POTENTIAL_CLOSER);
                 }
 
                 off = tmp;
@@ -4745,11 +4747,14 @@ md_analyze_link_contents(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines,
     CHAR emph_mark_types[16];
     SZ n_emph_mark_types = 0;
 
+    if(ctx->parser.flags & MD_FLAG_LATEXMATHSPANS) {
+        md_analyze_marks(ctx, lines, n_lines, mark_beg, mark_end, _T("$"), NULL);
+        DOLLAR_OPENERS.top = -1;
+    }
+
     emph_mark_types[n_emph_mark_types++] = _T('&');
     emph_mark_types[n_emph_mark_types++] = _T('*');
     emph_mark_types[n_emph_mark_types++] = _T('_');
-    if(ctx->parser.flags & MD_FLAG_LATEXMATHSPANS)
-        emph_mark_types[n_emph_mark_types++] = _T('$');
     if(ctx->parser.flags & MD_FLAG_HIGHLIGHT)
         emph_mark_types[n_emph_mark_types++] = _T('=');
     if(ctx->parser.flags & MD_FLAG_INSERT)
@@ -6207,6 +6212,18 @@ md_is_opening_code_fence(MD_CTX* ctx, OFF beg, OFF* p_end)
     while(off < ctx->size && CH(off) == CH(beg))
         off++;
 
+    if(CH(beg) == _T('$')) {
+        if(off - beg != 2)
+            return false;
+        ctx->code_fence_length = 2;
+        while(off < ctx->size  &&  ISANYOF2(off, _T(' '), _T('\t')))
+            off++;
+        if(off < ctx->size  &&  !ISNEWLINE(off))
+            return false;
+        *p_end = off;
+        return true;
+    }
+
     /* Fence must have at least three characters. */
     if(off - beg < 3)
         return false;
@@ -6239,7 +6256,7 @@ md_is_closing_code_fence(MD_CTX* ctx, CHAR ch, OFF beg, OFF* p_end)
      * opening one. */
     while(off < ctx->size  &&  CH(off) == ch)
         off++;
-    if(off - beg < ctx->code_fence_length)
+    if(ch == _T('$') ? (off - beg != 2) : (off - beg < ctx->code_fence_length))
         goto out;
 
     /* Optionally, space(s) can follow */
@@ -6967,7 +6984,9 @@ md_analyze_line(MD_CTX* ctx, OFF beg, OFF* p_end,
 
         /* Check whether we are starting code fence. */
         if(line->indent < ctx->code_indent_offset  &&
-                off < ctx->size  &&  ISANYOF2(off, _T('`'), _T('~')))
+                off < ctx->size  &&
+                (ISANYOF2(off, _T('`'), _T('~')) ||
+                 ((ctx->parser.flags & MD_FLAG_LATEXMATHSPANS) && CH(off) == _T('$'))))
         {
             if(md_is_opening_code_fence(ctx, off, &off)) {
                 line->type = MD_LINE_FENCEDCODE;

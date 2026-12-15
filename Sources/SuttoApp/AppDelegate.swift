@@ -53,6 +53,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     private let benchLaunchMode: Bool
     private let benchMemoryMode: Bool
     private let benchPreviewMode: Bool
+    private let benchExtensionsMode: Bool
+    private let benchToggle50Mode: Bool
     private let processStartTimeNs: UInt64
     private let settingsStore = ExtensionSettingsStore()
 
@@ -60,11 +62,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         benchLaunchMode: Bool,
         benchMemoryMode: Bool,
         benchPreviewMode: Bool,
+        benchExtensionsMode: Bool,
+        benchToggle50Mode: Bool,
         processStartTimeNs: UInt64
     ) {
         self.benchLaunchMode = benchLaunchMode
         self.benchMemoryMode = benchMemoryMode
         self.benchPreviewMode = benchPreviewMode
+        self.benchExtensionsMode = benchExtensionsMode
+        self.benchToggle50Mode = benchToggle50Mode
         self.processStartTimeNs = processStartTimeNs
         super.init()
     }
@@ -108,6 +114,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             }
         } else if benchPreviewMode {
             runPreviewEndToEndBenchmark()
+        } else if benchExtensionsMode {
+            runExtensionsLiveVerification()
+        } else if benchToggle50Mode {
+            runToggle50AndIdleCPUBenchmark()
         } else {
             NSApp.activate(ignoringOtherApps: true)
             if benchMemoryMode {
@@ -185,7 +195,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     }
 
     private func restoreRecoveryDraftsIfNeeded() {
-        guard !hasRestoredRecoveryDrafts, !benchLaunchMode, !benchMemoryMode, !benchPreviewMode else { return }
+        guard !hasRestoredRecoveryDrafts, !benchLaunchMode, !benchMemoryMode, !benchPreviewMode, !benchExtensionsMode, !benchToggle50Mode else { return }
         hasRestoredRecoveryDrafts = true
 
         let store = RecoveryDraftStore(directoryURL: RecoveryDraftStore.defaultDirectoryURL())
@@ -299,16 +309,217 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
                             let settledMiB = Double(Self.currentPhysicalFootprintBytes()) / (1024.0 * 1024.0)
                             print(String(format: "SUTTO_PREVIEW_SETTLED app_mib=%.2f", settledMiB))
                             fflush(stdout)
-                            NSApp.terminate(nil)
+                            exit(0)
+                        }
+                    } else if let holdArg = CommandLine.arguments.first(where: { $0.hasPrefix("--hold-seconds=") }),
+                              let secs = Double(holdArg.dropFirst("--hold-seconds=".count)),
+                              secs > 0
+                    {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + secs) {
+                            exit(0)
                         }
                     } else {
-                        NSApp.terminate(nil)
+                        exit(0)
                     }
                 }
             }
         }
 
         wc.togglePreview(nil)
+    }
+
+    private func runExtensionsLiveVerification() {
+        guard let doc = NSDocumentController.shared.documents.first as? SuttoDocument,
+              let wc = doc.windowControllers.first as? SuttoWindowController
+        else {
+            fputs("SUTTO_EXT_ERROR no document\n", stderr)
+            NSApp.terminate(nil)
+            return
+        }
+
+        let suiteName = "sutto.bench.extensions.\(UUID().uuidString)"
+        if let benchDefaults = UserDefaults(suiteName: suiteName) {
+            ExtensionSettingsStore.activeDefaults = benchDefaults
+        }
+        let benchStore = ExtensionSettingsStore()
+        let finishCleanly: (Int32) -> Void = { code in
+            UserDefaults.standard.removePersistentDomain(forName: suiteName)
+            fflush(stdout)
+            fflush(stderr)
+            exit(code)
+        }
+
+        benchStore.save(ExtensionSettings(githubAlertsEnabled: true, texMathEnabled: true, mermaidEnabled: true))
+        NotificationCenter.default.post(name: Self.extensionSettingsDidChangeNotification, object: nil)
+        wc.loadInitialText("# Plain Heading\n\nJust normal text with $5 and $10.\n")
+        wc.toggleSplitView(nil)
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            wc.markdownPreview.fetchMetrics { plainMetrics in
+                guard let plainMetrics,
+                      let plainLoaded = plainMetrics["loadedExtensions"] as? [String],
+                      let plainBlocks = plainMetrics["blockCount"] as? Int,
+                      plainBlocks == 2
+                else {
+                    fputs("SUTTO_EXT_PLAIN_FAIL metrics=\(String(describing: plainMetrics))\n", stderr)
+                    finishCleanly(1)
+                    return
+                }
+                print("SUTTO_EXT_PLAIN blocks=\(plainBlocks) loaded_exts=\(plainLoaded.count) list=\(plainLoaded)")
+
+                let richMD = """
+                Editable intro paragraph.
+
+                > [!NOTE]
+                > Note text
+
+                > [!TIP]
+                > Tip text
+
+                > [!IMPORTANT]
+                > Important text
+
+                > [!WARNING]
+                > Warning text
+
+                > [!CAUTION]
+                > Caution text
+
+                Inline $a_1 + b_2 = \\frac{1}{2}$ and broken $\\unknowncmd{$ and untrusted $\\href{javascript:alert(1)}{click}$.
+
+                $$
+                \\begin{aligned}
+                x_1 &= 1 \\\\
+                + x_2 &= 2
+                \\end{aligned}
+                $$
+
+                ```math
+                E = mc^2
+                ```
+
+                ```mermaid
+                graph TD
+                    A["<img src=x onerror=alert(1)>"] --> B[Write]
+                    B --> C[Preview]
+                    click A "javascript:alert(1)"
+                ```
+
+                ```mermaid
+                graph TD
+                    BROKEN -->> [invalid syntax
+                ```
+                """
+                wc.loadInitialText(richMD)
+
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                    wc.markdownPreview.webView?.evaluateJavaScript("window.__sutto && window.__sutto.tagFirstMermaidSvg();") { _, _ in
+                        Task { @MainActor in
+                            wc.markdownPreview.fetchMetrics { beforeEdit in
+                                guard let beforeEdit else {
+                                    fputs("SUTTO_EXT_RICH_FAIL nil metrics\n", stderr)
+                                    finishCleanly(1)
+                                    return
+                                }
+                                let mmdBefore = beforeEdit["mermaidRenders"] as? Int ?? -1
+                                let alerts = beforeEdit["alertCount"] as? Int ?? -1
+                                let katex = beforeEdit["katexCount"] as? Int ?? -1
+                                let mmdSvg = beforeEdit["mermaidSvgCount"] as? Int ?? -1
+                                let mmdFallback = beforeEdit["mermaidFallbackCount"] as? Int ?? -1
+                                let mathFallback = beforeEdit["mathFallbackCount"] as? Int ?? -1
+                                let jsHref = beforeEdit["hasJavascriptHref"] as? Int ?? -1
+                                let imgCount = beforeEdit["imgTagCount"] as? Int ?? -1
+                                let loaded = (beforeEdit["loadedExtensions"] as? [String]) ?? []
+                                print("SUTTO_EXT_RICH alerts=\(alerts) katex=\(katex) math_fallback=\(mathFallback) mermaid_svg=\(mmdSvg) mermaid_fallback=\(mmdFallback) mmd_renders=\(mmdBefore) js_href=\(jsHref) img_tags=\(imgCount) loaded=\(loaded)")
+
+                                wc.textView.insertText("UPDATED ", replacementRange: NSRange(location: 0, length: 0))
+
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                                    wc.markdownPreview.fetchMetrics { afterEdit in
+                                        guard let afterEdit else {
+                                            fputs("SUTTO_EXT_AFTER_FAIL nil metrics\n", stderr)
+                                            finishCleanly(1)
+                                            return
+                                        }
+                                        let mmdAfter = afterEdit["mermaidRenders"] as? Int ?? -1
+                                        let shellLoads = wc.markdownPreview.nativeShellLoadCount
+                                        let firstText = afterEdit["firstText"] as? String ?? ""
+                                        let editedOK = firstText.contains("UPDATED")
+                                        let svgSameNode = afterEdit["taggedSvgUnchanged"] as? Bool ?? false
+                                        print("SUTTO_EXT_AFTER_EDIT shell_loads=\(shellLoads) mmd_renders_before=\(mmdBefore) mmd_renders_after=\(mmdAfter) svg_same_node=\(svgSameNode) edited_ok=\(editedOK)")
+
+                                        let pass = plainLoaded.isEmpty
+                                            && alerts == 5
+                                            && katex == 4
+                                            && mathFallback == 1
+                                            && mmdSvg == 1
+                                            && mmdFallback == 1
+                                            && jsHref == 0
+                                            && imgCount == 0
+                                            && shellLoads == 1
+                                            && mmdBefore == 1
+                                            && mmdAfter == 1
+                                            && svgSameNode
+                                            && editedOK
+                                        print("SUTTO_EXT_VERDICT=\(pass ? "PASS" : "FAIL")")
+                                        finishCleanly(pass ? 0 : 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func runToggle50AndIdleCPUBenchmark() {
+        guard let doc = NSDocumentController.shared.documents.first as? SuttoDocument,
+              let wc = doc.windowControllers.first as? SuttoWindowController
+        else {
+            fputs("SUTTO_STRESS_ERROR no document\n", stderr)
+            NSApp.terminate(nil)
+            return
+        }
+
+        var text = "# Stress Test\n\n"
+        for i in 0..<200 {
+            text.append("段落 \(i): スッと切り替えるテスト **強調** と `code`。\n\n")
+        }
+        wc.loadInitialText(text)
+        let savedRange = NSRange(location: 16, length: 5)
+        wc.textView.setSelectedRange(savedRange)
+
+        Task { @MainActor in
+            let totalToggles = 50
+            for step in 0..<totalToggles {
+                if step % 3 == 0 {
+                    wc.togglePreview(nil)
+                } else if step % 3 == 1 {
+                    wc.toggleSplitView(nil)
+                } else {
+                    wc.togglePreview(nil)
+                }
+                try? await Task.sleep(nanoseconds: 25_000_000)
+            }
+            if wc.currentDisplayMode != .editor {
+                wc.togglePreview(nil)
+                if wc.currentDisplayMode != .editor {
+                    wc.togglePreview(nil)
+                }
+            }
+            let restoredRange = wc.textView.selectedRange()
+            let memAfterToggles = Double(Self.currentPhysicalFootprintBytes()) / (1024.0 * 1024.0)
+            let shellLoads = wc.markdownPreview.nativeShellLoadCount
+            print(String(format: "SUTTO_TOGGLE_50 toggles=%d shell_loads=%d selection_preserved=%@ mem_mib=%.2f textkit2=%@",
+                         totalToggles, shellLoads,
+                         (restoredRange == savedRange) ? "true" : "false",
+                         memAfterToggles,
+                         wc.textView.isUsingTextKit2 ? "true" : "false"))
+            fflush(stdout)
+            let pass = (restoredRange == savedRange) && wc.textView.isUsingTextKit2 && shellLoads == 1
+            exit(pass ? 0 : 1)
+        }
     }
 
     private static func currentPhysicalFootprintBytes() -> UInt64 {

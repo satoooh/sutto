@@ -391,6 +391,10 @@ public final class SuttoDocument: NSDocument {
         recoveryTimer = nil
         firstPendingRecoveryDate = nil
 
+        if CommandLine.arguments.contains(where: { $0.hasPrefix("--bench-") }) {
+            return
+        }
+
         guard isDocumentEdited else {
             recoveryStore.removeDraft(id: documentID)
             return

@@ -28,9 +28,21 @@ cp "$BIN_PATH" "$MACOS_DIR/Sutto"
 chmod +x "$MACOS_DIR/Sutto"
 strip -x "$MACOS_DIR/Sutto" 2>/dev/null || true
 
-if [[ -d "$ROOT_DIR/Resources" ]]; then
-  cp -R "$ROOT_DIR/Resources/"* "$RESOURCES_DIR/" 2>/dev/null || true
+if [[ ! -d "$ROOT_DIR/Resources/Extensions" ]]; then
+  echo "ERROR: Missing $ROOT_DIR/Resources/Extensions" >&2
+  exit 1
 fi
+
+cp -R "$ROOT_DIR/Resources/"* "$RESOURCES_DIR/"
+cp "$ROOT_DIR/Sources/CMD4C/LICENSE-MD4C.md" "$RESOURCES_DIR/LICENSE-MD4C.md"
+
+if [[ ! -f "$RESOURCES_DIR/THIRD-PARTY-NOTICES.txt" ]]; then
+  echo "ERROR: Missing $RESOURCES_DIR/THIRD-PARTY-NOTICES.txt" >&2
+  exit 1
+fi
+
+echo "==> Verifying bundled extension asset checksums (SHA256SUMS)"
+(cd "$RESOURCES_DIR/Extensions" && shasum -a 256 -c SHA256SUMS >/dev/null)
 
 swift "$ROOT_DIR/scripts/generate-icon.swift" "$RESOURCES_DIR/AppIcon.icns"
 
