@@ -246,6 +246,7 @@ public final class SuttoDocument: NSDocument {
                 self.initialText = textToSave
                 self.updateChangeCount(.changeCleared)
                 self.clearRecoveryDraft()
+                self.primaryWindowController?.documentFormatDidUpdate(self.documentFormat)
                 self.primaryWindowController?.synchronizeWindowTitleWithDocumentName()
             }
             completionHandler(nil)

@@ -12,7 +12,7 @@ func makeJapaneseMarkdownDocument(targetBytes: Int) -> String {
     ## 日本語の編集とプレビュー性能の検証
 
     スッと開いて、すぐ書ける。絵文字 🎉🚀✨ と日本語と ASCII が混在する通常のドキュメントです。
-    改行と段落、**強調**、*斜体*、~~取り消し線~~、`inline_code()`、[リンク](https://example.com) を含みます。
+    改行と段落、**強調**、*斜体*、~~取り消し線~~、`inline_code()`、[リンク](https://example.com)、![画像代替](assets/sample.png) を含みます。
 
     - タスク1: 原文の UTF-8 BOM と CRLF を保持する
     - タスク2: 日本語 IME の変換中に表示切替を保留する
@@ -46,8 +46,13 @@ let rawCRLF = Data(doc100K.replacingOccurrences(of: "\n", with: "\r\n").utf8)
 
 var decodeTimes: [Double] = []
 var encodeTimes: [Double] = []
+var render100KTimes: [Double] = []
+var diff100KTimes: [Double] = []
 var errorCount = 0
 let iterations = 30
+
+let baseline100K = MarkdownRenderer.render(doc100K)
+let edited100K = doc100K.replacingOccurrences(of: "スッと開いて", with: "スッと開いて即座に")
 
 for _ in 0..<iterations {
     let t0 = DispatchTime.now().uptimeNanoseconds
@@ -56,23 +61,66 @@ for _ in 0..<iterations {
         let t1 = DispatchTime.now().uptimeNanoseconds
         let reencoded = DocumentCodec.encode(decoded.text, metadata: decoded.metadata)
         let t2 = DispatchTime.now().uptimeNanoseconds
-        if reencoded != rawCRLF {
-            errorCount += 1
-        }
+        if reencoded != rawCRLF { errorCount += 1 }
         decodeTimes.append(Double(t1 - t0) / 1_000_000.0)
         encodeTimes.append(Double(t2 - t1) / 1_000_000.0)
     } catch {
         errorCount += 1
     }
+
+    let r0 = DispatchTime.now().uptimeNanoseconds
+    let rendered = MarkdownRenderer.render(edited100K)
+    let r1 = DispatchTime.now().uptimeNanoseconds
+    let patch = BlockDiffer.diff(old: baseline100K.blocks, new: rendered.blocks)
+    let r2 = DispatchTime.now().uptimeNanoseconds
+    if rendered.blocks.isEmpty || patch.totalInsertedCount == 0 { errorCount += 1 }
+    render100KTimes.append(Double(r1 - r0) / 1_000_000.0)
+    diff100KTimes.append(Double(r2 - r1) / 1_000_000.0)
 }
 
 decodeTimes.sort()
 encodeTimes.sort()
+render100KTimes.sort()
+diff100KTimes.sort()
 
 print(String(format: "SUTTO_BENCH_CODEC bytes=%d runs=%d errors=%d decode_p50=%.3fms decode_p95=%.3fms encode_p50=%.3fms encode_p95=%.3fms",
              rawCRLF.count, iterations, errorCount,
              percentile(decodeTimes, 0.50), percentile(decodeTimes, 0.95),
              percentile(encodeTimes, 0.50), percentile(encodeTimes, 0.95)))
-if errorCount > 0 {
+
+print(String(format: "SUTTO_BENCH_MD4C_100K bytes=%d blocks=%d runs=%d errors=%d render_p50=%.3fms render_p95=%.3fms diff_p50=%.3fms diff_p95=%.3fms",
+             doc100K.utf8.count, baseline100K.blocks.count, iterations, errorCount,
+             percentile(render100KTimes, 0.50), percentile(render100KTimes, 0.95),
+             percentile(diff100KTimes, 0.50), percentile(diff100KTimes, 0.95)))
+
+let doc1M = makeJapaneseMarkdownDocument(targetBytes: 1_048_576)
+let m1t0 = DispatchTime.now().uptimeNanoseconds
+let res1M = MarkdownRenderer.render(doc1M)
+let m1t1 = DispatchTime.now().uptimeNanoseconds
+print(String(format: "SUTTO_BENCH_MD4C_1M bytes=%d blocks=%d render=%.3fms",
+             doc1M.utf8.count, res1M.blocks.count, Double(m1t1 - m1t0) / 1_000_000.0))
+
+let doc10M = makeJapaneseMarkdownDocument(targetBytes: 10_485_760)
+let mirror10M = PreviewDocumentMirror(initialText: doc10M)
+var mirrorDeltaTimes: [Double] = []
+for i in 0..<30 {
+    let dt0 = DispatchTime.now().uptimeNanoseconds
+    let ok = mirror10M.apply(EditDelta(utf16Location: 500 + i, utf16Length: 0, replacement: "あ", generation: UInt64(i + 1)))
+    let dt1 = DispatchTime.now().uptimeNanoseconds
+    if !ok { errorCount += 1 }
+    mirrorDeltaTimes.append(Double(dt1 - dt0) / 1_000_000.0)
+}
+mirrorDeltaTimes.sort()
+print(String(format: "SUTTO_BENCH_MIRROR_10M bytes=%d runs=30 delta_p50=%.4fms delta_p95=%.4fms",
+             doc10M.utf8.count, percentile(mirrorDeltaTimes, 0.50), percentile(mirrorDeltaTimes, 0.95)))
+
+let hugeSingleLine = String(repeating: "日本語テスト1234 ", count: 40_000)
+let h0 = DispatchTime.now().uptimeNanoseconds
+let hugeRes = MarkdownRenderer.render(hugeSingleLine)
+let h1 = DispatchTime.now().uptimeNanoseconds
+print(String(format: "SUTTO_BENCH_HUGE_LINE bytes=%d blocks=%d render=%.3fms",
+             hugeSingleLine.utf8.count, hugeRes.blocks.count, Double(h1 - h0) / 1_000_000.0))
+
+if errorCount > 0 || percentile(render100KTimes, 0.95) > 5.0 {
     exit(1)
 }

@@ -46,15 +46,25 @@ public final class SuttoDocumentController: NSDocumentController {
 }
 
 @MainActor
-public final class AppDelegate: NSObject, NSApplicationDelegate {
+public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+    public static let extensionSettingsDidChangeNotification = Notification.Name("SuttoExtensionSettingsDidChange")
+
     private var hasRestoredRecoveryDrafts = false
     private let benchLaunchMode: Bool
     private let benchMemoryMode: Bool
+    private let benchPreviewMode: Bool
     private let processStartTimeNs: UInt64
+    private let settingsStore = ExtensionSettingsStore()
 
-    public init(benchLaunchMode: Bool, benchMemoryMode: Bool, processStartTimeNs: UInt64) {
+    public init(
+        benchLaunchMode: Bool,
+        benchMemoryMode: Bool,
+        benchPreviewMode: Bool,
+        processStartTimeNs: UInt64
+    ) {
         self.benchLaunchMode = benchLaunchMode
         self.benchMemoryMode = benchMemoryMode
+        self.benchPreviewMode = benchPreviewMode
         self.processStartTimeNs = processStartTimeNs
         super.init()
     }
@@ -86,14 +96,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 let tv = wc?.textView
                 let isTK2 = tv?.isUsingTextKit2 ?? false
                 let isFocused = (firstResp is SuttoTextView)
-                print(String(format: "SUTTO_LAUNCH_READY in_process_ms=%.3f docs=%d textkit2=%@ focused=%@",
+                let hasWebView = wc?.markdownPreview.webView != nil
+                print(String(format: "SUTTO_LAUNCH_READY in_process_ms=%.3f docs=%d textkit2=%@ focused=%@ webview=%@",
                              inProcessMs,
                              docs.count,
                              isTK2 ? "true" : "false",
-                             isFocused ? "true" : "false"))
+                             isFocused ? "true" : "false",
+                             hasWebView ? "true" : "false"))
                 fflush(stdout)
                 NSApp.terminate(nil)
             }
+        } else if benchPreviewMode {
+            runPreviewEndToEndBenchmark()
         } else {
             NSApp.activate(ignoringOtherApps: true)
             if benchMemoryMode {
@@ -134,8 +148,44 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         sender.reply(toOpenOrPrint: .success)
     }
 
+    @objc private func toggleGitHubAlertsExtension(_ sender: Any?) {
+        var s = settingsStore.load()
+        s.githubAlertsEnabled.toggle()
+        settingsStore.save(s)
+        NotificationCenter.default.post(name: Self.extensionSettingsDidChangeNotification, object: nil)
+    }
+
+    @objc private func toggleTeXMathExtension(_ sender: Any?) {
+        var s = settingsStore.load()
+        s.texMathEnabled.toggle()
+        settingsStore.save(s)
+        NotificationCenter.default.post(name: Self.extensionSettingsDidChangeNotification, object: nil)
+    }
+
+    @objc private func toggleMermaidExtension(_ sender: Any?) {
+        var s = settingsStore.load()
+        s.mermaidEnabled.toggle()
+        settingsStore.save(s)
+        NotificationCenter.default.post(name: Self.extensionSettingsDidChangeNotification, object: nil)
+    }
+
+    public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        let s = settingsStore.load()
+        switch menuItem.action {
+        case #selector(toggleGitHubAlertsExtension(_:)):
+            menuItem.state = s.githubAlertsEnabled ? .on : .off
+        case #selector(toggleTeXMathExtension(_:)):
+            menuItem.state = s.texMathEnabled ? .on : .off
+        case #selector(toggleMermaidExtension(_:)):
+            menuItem.state = s.mermaidEnabled ? .on : .off
+        default:
+            break
+        }
+        return true
+    }
+
     private func restoreRecoveryDraftsIfNeeded() {
-        guard !hasRestoredRecoveryDrafts, !benchLaunchMode, !benchMemoryMode else { return }
+        guard !hasRestoredRecoveryDrafts, !benchLaunchMode, !benchMemoryMode, !benchPreviewMode else { return }
         hasRestoredRecoveryDrafts = true
 
         let store = RecoveryDraftStore(directoryURL: RecoveryDraftStore.defaultDirectoryURL())
@@ -168,6 +218,97 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 suttoDoc.clearRecoveryDraft()
             }
         }
+    }
+
+    private func runPreviewEndToEndBenchmark() {
+        guard let doc = NSDocumentController.shared.documents.first as? SuttoDocument,
+              let wc = doc.windowControllers.first as? SuttoWindowController
+        else {
+            fputs("SUTTO_BENCH_PREVIEW_ERROR no document\n", stderr)
+            NSApp.terminate(nil)
+            return
+        }
+
+        let sampleUnit = """
+        ## 日本語プレビュー性能測定
+
+        スッと開いてすぐ書ける。**強調**と*斜体*と~~取り消し線~~と`code()`と[リンク](https://example.com)と![代替](img/sample.png)。
+
+        - 項目1
+        - [x] タスク完了
+        - [ ] 未完了タスク
+
+        > 引用文の段落です。
+
+        | 項目 | 値 |
+        | --- | ---: |
+        | 速度 | 高速 |
+
+        ```swift
+        let answer = 42
+        ```
+
+        """
+        var text = "# Sutto 100 KiB Benchmark\n\n"
+        while text.utf8.count < 102_400 {
+            text.append(sampleUnit)
+        }
+        wc.loadInitialText(text)
+        let bytesCount = text.utf8.count
+        let firstPreviewStart = DispatchTime.now().uptimeNanoseconds
+
+        var phase = 0
+        var firstPreviewMs = 0.0
+        var splitUpdateStart: UInt64 = 0
+        var splitUpdateMs = 0.0
+        var patchDomMs = 0.0
+
+        wc.markdownPreview.onPatchApplied = { [weak wc] _, domMs in
+            guard let wc else { return }
+            if phase == 0 {
+                firstPreviewMs = Double(DispatchTime.now().uptimeNanoseconds - firstPreviewStart) / 1_000_000.0
+                phase = 1
+                wc.toggleSplitView(nil)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    splitUpdateStart = DispatchTime.now().uptimeNanoseconds
+                    wc.textView.insertText("SUTTO_PATCH_MARKER ", replacementRange: NSRange(location: 28, length: 0))
+                }
+            } else if phase == 1 {
+                splitUpdateMs = Double(DispatchTime.now().uptimeNanoseconds - splitUpdateStart) / 1_000_000.0
+                patchDomMs = domMs
+                phase = 2
+                wc.markdownPreview.fetchMetrics { metrics in
+                    let nativeShellLoads = wc.markdownPreview.nativeShellLoadCount
+                    let patchCount = metrics?["patchCount"] as? Int ?? -1
+                    let blockCount = metrics?["blockCount"] as? Int ?? -1
+                    let loadedExts = (metrics?["loadedExtensions"] as? [String])?.count ?? -1
+                    let firstText = metrics?["firstText"] as? String ?? ""
+                    let secondText = metrics?["secondText"] as? String ?? ""
+                    let markerPresent = firstText.contains("SUTTO_PATCH_MARKER") || secondText.contains("SUTTO_PATCH_MARKER")
+                    let appMemMiB = Double(Self.currentPhysicalFootprintBytes()) / (1024.0 * 1024.0)
+                    let isTK2 = wc.textView.isUsingTextKit2
+                    print(String(format: "SUTTO_PREVIEW_BENCH bytes=%d first_preview_ms=%.2f split_update_ms=%.2f dom_patch_ms=%.2f shell_loads=%d patches=%d blocks=%d loaded_exts=%d marker=%@ app_mib=%.2f textkit2=%@",
+                                 bytesCount, firstPreviewMs, splitUpdateMs, patchDomMs,
+                                 nativeShellLoads, patchCount, blockCount, loadedExts,
+                                 markerPresent ? "true" : "false",
+                                 appMemMiB,
+                                 isTK2 ? "true" : "false"))
+                    fflush(stdout)
+                    if CommandLine.arguments.contains("--hold") {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
+                            let settledMiB = Double(Self.currentPhysicalFootprintBytes()) / (1024.0 * 1024.0)
+                            print(String(format: "SUTTO_PREVIEW_SETTLED app_mib=%.2f", settledMiB))
+                            fflush(stdout)
+                            NSApp.terminate(nil)
+                        }
+                    } else {
+                        NSApp.terminate(nil)
+                    }
+                }
+            }
+        }
+
+        wc.togglePreview(nil)
     }
 
     private static func currentPhysicalFootprintBytes() -> UInt64 {
@@ -237,9 +378,28 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let viewMenuItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
+        viewMenu.addItem(withTitle: "Toggle Preview", action: #selector(SuttoWindowController.togglePreview(_:)), keyEquivalent: "r")
+        let splitItem = viewMenu.addItem(withTitle: "Toggle Split View", action: #selector(SuttoWindowController.toggleSplitView(_:)), keyEquivalent: "R")
+        splitItem.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(withTitle: "Preview as Markdown", action: #selector(SuttoWindowController.togglePreviewAsMarkdown(_:)), keyEquivalent: "")
+        viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: "Zoom In", action: #selector(SuttoWindowController.zoomIn(_:)), keyEquivalent: "+")
         viewMenu.addItem(withTitle: "Zoom Out", action: #selector(SuttoWindowController.zoomOut(_:)), keyEquivalent: "-")
         viewMenu.addItem(withTitle: "Actual Size", action: #selector(SuttoWindowController.resetZoom(_:)), keyEquivalent: "0")
+        if MarkdownPreviewController.hasBundledExtensionsDirectory() {
+            viewMenu.addItem(.separator())
+            let extMenuItem = NSMenuItem(title: "Extensions", action: nil, keyEquivalent: "")
+            let extMenu = NSMenu(title: "Extensions")
+            let alertsItem = extMenu.addItem(withTitle: "GitHub Alerts", action: #selector(toggleGitHubAlertsExtension(_:)), keyEquivalent: "")
+            alertsItem.target = self
+            let mathItem = extMenu.addItem(withTitle: "TeX Math (KaTeX)", action: #selector(toggleTeXMathExtension(_:)), keyEquivalent: "")
+            mathItem.target = self
+            let mermaidItem = extMenu.addItem(withTitle: "Mermaid Diagrams", action: #selector(toggleMermaidExtension(_:)), keyEquivalent: "")
+            mermaidItem.target = self
+            extMenuItem.submenu = extMenu
+            viewMenu.addItem(extMenuItem)
+        }
+
         viewMenuItem.submenu = viewMenu
         mainMenu.addItem(viewMenuItem)
 

@@ -487,6 +487,9 @@ typedef MD_PARSER MD_RENDERER;
  */
 int md_parse(const MD_CHAR* text, MD_SIZE size, const MD_PARSER* parser, void* userdata);
 
+typedef void (*MD_BLOCK_SPAN_CALLBACK)(MD_BLOCKTYPE type, MD_OFFSET beg, MD_OFFSET end, int is_closer, void* userdata);
+int md_parse_sutto(const MD_CHAR* text, MD_SIZE size, const MD_PARSER* parser, MD_BLOCK_SPAN_CALLBACK block_span, void* userdata);
+
 
 #ifdef __cplusplus
     }  /* extern "C" { */

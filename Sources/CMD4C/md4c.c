@@ -175,7 +175,10 @@ struct MD_CTX_tag {
     const CHAR* text;
     SZ size;
     MD_PARSER parser;
+    MD_BLOCK_SPAN_CALLBACK sutto_block_span;
     void* userdata;
+    OFF cur_line_beg;
+    OFF cur_line_end;
 
     /* When this is true, it allows some optimizations. */
     int doc_ends_with_newline;
@@ -5391,6 +5394,8 @@ struct MD_BLOCK_tag {
      * MD_BLOCK_OL:     Start item number.
      */
     MD_SIZE n_lines;
+    OFF src_beg;
+    OFF src_end;
 };
 
 struct MD_CONTAINER_tag {
@@ -5597,8 +5602,11 @@ md_process_leaf_block(MD_CTX* ctx, MD_BLOCK* block)
             break;
     }
 
-    if(!is_in_tight_list  ||  block->type != MD_BLOCK_P)
+    if(ctx->sutto_block_span != NULL)
+        ctx->sutto_block_span(block->type, block->src_beg, block->src_end, 0, ctx->userdata);
+    if(!is_in_tight_list  ||  block->type != MD_BLOCK_P) {
         MD_ENTER_BLOCK(block->type, (void*) &det);
+    }
 
     /* Process the block contents accordingly to is type. */
     switch(block->type) {
@@ -5628,8 +5636,11 @@ md_process_leaf_block(MD_CTX* ctx, MD_BLOCK* block)
             break;
     }
 
-    if(!is_in_tight_list  ||  block->type != MD_BLOCK_P)
+    if(!is_in_tight_list  ||  block->type != MD_BLOCK_P) {
         MD_LEAVE_BLOCK(block->type, (void*) &det);
+    }
+    if(ctx->sutto_block_span != NULL)
+        ctx->sutto_block_span(block->type, block->src_beg, block->src_end, 1, ctx->userdata);
 
 abort:
     if(clean_fence_code_detail) {
@@ -5700,6 +5711,8 @@ md_process_all_blocks(MD_CTX* ctx)
         if(block->flags & MD_BLOCK_CONTAINER) {
             if(block->flags & MD_BLOCK_CONTAINER_CLOSER) {
                 MD_LEAVE_BLOCK(block->type, &det);
+                if(ctx->sutto_block_span != NULL)
+                    ctx->sutto_block_span(block->type, block->src_beg, block->src_end, 1, ctx->userdata);
 
                 if(block->type == MD_BLOCK_UL || block->type == MD_BLOCK_OL ||
                    block->type == MD_BLOCK_QUOTE || block->type == MD_BLOCK_ADMONITION)
@@ -5707,6 +5720,8 @@ md_process_all_blocks(MD_CTX* ctx)
             }
 
             if(block->flags & MD_BLOCK_CONTAINER_OPENER) {
+                if(ctx->sutto_block_span != NULL)
+                    ctx->sutto_block_span(block->type, block->src_beg, block->src_end, 0, ctx->userdata);
                 MD_ENTER_BLOCK(block->type, &det);
 
                 if(block->type == MD_BLOCK_UL || block->type == MD_BLOCK_OL) {
@@ -5819,6 +5834,8 @@ md_start_new_block(MD_CTX* ctx, const MD_LINE_ANALYSIS* line)
     block->flags = 0;
     block->data = line->data;
     block->n_lines = 0;
+    block->src_beg = ctx->cur_line_beg;
+    block->src_end = line->end;
 
     ctx->current_block = block;
     return 0;
@@ -5876,8 +5893,12 @@ md_consume_link_reference_definitions(MD_CTX* ctx)
 
     /* We may need to turn the first line after the link ref. def(s) into HR.
      * (https://github.com/mity/md4c/issues/414) */
+    OFF hr_beg = 0;
+    OFF hr_end = 0;
     if(n < n_lines  &&  md_is_hr_line(ctx, lines[n].beg, &ignored, &ignored)) {
         inject_hr = true;
+        hr_beg = lines[n].beg;
+        hr_end = lines[n].end;
         n++;    /* Remove one more line below. */
     }
 
@@ -5890,6 +5911,7 @@ md_consume_link_reference_definitions(MD_CTX* ctx)
         /* Remove some initial lines from the block. */
         memmove(lines, lines + n, (n_lines - n) * sizeof(MD_LINE));
         ctx->current_block->n_lines -= n;
+        ctx->current_block->src_beg = lines[0].beg;
         ctx->n_block_bytes -= n * sizeof(MD_LINE);
     }
 
@@ -5909,6 +5931,8 @@ md_consume_link_reference_definitions(MD_CTX* ctx)
 
         memset(hr_block, 0, sizeof(MD_BLOCK));
         hr_block->type = MD_BLOCK_HR;
+        hr_block->src_beg = hr_beg;
+        hr_block->src_end = hr_end;
     }
 
     return 0;
@@ -5984,6 +6008,8 @@ md_add_line_into_current_block(MD_CTX* ctx, const MD_LINE_ANALYSIS* analysis)
         line->end = analysis->end;
     }
     ctx->current_block->n_lines++;
+    if(analysis->end > ctx->current_block->src_end)
+        ctx->current_block->src_end = analysis->end;
 
     return 0;
 }
@@ -6028,6 +6054,8 @@ md_push_container_bytes(MD_CTX* ctx, MD_BLOCKTYPE type, unsigned start,
     block->flags = flags;
     block->data = data;
     block->n_lines = start;
+    block->src_beg = ctx->cur_line_beg;
+    block->src_end = ctx->cur_line_end;
 
 abort:
     return ret;
@@ -7121,6 +7149,8 @@ md_process_line(MD_CTX* ctx, const MD_LINE_ANALYSIS** p_pivot_line, MD_LINE_ANAL
 
     /* Blank line ends current leaf block. */
     if(line->type == MD_LINE_BLANK) {
+        if(ctx->current_block != NULL  &&  line->beg < line->end  &&  line->end > ctx->current_block->src_end)
+            ctx->current_block->src_end = line->end;
         MD_CHECK(md_end_current_block(ctx));
         /* Count only genuinely empty lines: some non-blank lines (e.g. a closing
          * code fence) are internally retyped as MD_LINE_BLANK but still hold
@@ -7278,13 +7308,23 @@ md_process_doc(MD_CTX *ctx)
     MD_ENTER_BLOCK(MD_BLOCK_DOC, NULL);
 
     while(off < ctx->size) {
+        OFF line_start_off = off;
+        OFF raw_line_end = off;
+        while(raw_line_end < ctx->size && !ISNEWLINE_(ctx->text[raw_line_end]))
+            raw_line_end++;
         if(line == pivot_line)
             line = (line == &line_buf[0] ? &line_buf[1] : &line_buf[0]);
 
+        ctx->cur_line_beg = line_start_off;
+        ctx->cur_line_end = raw_line_end;
         MD_CHECK(md_analyze_line(ctx, off, &off, pivot_line, line));
+        if(raw_line_end > ctx->cur_line_end)
+            ctx->cur_line_end = raw_line_end;
         MD_CHECK(md_process_line(ctx, &pivot_line, line));
     }
 
+    ctx->cur_line_beg = ctx->size;
+    ctx->cur_line_end = ctx->size;
     MD_CHECK(md_end_current_block(ctx));
 
     MD_CHECK(md_build_ref_def_hashtable(ctx));
@@ -7338,6 +7378,12 @@ abort:
 int
 md_parse(const MD_CHAR* text, MD_SIZE size, const MD_PARSER* parser, void* userdata)
 {
+    return md_parse_sutto(text, size, parser, NULL, userdata);
+}
+
+int
+md_parse_sutto(const MD_CHAR* text, MD_SIZE size, const MD_PARSER* parser, MD_BLOCK_SPAN_CALLBACK block_span, void* userdata)
+{
     MD_CTX ctx;
     int i;
     int ret;
@@ -7353,6 +7399,7 @@ md_parse(const MD_CHAR* text, MD_SIZE size, const MD_PARSER* parser, void* userd
     ctx.text = text;
     ctx.size = size;
     memcpy(&ctx.parser, parser, sizeof(MD_PARSER));
+    ctx.sutto_block_span = block_span;
     ctx.userdata = userdata;
     ctx.code_indent_offset = (ctx.parser.flags & MD_FLAG_NOINDENTEDCODEBLOCKS) ? (OFF)(-1) : 4;
     md_build_mark_char_map(&ctx);

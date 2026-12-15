@@ -6,6 +6,9 @@ import SuttoCore
 public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
     public var onFilesDropped: (([URL]) -> Void)?
     public var onCompositionEnded: (() -> Void)?
+    public var onIMEStateChanged: ((Bool) -> Void)?
+    public var onEditDelta: ((NSRange, String) -> Void)?
+    public var onZoomChanged: ((CGFloat) -> Void)?
 
     public static let defaultFontSize: CGFloat = 15
     public static let minFontSize: CGFloat = 10
@@ -14,6 +17,8 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
     public private(set) var currentFontSize: CGFloat = SuttoTextView.defaultFontSize
     public private(set) var didFallbackToTextKit1: Bool = false
 
+    private var lineStartsUTF16: [Int] = [0]
+    private var lineIndexDirty: Bool = false
     nonisolated(unsafe) private var fallbackObserver: NSObjectProtocol?
 
     public static func makeTextKit2Editor(frame: NSRect) -> SuttoTextView {
@@ -104,6 +109,10 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         ]
     }
 
+    public var zoomScale: Double {
+        Double(currentFontSize / Self.defaultFontSize)
+    }
+
     public func applyFontSize(_ size: CGFloat) {
         let clamped = min(max(size, Self.minFontSize), Self.maxFontSize)
         currentFontSize = clamped
@@ -124,6 +133,7 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
             undoManager?.enableUndoRegistration()
         }
         font = newFont
+        onZoomChanged?(clamped)
     }
 
     public func zoomIn() {
@@ -154,10 +164,91 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         }
         typingAttributes = attributes
         undoManager?.enableUndoRegistration()
+        lineIndexDirty = true
     }
 
     public var isUsingTextKit2: Bool {
         !didFallbackToTextKit1 && textLayoutManager != nil && textContentStorage != nil
+    }
+
+    public func viewportTopSourceLine() -> Int {
+        guard let contentStorage = textContentStorage,
+              let layoutManager = textLayoutManager,
+              let storage = contentStorage.textStorage
+        else {
+            return caretSourceLine()
+        }
+
+        let startLoc: NSTextLocation
+        if let viewportRange = layoutManager.textViewportLayoutController.viewportRange {
+            startLoc = viewportRange.location
+        } else {
+            return caretSourceLine()
+        }
+
+        let utf16Offset = contentStorage.offset(from: contentStorage.documentRange.location, to: startLoc)
+        return lineNumber(forUTF16Offset: utf16Offset, in: storage.string as NSString)
+    }
+
+    public func caretSourceLine() -> Int {
+        guard let storage = textContentStorage?.textStorage else { return 0 }
+        let caret = selectedRange().location
+        return lineNumber(forUTF16Offset: caret, in: storage.string as NSString)
+    }
+
+    public func scrollToSourceLine(_ targetLine: Int) {
+        guard let storage = textContentStorage?.textStorage else { return }
+        let ns = storage.string as NSString
+        let total = ns.length
+        if targetLine <= 0 || total == 0 {
+            scrollRangeToVisible(NSRange(location: 0, length: 0))
+            return
+        }
+        var currentLine = 0
+        var idx = 0
+        while idx < total && currentLine < targetLine {
+            let nl = ns.range(of: "\n", options: [], range: NSRange(location: idx, length: total - idx))
+            if nl.location == NSNotFound {
+                idx = total
+                break
+            }
+            idx = nl.location + 1
+            currentLine += 1
+        }
+        scrollRangeToVisible(NSRange(location: min(idx, total), length: 0))
+    }
+
+    private func rebuildLineIndexIfNeeded(from ns: NSString) {
+        guard lineIndexDirty else { return }
+        lineIndexDirty = false
+        lineStartsUTF16.removeAll(keepingCapacity: true)
+        lineStartsUTF16.append(0)
+        let total = ns.length
+        var idx = 0
+        while idx < total {
+            let nl = ns.range(of: "\n", options: [], range: NSRange(location: idx, length: total - idx))
+            if nl.location == NSNotFound {
+                break
+            }
+            idx = nl.location + 1
+            lineStartsUTF16.append(idx)
+        }
+    }
+
+    private func lineNumber(forUTF16Offset offset: Int, in ns: NSString) -> Int {
+        rebuildLineIndexIfNeeded(from: ns)
+        let clamped = max(0, min(offset, ns.length))
+        var lo = 0
+        var hi = lineStartsUTF16.count
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2
+            if lineStartsUTF16[mid] <= clamped {
+                lo = mid
+            } else {
+                hi = mid
+            }
+        }
+        return lo
     }
 
     public nonisolated func textStorage(
@@ -166,10 +257,22 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         range editedRange: NSRange,
         changeInLength delta: Int
     ) {
-        guard editedMask.contains(.editedCharacters), editedRange.length > 0 else { return }
+        guard editedMask.contains(.editedCharacters) else { return }
         MainActor.assumeIsolated {
-            let attributes = currentTextAttributes()
-            self.textContentStorage?.textStorage?.addAttributes(attributes, range: editedRange)
+            guard let storage = self.textContentStorage?.textStorage else { return }
+            self.lineIndexDirty = true
+            if editedRange.length > 0 {
+                let attributes = currentTextAttributes()
+                storage.addAttributes(attributes, range: editedRange)
+            }
+            if let callback = self.onEditDelta {
+                let oldLength = max(0, editedRange.length - delta)
+                let oldRange = NSRange(location: editedRange.location, length: oldLength)
+                let replacement = editedRange.length > 0
+                    ? (storage.string as NSString).substring(with: editedRange)
+                    : ""
+                callback(oldRange, replacement)
+            }
         }
     }
 
@@ -189,6 +292,7 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         let wasMarked = hasMarkedText()
         super.unmarkText()
         if wasMarked {
+            onIMEStateChanged?(false)
             onCompositionEnded?()
         }
     }
@@ -205,6 +309,7 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
             super.insertText(string, replacementRange: replacementRange)
         }
         if wasMarked && !hasMarkedText() {
+            onIMEStateChanged?(false)
             onCompositionEnded?()
         }
     }
@@ -212,8 +317,12 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
     public override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         let wasMarked = hasMarkedText()
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
-        if wasMarked && !hasMarkedText() {
-            onCompositionEnded?()
+        let isNowMarked = hasMarkedText()
+        if isNowMarked != wasMarked {
+            onIMEStateChanged?(isNowMarked)
+            if wasMarked && !isNowMarked {
+                onCompositionEnded?()
+            }
         }
     }
 
@@ -221,6 +330,7 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         let wasMarked = hasMarkedText()
         super.doCommand(by: selector)
         if wasMarked && !hasMarkedText() {
+            onIMEStateChanged?(false)
             onCompositionEnded?()
         }
     }
