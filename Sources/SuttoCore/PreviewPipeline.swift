@@ -29,6 +29,21 @@ public final class PreviewDocumentMirror {
         buffer.setString(text)
     }
 
+    public func utf16Unit(at index: Int) -> unichar? {
+        guard index >= 0, index < buffer.length else { return nil }
+        return buffer.character(at: index)
+    }
+
+    public func substring(utf16Location: Int, utf16Length: Int) -> String? {
+        guard utf16Location >= 0,
+              utf16Length >= 0,
+              utf16Location + utf16Length <= buffer.length
+        else {
+            return nil
+        }
+        return buffer.substring(with: NSRange(location: utf16Location, length: utf16Length))
+    }
+
     @discardableResult
     public func apply(_ delta: EditDelta) -> Bool {
         let len = buffer.length
@@ -59,6 +74,7 @@ public struct PreviewRenderOutput: Sendable, Equatable {
     public let patch: BlockDiffPatch
     public let isFullRefresh: Bool
     public let renderDurationMs: Double
+    public let usedIncrementalFastPath: Bool
 
     public init(
         documentID: UUID,
@@ -68,7 +84,8 @@ public struct PreviewRenderOutput: Sendable, Equatable {
         rendered: RenderedDocument,
         patch: BlockDiffPatch,
         isFullRefresh: Bool,
-        renderDurationMs: Double
+        renderDurationMs: Double,
+        usedIncrementalFastPath: Bool = false
     ) {
         self.documentID = documentID
         self.baseGeneration = baseGeneration
@@ -78,7 +95,14 @@ public struct PreviewRenderOutput: Sendable, Equatable {
         self.patch = patch
         self.isFullRefresh = isFullRefresh
         self.renderDurationMs = renderDurationMs
+        self.usedIncrementalFastPath = usedIncrementalFastPath
     }
+}
+
+private struct PendingFastParagraphEdit {
+    var blockIndex: Int
+    var utf16Delta: Int
+    var utf8Delta: Int
 }
 
 public actor PreviewPipeline {
@@ -101,9 +125,13 @@ public actor PreviewPipeline {
     private var lastRenderedSettings: ExtensionSettings?
     private var hasRenderedOnce = false
     private var settingsDirty = false
+    private var documentHasLinkRefCandidate = false
+    private var pendingFastEdit: PendingFastParagraphEdit?
+    private var fastPathDisqualifiedForBatch = false
 
     private var scheduledTask: Task<Void, Never>?
     private var firstUnscheduledEditNs: UInt64?
+    private var lastRenderCompletedNs: UInt64 = 0
 
     private var onOutput: (@Sendable (PreviewRenderOutput) -> Void)?
 
@@ -135,11 +163,25 @@ public actor PreviewPipeline {
             self.settingsDirty = true
         }
 
+        let sameDocState = hasRenderedOnce
+            && !forceFullRefresh
+            && !settingsDirty
+            && !needsSnapshotResync
+            && hasSyncedSnapshot
+            && generation == renderedGeneration
+            && generation == latestGeneration
+            && settings == lastRenderedSettings
+
+        if sameDocState {
+            return
+        }
+
         if forceFullRefresh {
             lastRenderedBlocks = []
             lastRenderedSettings = nil
             hasRenderedOnce = false
             renderedGeneration = 0
+            invalidateFastPath()
         }
 
         if !hasSyncedSnapshot || generation >= latestGeneration || needsSnapshotResync {
@@ -147,16 +189,7 @@ public actor PreviewPipeline {
             latestGeneration = generation
             hasSyncedSnapshot = true
             needsSnapshotResync = false
-        }
-
-        let sameDocState = hasRenderedOnce
-            && !forceFullRefresh
-            && !settingsDirty
-            && generation == renderedGeneration
-            && settings == lastRenderedSettings
-
-        if sameDocState {
-            return
+            invalidateFastPath()
         }
 
         scheduledTask?.cancel()
@@ -176,6 +209,7 @@ public actor PreviewPipeline {
         guard newSettings != settings else { return }
         settings = newSettings
         settingsDirty = true
+        invalidateFastPath()
         guard active, !isComposingIME, !needsSnapshotResync else { return }
         scheduledTask?.cancel()
         scheduledTask = nil
@@ -199,21 +233,35 @@ public actor PreviewPipeline {
     public func enqueueDelta(_ delta: EditDelta) -> Bool {
         guard hasSyncedSnapshot, !needsSnapshotResync else {
             needsSnapshotResync = true
+            invalidateFastPath()
             return false
         }
         guard delta.generation == latestGeneration + 1 else {
             needsSnapshotResync = true
             scheduledTask?.cancel()
             scheduledTask = nil
+            invalidateFastPath()
             return false
         }
-        guard mirror.apply(delta) else {
+
+        let splitsSurrogate = isSurrogateSplitBoundary(at: delta.utf16Location)
+            || isSurrogateSplitBoundary(at: delta.utf16Location + delta.utf16Length)
+        let oldSlice = mirror.substring(utf16Location: delta.utf16Location, utf16Length: delta.utf16Length)
+        guard let oldSlice, mirror.apply(delta) else {
             needsSnapshotResync = true
             scheduledTask?.cancel()
             scheduledTask = nil
+            invalidateFastPath()
             return false
         }
         latestGeneration = delta.generation
+
+        if splitsSurrogate {
+            invalidateFastPath()
+        } else {
+            updateFastPathCandidate(delta: delta, oldSlice: oldSlice)
+        }
+
         guard active, !isComposingIME else { return true }
         scheduleCoalescedRender()
         return true
@@ -227,16 +275,146 @@ public actor PreviewPipeline {
         latestGeneration = generation
         hasSyncedSnapshot = true
         needsSnapshotResync = false
+        invalidateFastPath()
         guard active, !isComposingIME else { return }
         scheduleCoalescedRender()
     }
 
+    private func isSurrogateSplitBoundary(at utf16Offset: Int) -> Bool {
+        guard utf16Offset > 0, utf16Offset < mirror.utf16Length else { return false }
+        guard let prev = mirror.utf16Unit(at: utf16Offset - 1),
+              let next = mirror.utf16Unit(at: utf16Offset)
+        else { return false }
+        return (0xD800...0xDBFF).contains(prev) && (0xDC00...0xDFFF).contains(next)
+    }
+
+    private static func containsLinkRefMarkerUTF8(_ text: String) -> Bool {
+        let bytes = Array(text.utf8)
+        guard bytes.count >= 2 else { return false }
+        for i in 0..<(bytes.count - 1) {
+            if bytes[i] == 0x5D && bytes[i + 1] == 0x3A { // "]:"
+                return true
+            }
+        }
+        return false
+    }
+
+    private func invalidateFastPath() {
+        pendingFastEdit = nil
+        fastPathDisqualifiedForBatch = true
+    }
+
+    private func updateFastPathCandidate(delta: EditDelta, oldSlice: String) {
+        guard hasRenderedOnce,
+              !settingsDirty,
+              !documentHasLinkRefCandidate,
+              !fastPathDisqualifiedForBatch,
+              !lastRenderedBlocks.isEmpty
+        else {
+            invalidateFastPath()
+            return
+        }
+
+        guard Self.isSafeInlineParagraphText(oldSlice),
+              Self.isSafeInlineParagraphText(delta.replacement)
+        else {
+            invalidateFastPath()
+            return
+        }
+
+        let replacementUTF16Len = (delta.replacement as NSString).length
+        let utf16Delta = replacementUTF16Len - delta.utf16Length
+        let utf8Delta = delta.replacement.utf8.count - oldSlice.utf8.count
+
+        if var existing = pendingFastEdit {
+            let b = lastRenderedBlocks[existing.blockIndex]
+            let currentEnd = b.utf16End + existing.utf16Delta
+            if delta.utf16Location > b.utf16Start && delta.utf16Location + delta.utf16Length <= currentEnd {
+                existing.utf16Delta += utf16Delta
+                existing.utf8Delta += utf8Delta
+                pendingFastEdit = existing
+            } else {
+                invalidateFastPath()
+            }
+            return
+        }
+
+        guard let blockIdx = findContainingParagraphBlockIndex(
+            utf16Start: delta.utf16Location,
+            utf16End: delta.utf16Location + delta.utf16Length
+        ) else {
+            invalidateFastPath()
+            return
+        }
+
+        let b = lastRenderedBlocks[blockIdx]
+        // Require strictly after block start so line-start block syntax (lists, headings, quotes, setext, fences) cannot form
+        guard delta.utf16Location > b.utf16Start,
+              b.lineStart == b.lineEnd
+        else {
+            invalidateFastPath()
+            return
+        }
+
+        pendingFastEdit = PendingFastParagraphEdit(
+            blockIndex: blockIdx,
+            utf16Delta: utf16Delta,
+            utf8Delta: utf8Delta
+        )
+    }
+
+    private func findContainingParagraphBlockIndex(utf16Start: Int, utf16End: Int) -> Int? {
+        var lo = 0
+        var hi = lastRenderedBlocks.count - 1
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2
+            let b = lastRenderedBlocks[mid]
+            if utf16Start < b.utf16Start {
+                if mid == 0 { return nil }
+                hi = mid - 1
+            } else if utf16Start > b.utf16End {
+                lo = mid + 1
+            } else {
+                guard b.kind == .paragraph, utf16End <= b.utf16End else { return nil }
+                return mid
+            }
+        }
+        return nil
+    }
+
+    private static func isSafeInlineParagraphText(_ s: String) -> Bool {
+        for scalar in s.unicodeScalars {
+            switch scalar.value {
+            case 0x0A, 0x0D, // \n, \r
+                 0x5B, 0x5D, // [, ] (links / reference definitions)
+                 0x3A,       // : (reference definitions / autolinks)
+                 0x60, 0x7E, // `, ~ (code fences / strikethrough)
+                 0x24,       // $ (TeX math)
+                 0x3C, 0x3E, // <, > (HTML / blockquotes / autolinks)
+                 0x7C,       // | (tables)
+                 0x5C:       // \ (escapes / hard breaks)
+                return false
+            default:
+                continue
+            }
+        }
+        return true
+    }
+
     private func scheduleCoalescedRender() {
         let now = DispatchTime.now().uptimeNanoseconds
+
+        // Leading-edge immediate delivery when idle >= debounceNs gives sub-frame preview latency
+        if scheduledTask == nil && (lastRenderCompletedNs == 0 || now &- lastRenderCompletedNs >= debounceNs) {
+            firstUnscheduledEditNs = nil
+            renderNow(forceFullRefresh: settingsDirty)
+            return
+        }
+
         if firstUnscheduledEditNs == nil {
             firstUnscheduledEditNs = now
         }
-        let elapsed = now - (firstUnscheduledEditNs ?? now)
+        let elapsed = now &- (firstUnscheduledEditNs ?? now)
         if elapsed >= maxLatencyNs {
             scheduledTask?.cancel()
             scheduledTask = nil
@@ -268,12 +446,35 @@ public actor PreviewPipeline {
 
         let gen = latestGeneration
         let currentSettings = settings
-        let text = mirror.snapshotString()
         let baseGen = forceFullRefresh || !hasRenderedOnce ? 0 : renderedGeneration
 
         let t0 = DispatchTime.now().uptimeNanoseconds
+
+        if !forceFullRefresh,
+           hasRenderedOnce,
+           !settingsDirty,
+           !fastPathDisqualifiedForBatch,
+           let fast = pendingFastEdit,
+           let fastOutput = tryIncrementalParagraphRender(fast: fast, gen: gen, baseGen: baseGen, settings: currentSettings, t0: t0)
+        {
+            pendingFastEdit = nil
+            fastPathDisqualifiedForBatch = false
+            lastRenderCompletedNs = DispatchTime.now().uptimeNanoseconds
+            onOutput?(fastOutput)
+            return
+        }
+
+        pendingFastEdit = nil
+        fastPathDisqualifiedForBatch = false
+
+        let text = mirror.snapshotString()
+        documentHasLinkRefCandidate = Self.containsLinkRefMarkerUTF8(text)
+
         let rendered = MarkdownRenderer.render(text, settings: currentSettings)
-        guard !rendered.didFail else { return }
+        guard !rendered.didFail else {
+            fastPathDisqualifiedForBatch = true
+            return
+        }
 
         let oldBlocks = (forceFullRefresh || !hasRenderedOnce) ? [] : lastRenderedBlocks
         let patch = BlockDiffer.diff(old: oldBlocks, new: rendered.blocks)
@@ -285,6 +486,7 @@ public actor PreviewPipeline {
         lastRenderedSettings = currentSettings
         hasRenderedOnce = true
         settingsDirty = false
+        lastRenderCompletedNs = t1
 
         let output = PreviewRenderOutput(
             documentID: documentID,
@@ -294,8 +496,127 @@ public actor PreviewPipeline {
             rendered: rendered,
             patch: patch,
             isFullRefresh: forceFullRefresh || baseGen == 0,
-            renderDurationMs: durationMs
+            renderDurationMs: durationMs,
+            usedIncrementalFastPath: false
         )
         onOutput?(output)
+    }
+
+    private func tryIncrementalParagraphRender(
+        fast: PendingFastParagraphEdit,
+        gen: UInt64,
+        baseGen: UInt64,
+        settings: ExtensionSettings,
+        t0: UInt64
+    ) -> PreviewRenderOutput? {
+        guard fast.blockIndex >= 0, fast.blockIndex < lastRenderedBlocks.count else {
+            return nil
+        }
+        let oldBlock = lastRenderedBlocks[fast.blockIndex]
+        let newUTF16Len = (oldBlock.utf16End - oldBlock.utf16Start) + fast.utf16Delta
+        guard newUTF16Len > 0,
+              let slice = mirror.substring(utf16Location: oldBlock.utf16Start, utf16Length: newUTF16Len),
+              let firstByte = slice.utf8.first,
+              firstByte != 0x20,
+              firstByte != 0x09,
+              !Self.containsLinkRefMarkerUTF8(slice)
+        else {
+            return nil
+        }
+
+        let localRendered = MarkdownRenderer.render(slice, settings: settings)
+        guard !localRendered.didFail,
+              localRendered.blocks.count == 1,
+              localRendered.blocks[0].kind == .paragraph,
+              localRendered.blocks[0].srcByteStart == 0,
+              localRendered.blocks[0].utf16Start == 0
+        else {
+            return nil
+        }
+
+        let localBlock = localRendered.blocks[0]
+        let updatedBlock = RenderedBlock(
+            kind: .paragraph,
+            srcByteStart: oldBlock.srcByteStart,
+            srcByteEnd: oldBlock.srcByteStart + localBlock.srcByteEnd,
+            lineStart: oldBlock.lineStart,
+            lineEnd: oldBlock.lineEnd,
+            utf16Start: oldBlock.utf16Start,
+            utf16End: oldBlock.utf16Start + localBlock.utf16End,
+            contentHash: localBlock.contentHash,
+            hasMath: localBlock.hasMath,
+            hasMermaid: localBlock.hasMermaid,
+            hasAlert: localBlock.hasAlert,
+            html: localBlock.html
+        )
+
+        var updatedBlocks = lastRenderedBlocks
+        updatedBlocks[fast.blockIndex] = updatedBlock
+        if fast.utf16Delta != 0 || fast.utf8Delta != 0 {
+            let startShift = fast.blockIndex + 1
+            if startShift < updatedBlocks.count {
+                for i in startShift..<updatedBlocks.count {
+                    let b = updatedBlocks[i]
+                    updatedBlocks[i] = RenderedBlock(
+                        kind: b.kind,
+                        srcByteStart: b.srcByteStart + fast.utf8Delta,
+                        srcByteEnd: b.srcByteEnd + fast.utf8Delta,
+                        lineStart: b.lineStart,
+                        lineEnd: b.lineEnd,
+                        utf16Start: b.utf16Start + fast.utf16Delta,
+                        utf16End: b.utf16End + fast.utf16Delta,
+                        contentHash: b.contentHash,
+                        hasMath: b.hasMath,
+                        hasMermaid: b.hasMermaid,
+                        hasAlert: b.hasAlert,
+                        html: b.html
+                    )
+                }
+            }
+        }
+
+        let patch: BlockDiffPatch
+        if updatedBlock.contentHash == oldBlock.contentHash && updatedBlock.html == oldBlock.html {
+            patch = BlockDiffPatch(hunks: [])
+        } else {
+            let hunk = BlockEditHunk(
+                oldStart: fast.blockIndex,
+                deleteCount: 1,
+                inserted: [BlockPatchItem(block: updatedBlock)]
+            )
+            patch = BlockDiffPatch(hunks: [hunk])
+        }
+
+        let docHasMath = updatedBlocks.contains(where: \.hasMath)
+        let docHasMermaid = updatedBlocks.contains(where: \.hasMermaid)
+        let docHasAlerts = updatedBlocks.contains(where: \.hasAlert)
+        let renderedDoc = RenderedDocument(
+            blocks: updatedBlocks,
+            hasMath: docHasMath,
+            hasMermaid: docHasMermaid,
+            hasAlerts: docHasAlerts,
+            didFail: false
+        )
+
+        let t1 = DispatchTime.now().uptimeNanoseconds
+        let durationMs = Double(t1 - t0) / 1_000_000.0
+
+        renderedGeneration = gen
+        lastRenderedBlocks = updatedBlocks
+        lastRenderedSettings = settings
+        hasRenderedOnce = true
+        settingsDirty = false
+
+        return PreviewRenderOutput(
+            documentID: documentID,
+            baseGeneration: baseGen,
+            generation: gen,
+            settings: settings,
+            rendered: renderedDoc,
+            patch: patch,
+            isFullRefresh: false,
+            renderDurationMs: durationMs,
+            usedIncrementalFastPath: true
+        )
     }
 }

@@ -93,6 +93,72 @@ print(String(format: "SUTTO_BENCH_MD4C_100K bytes=%d blocks=%d runs=%d errors=%d
              percentile(render100KTimes, 0.50), percentile(render100KTimes, 0.95),
              percentile(diff100KTimes, 0.50), percentile(diff100KTimes, 0.95)))
 
+// Measure incremental local-paragraph fast path vs full render+diff on the EXACT same 100 KiB document
+let cleanDoc = "Intro paragraph with 日本語テキスト。\n\n" + doc100K
+let cleanBaseline = MarkdownRenderer.render(cleanDoc)
+var sameDocFullRenderTimes: [Double] = []
+var sameDocFullTotalTimes: [Double] = []
+var mutatedSameDoc = cleanDoc
+for _ in 0..<iterations {
+    let idx = mutatedSameDoc.index(mutatedSameDoc.startIndex, offsetBy: 10)
+    mutatedSameDoc.insert("あ", at: idx)
+    let t0 = DispatchTime.now().uptimeNanoseconds
+    let r = MarkdownRenderer.render(mutatedSameDoc)
+    let t1 = DispatchTime.now().uptimeNanoseconds
+    let p = BlockDiffer.diff(old: cleanBaseline.blocks, new: r.blocks)
+    let t2 = DispatchTime.now().uptimeNanoseconds
+    if r.blocks.isEmpty || p.hunks.isEmpty { errorCount += 1 }
+    sameDocFullRenderTimes.append(Double(t1 - t0) / 1_000_000.0)
+    sameDocFullTotalTimes.append(Double(t2 - t0) / 1_000_000.0)
+}
+sameDocFullRenderTimes.sort()
+sameDocFullTotalTimes.sort()
+
+let fastSema = DispatchSemaphore(value: 0)
+final class FastBenchBox: @unchecked Sendable {
+    var last: PreviewRenderOutput?
+    var times: [Double] = []
+    var hits = 0
+}
+let fastBox = FastBenchBox()
+Task.detached {
+    let pipe = PreviewPipeline(documentID: UUID(), debounceNs: 0, maxLatencyNs: 0)
+    await pipe.setOutputHandler { out in
+        fastBox.last = out
+    }
+    await pipe.activate(snapshot: cleanDoc, generation: 1, settings: .defaults, isComposingIME: false)
+    let firstParaEndUTF16 = ("Intro paragraph with 日本語テキスト。" as NSString).length
+    for i in 0..<iterations {
+        let expectedGen = UInt64(i + 2)
+        // Type sequentially at the END of the paragraph (real-world writing path)
+        let ok = await pipe.enqueueDelta(
+            EditDelta(utf16Location: firstParaEndUTF16 + i, utf16Length: 0, replacement: "あ", generation: expectedGen)
+        )
+        if ok, let out = fastBox.last, out.generation == expectedGen, out.usedIncrementalFastPath {
+            fastBox.hits += 1
+            fastBox.times.append(out.renderDurationMs)
+        }
+    }
+    fastSema.signal()
+}
+fastSema.wait()
+var fastTimes = fastBox.times
+fastTimes.sort()
+let fastP50 = percentile(fastTimes, 0.50)
+let fastP95 = percentile(fastTimes, 0.95)
+let fullRenderP95 = percentile(sameDocFullRenderTimes, 0.95)
+let fullTotalP95 = percentile(sameDocFullTotalTimes, 0.95)
+let ratioRender = fastP95 > 0 ? fullRenderP95 / fastP95 : 0
+let ratioTotal = fastP95 > 0 ? fullTotalP95 / fastP95 : 0
+if fastBox.hits < iterations || fastTimes.isEmpty {
+    errorCount += 1
+}
+print(String(format: "SUTTO_BENCH_FASTPATH_100K bytes=%d hits=%d/%d full_render_p95=%.3fms full_total_p95=%.3fms fast_p50=%.4fms fast_p95=%.4fms speedup_vs_render=%.1fx speedup_vs_total=%.1fx",
+             cleanDoc.utf8.count, fastBox.hits, iterations,
+             fullRenderP95, fullTotalP95,
+             fastP50, fastP95,
+             ratioRender, ratioTotal))
+
 let doc1M = makeJapaneseMarkdownDocument(targetBytes: 1_048_576)
 let m1t0 = DispatchTime.now().uptimeNanoseconds
 let res1M = MarkdownRenderer.render(doc1M)

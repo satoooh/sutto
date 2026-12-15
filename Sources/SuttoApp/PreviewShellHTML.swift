@@ -16,12 +16,18 @@ public enum PreviewShellHTML {
         nonce: String,
         isDark: Bool,
         zoomScale: Double,
+        accentHex: String = "#007aff",
+        headerInsetPx: Int = 64,
         languageCode: String = "ja",
         copyCodeLabel: String = "Copy code",
         copyHeadingLabel: String = "Copy heading link"
     ) -> String {
         let csp = PreviewSecurityPolicy.contentSecurityPolicy(nonce: nonce)
         let theme = isDark ? "dark" : "light"
+        let safeAccent = accentHex.range(of: #"^#[0-9a-fA-F]{6}$"#, options: .regularExpression) != nil
+            ? accentHex
+            : (isDark ? "#0a84ff" : "#007aff")
+        let safeHeaderInset = max(40, headerInsetPx)
         let safeLang = languageCode.lowercased().hasPrefix("ja") ? "ja" : "en"
         let encodedCopyLabel = jsonStringLiteral(copyCodeLabel, fallback: "\"Copy code\"")
         let encodedCopyHeadingLabel = jsonStringLiteral(copyHeadingLabel, fallback: "\"Copy heading link\"")
@@ -36,44 +42,60 @@ public enum PreviewShellHTML {
         <style>
         :root {
             --bg: #ffffff;
-            --surface: #f6f7f9;
-            --surface-hover: #eef0f4;
-            --fg: #18191c;
-            --muted: #5a606b;
-            --border: rgba(15, 23, 42, 0.09);
-            --border-strong: rgba(15, 23, 42, 0.14);
-            --code-bg: #f4f5f7;
-            --quote-border: rgba(15, 23, 42, 0.18);
-            --link: #0969da;
-            --link-hover-bg: rgba(9, 105, 218, 0.07);
+            --surface: #f5f5f7;
+            --surface-hover: #ebebf0;
+            --fg: #1d1d1f;
+            --muted: #6e6e73;
+            --border: rgba(0, 0, 0, 0.09);
+            --border-strong: rgba(0, 0, 0, 0.16);
+            --code-bg: #f5f5f7;
+            --quote-border: rgba(0, 0, 0, 0.18);
+            --accent: \(safeAccent);
+            --link: #0066cc;
+            --link-hover-bg: color-mix(in srgb, var(--accent) 10%, transparent);
             --checkbox-tick: #ffffff;
-            --alert-note: #0969da;
-            --alert-tip: #1a7f37;
-            --alert-important: #8250df;
-            --alert-warning: #9a6700;
-            --alert-caution: #cf222e;
+            --alert-note: #0066cc;
+            --alert-tip: #167532;
+            --alert-important: #8944ab;
+            --alert-warning: #a24e00;
+            --alert-caution: #cd0014;
+            --header-inset: \(safeHeaderInset)px;
             --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
             --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
             --font-scale: \(String(format: "%.3f", zoomScale));
         }
         :root[data-theme="dark"] {
-            --bg: #1c1d20;
-            --surface: #25272b;
-            --surface-hover: #2d3036;
-            --fg: #eceef2;
-            --muted: #a1a6b2;
-            --border: rgba(255, 255, 255, 0.09);
-            --border-strong: rgba(255, 255, 255, 0.15);
-            --code-bg: #24262b;
-            --quote-border: rgba(255, 255, 255, 0.20);
-            --link: #58a6ff;
-            --link-hover-bg: rgba(88, 166, 255, 0.11);
-            --checkbox-tick: #111317;
-            --alert-note: #58a6ff;
-            --alert-tip: #3fb950;
-            --alert-important: #a371f7;
-            --alert-warning: #d29922;
-            --alert-caution: #f85149;
+            --bg: #1e1e1e;
+            --surface: #28282a;
+            --surface-hover: #323236;
+            --fg: #f5f5f7;
+            --muted: #98989d;
+            --border: rgba(255, 255, 255, 0.10);
+            --border-strong: rgba(255, 255, 255, 0.18);
+            --code-bg: #262628;
+            --quote-border: rgba(255, 255, 255, 0.22);
+            --link: #409cff;
+            --link-hover-bg: color-mix(in srgb, var(--accent) 16%, transparent);
+            --checkbox-tick: #ffffff;
+            --alert-note: #409cff;
+            --alert-tip: #30d158;
+            --alert-important: #ce73ff;
+            --alert-warning: #ff9f0a;
+            --alert-caution: #ff6158;
+        }
+        @media (prefers-contrast: more) {
+            :root {
+                --muted: #424247;
+                --border: rgba(0, 0, 0, 0.26);
+                --border-strong: rgba(0, 0, 0, 0.38);
+                --quote-border: rgba(0, 0, 0, 0.42);
+            }
+            :root[data-theme="dark"] {
+                --muted: #c7c7cc;
+                --border: rgba(255, 255, 255, 0.28);
+                --border-strong: rgba(255, 255, 255, 0.42);
+                --quote-border: rgba(255, 255, 255, 0.46);
+            }
         }
         * { box-sizing: border-box; }
         html, body {
@@ -82,8 +104,8 @@ public enum PreviewShellHTML {
             background: var(--bg);
             color: var(--fg);
             font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
-            font-size: calc(15.5px * var(--font-scale));
-            line-height: 1.78;
+            font-size: calc(15px * var(--font-scale));
+            line-height: 1.733;
             -webkit-font-smoothing: antialiased;
             text-rendering: optimizeLegibility;
             user-select: text;
@@ -92,45 +114,47 @@ public enum PreviewShellHTML {
         #sutto-root {
             max-width: 40em;
             margin: 0 auto;
-            padding: 30px 30px 96px 30px;
+            padding: var(--header-inset) 32px 96px 32px;
             text-align: left;
             overflow-wrap: break-word;
             word-break: normal;
         }
         .sutto-block > :first-child { margin-top: 0; }
         .sutto-block > :last-child { margin-bottom: 0; }
-        .sutto-block { margin: 0 0 1.05em 0; }
+        .sutto-block { margin: 0 0 16px 0; }
         h1, h2, h3, h4, h5, h6 {
             position: relative;
-            line-height: 1.32;
-            font-weight: 650;
+            font-weight: 600;
             font-feature-settings: "palt" 1;
-            margin: 1.45em 0 0.55em 0;
-            scroll-margin-top: 28px;
+            margin: 24px 0 8px 0;
+            scroll-margin-top: var(--header-inset);
             transition: background-color 700ms var(--ease-out);
         }
         h3, h4, h5, h6 { border-radius: 6px; }
         .sutto-block:first-child h1,
         .sutto-block:first-child h2 { margin-top: 0; }
-        h1 { font-size: 1.82em; letter-spacing: -0.022em; padding-bottom: 0.28em; border-bottom: 1px solid var(--border); }
-        h2 { font-size: 1.40em; letter-spacing: -0.016em; padding-bottom: 0.22em; border-bottom: 1px solid var(--border); }
-        h3 { font-size: 1.16em; letter-spacing: -0.010em; }
-        h4 { font-size: 1.03em; }
+        /* Apple macOS HIG Typography Ramp (26 / 22 / 17 / 15 / 13 / 12 pt at 1x scale) */
+        h1 { font-size: 1.733em; font-weight: 700; line-height: 1.24; letter-spacing: -0.022em; margin: 28px 0 12px 0; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+        h2 { font-size: 1.467em; font-weight: 600; line-height: 1.28; letter-spacing: -0.016em; margin: 24px 0 8px 0; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+        h3 { font-size: 1.133em; font-weight: 600; line-height: 1.32; letter-spacing: -0.012em; }
+        h4 { font-size: 1.000em; font-weight: 600; line-height: 1.36; letter-spacing: -0.008em; }
+        h5 { font-size: 0.867em; font-weight: 600; line-height: 1.40; }
+        h6 { font-size: 0.800em; font-weight: 600; line-height: 1.40; color: var(--muted); }
         .sutto-anchor-flash {
             background-color: var(--link-hover-bg);
         }
         .sutto-heading-anchor {
             position: absolute;
-            left: -26px;
-            top: 0.14em;
+            left: -28px;
+            top: 0.12em;
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            width: 22px;
-            height: 22px;
+            width: 24px;
+            height: 24px;
             padding: 0;
             border: none;
-            border-radius: 5px;
+            border-radius: 6px;
             background: transparent;
             color: var(--muted);
             cursor: pointer;
@@ -140,10 +164,15 @@ public enum PreviewShellHTML {
             user-select: none;
             -webkit-user-select: none;
         }
+        a:focus-visible,
+        .sutto-copy-btn:focus-visible,
+        .sutto-heading-anchor:focus-visible {
+            outline: 2px solid var(--accent);
+            outline-offset: 2px;
+        }
         @media (hover: hover) and (pointer: fine) {
-            :is(h1, h2, h3, h4, h5, h6):hover > .sutto-heading-anchor,
-            .sutto-heading-anchor:focus-visible {
-                opacity: 0.68;
+            :is(h1, h2, h3, h4, h5, h6):hover > .sutto-heading-anchor {
+                opacity: 0.85;
                 transform: scale(1);
             }
             :is(h1, h2, h3, h4, h5, h6):hover > .sutto-heading-anchor:hover,
@@ -152,6 +181,12 @@ public enum PreviewShellHTML {
                 background: var(--surface-hover);
                 color: var(--fg);
             }
+        }
+        :is(h1, h2, h3, h4, h5, h6):hover > .sutto-heading-anchor:focus-visible,
+        .sutto-heading-anchor:focus-visible {
+            opacity: 1;
+            transform: scale(1);
+            color: var(--fg);
         }
         :is(h1, h2, h3, h4, h5, h6):hover > .sutto-heading-anchor:active,
         .sutto-heading-anchor:active {
@@ -168,7 +203,7 @@ public enum PreviewShellHTML {
         a {
             color: var(--link);
             text-decoration: underline;
-            text-decoration-color: transparent;
+            text-decoration-color: color-mix(in srgb, currentColor 38%, transparent);
             text-underline-offset: 2.5px;
             text-decoration-thickness: 1px;
             border-radius: 3px;
@@ -198,38 +233,38 @@ public enum PreviewShellHTML {
         .sutto-disabled-link { color: var(--muted); text-decoration: underline dotted; }
         code {
             font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, monospace;
-            font-size: 0.86em;
+            font-size: 0.867em;
             background: var(--code-bg);
             border: 1px solid var(--border);
-            padding: 0.12em 0.38em;
-            border-radius: 5px;
+            padding: 2px 6px;
+            border-radius: 4px;
         }
         .sutto-code-wrap {
             position: relative;
         }
         .sutto-code-wrap.has-lang pre {
-            padding-top: 30px;
+            padding-top: 32px;
         }
         pre {
             position: relative;
             background: var(--code-bg);
             border: 1px solid var(--border);
-            padding: 13px 44px 13px 16px;
-            border-radius: 9px;
+            padding: 16px 44px 16px 16px;
+            border-radius: 8px;
             overflow-x: auto;
-            line-height: 1.56;
+            line-height: 1.54;
             margin: 0;
         }
         pre code {
             background: transparent;
             border: none;
             padding: 0;
-            font-size: 0.85em;
+            font-size: 0.867em;
         }
         .sutto-code-wrap[data-lang]::before {
             content: attr(data-lang);
             position: absolute;
-            top: 9px;
+            top: 8px;
             right: 12px;
             z-index: 1;
             max-width: 140px;
@@ -237,12 +272,12 @@ public enum PreviewShellHTML {
             text-overflow: ellipsis;
             white-space: nowrap;
             font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, monospace;
-            font-size: 10.5px;
-            font-weight: 550;
-            letter-spacing: 0.05em;
+            font-size: 10px;
+            font-weight: 600;
+            letter-spacing: 0.06em;
             text-transform: uppercase;
             color: var(--muted);
-            opacity: 0.65;
+            opacity: 1;
             pointer-events: none;
             user-select: none;
             -webkit-user-select: none;
@@ -334,54 +369,55 @@ public enum PreviewShellHTML {
         }
         blockquote {
             margin: 0;
-            padding: 0.18em 0 0.18em 1.05em;
+            padding: 4px 0 4px 16px;
             border-left: 3px solid var(--quote-border);
             color: var(--muted);
         }
-        blockquote > p + p { margin-top: 0.65em; }
-        ul, ol { margin: 0; padding-left: 1.55em; }
-        li + li { margin-top: 0.28em; }
-        li.task-list-item { list-style: none; margin-left: -1.45em; }
+        blockquote > p + p { margin-top: 8px; }
+        ul, ol { margin: 0; padding-left: 24px; }
+        li + li { margin-top: 4px; }
+        li.task-list-item { list-style: none; margin-left: -24px; }
         li.task-list-item input[type="checkbox"] {
             -webkit-appearance: none;
             appearance: none;
             position: relative;
             display: inline-block;
-            width: 0.96em;
-            height: 0.96em;
-            margin: 0 0.52em 0 0;
-            vertical-align: -0.14em;
-            border: 1.4px solid var(--muted);
+            width: 1em;
+            height: 1em;
+            margin: 0 5px 0 0;
+            vertical-align: -0.10em;
+            border: 1.5px solid var(--muted);
             border-radius: 4px;
             background: var(--bg);
             opacity: 1;
         }
         li.task-list-item input[type="checkbox"]:checked {
-            background: var(--link);
-            border-color: var(--link);
+            background: var(--accent);
+            border-color: var(--accent);
         }
         li.task-list-item input[type="checkbox"]:checked::after {
             content: "";
             position: absolute;
-            left: 0.28em;
-            top: 0.10em;
+            left: 50%;
+            top: 50%;
             width: 0.26em;
-            height: 0.50em;
+            height: 0.48em;
             border: solid var(--checkbox-tick);
-            border-width: 0 1.7px 1.7px 0;
-            transform: rotate(45deg);
+            border-width: 0 1.8px 1.8px 0;
+            border-bottom-right-radius: 1px;
+            transform: translate(-50%, -62%) rotate(45deg);
         }
-        hr { border: none; border-top: 1px solid var(--border); margin: 1.6em 0; }
+        hr { border: none; border-top: 1px solid var(--border); margin: 24px 0; }
         .sutto-table-wrap {
             overflow-x: auto;
             border: 1px solid var(--border);
-            border-radius: 9px;
+            border-radius: 8px;
             background: var(--bg);
         }
         table {
             border-collapse: collapse;
             width: 100%;
-            font-size: 0.92em;
+            font-size: 0.933em;
             font-variant-numeric: tabular-nums;
         }
         th, td {
@@ -407,12 +443,12 @@ public enum PreviewShellHTML {
         .sutto-image-placeholder {
             display: inline-flex;
             align-items: baseline;
-            gap: 0.45em;
-            padding: 0.25em 0.62em;
+            gap: 6px;
+            padding: 4px 8px;
             border: 1px dashed var(--border-strong);
-            border-radius: 7px;
+            border-radius: 6px;
             background: var(--surface);
-            font-size: 0.87em;
+            font-size: 0.867em;
             color: var(--muted);
             max-width: 100%;
         }
@@ -437,7 +473,7 @@ public enum PreviewShellHTML {
             --alert-accent: var(--alert-note);
             position: relative;
             overflow: hidden;
-            padding: 0.82em 1.05em 0.82em 1.2em;
+            padding: 12px 16px 12px 18px;
             border: 1px solid color-mix(in srgb, var(--alert-accent) 20%, var(--border));
             background: color-mix(in srgb, var(--alert-accent) 5.5%, var(--surface));
             border-radius: 8px;
@@ -448,21 +484,21 @@ public enum PreviewShellHTML {
             top: 0;
             bottom: 0;
             left: 0;
-            width: 3.5px;
+            width: 3px;
             background: var(--alert-accent);
         }
         .sutto-alert-title {
             display: flex;
             align-items: center;
-            gap: 0.42em;
-            font-weight: 650;
-            font-size: 0.94em;
-            margin-bottom: 0.35em;
+            gap: 6px;
+            font-weight: 600;
+            font-size: 0.867em;
+            margin-bottom: 4px;
             color: var(--alert-accent);
         }
         .sutto-alert-icon {
-            width: 15px;
-            height: 15px;
+            width: 14px;
+            height: 14px;
             flex-shrink: 0;
         }
         .sutto-alert-tip { --alert-accent: var(--alert-tip); }
@@ -495,8 +531,8 @@ public enum PreviewShellHTML {
             text-align: center;
             background: var(--surface);
             border: 1px solid var(--border);
-            border-radius: 10px;
-            padding: 18px 16px;
+            border-radius: 8px;
+            padding: 16px;
         }
         .sutto-mermaid-block:has(.sutto-mermaid-source) {
             background: transparent;
@@ -562,25 +598,42 @@ public enum PreviewShellHTML {
                 }
             }
 
+            let lastReportedVeilY = -1;
+            let scrollRafPending = false;
+            function scheduleScrollVeilReport() {
+                if (scrollRafPending) return;
+                scrollRafPending = true;
+                requestAnimationFrame(() => {
+                    scrollRafPending = false;
+                    const y = Math.max(0, Math.min(48, Math.round(window.scrollY)));
+                    if (y !== lastReportedVeilY) {
+                        lastReportedVeilY = y;
+                        post({ type: 'scrollOffset', scrollY: y });
+                    }
+                });
+            }
+
             function notifyManualScroll() {
                 isProgrammaticScroll = false;
-                post({ type: 'userScroll', topBlockIndex: findTopVisibleBlockIndex() });
+                post({ type: 'userScroll', topBlockIndex: findTopVisibleBlockIndex(), scrollY: Math.max(0, window.scrollY) });
             }
 
             window.addEventListener('wheel', notifyManualScroll, { passive: true });
             window.addEventListener('touchstart', notifyManualScroll, { passive: true });
             window.addEventListener('pointerdown', notifyManualScroll, { passive: true });
             window.addEventListener('scroll', function() {
+                scheduleScrollVeilReport();
                 if (isProgrammaticScroll) {
                     isProgrammaticScroll = false;
                     return;
                 }
-                post({ type: 'userScroll', topBlockIndex: findTopVisibleBlockIndex() });
+                post({ type: 'userScroll', topBlockIndex: findTopVisibleBlockIndex(), scrollY: Math.max(0, window.scrollY) });
             }, { passive: true });
 
+            let headerInset = \(safeHeaderInset);
             function findTopVisibleBlockIndex() {
                 const children = root.children;
-                const scrollY = window.scrollY + 12;
+                const scrollY = window.scrollY + headerInset + 12;
                 let lo = 0, hi = children.length;
                 while (lo < hi) {
                     const mid = (lo + hi) >> 1;
@@ -744,27 +797,27 @@ public enum PreviewShellHTML {
                     flowchart: { htmlLabels: false, curve: 'basis', nodeSpacing: 34, rankSpacing: 40 },
                     theme: 'base',
                     themeVariables: isDark ? {
-                        background: '#25272b',
-                        primaryColor: '#2d3038',
-                        primaryTextColor: '#eceef2',
-                        primaryBorderColor: '#4b5263',
-                        lineColor: '#8b95a7',
-                        secondaryColor: '#25272b',
-                        tertiaryColor: '#1c1d20',
-                        edgeLabelBackground: '#25272b',
+                        background: '#28282a',
+                        primaryColor: '#323236',
+                        primaryTextColor: '#f5f5f7',
+                        primaryBorderColor: '#48484c',
+                        lineColor: '#98989d',
+                        secondaryColor: '#28282a',
+                        tertiaryColor: '#1e1e1e',
+                        edgeLabelBackground: '#28282a',
                         fontFamily: '-apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif',
-                        fontSize: '13.5px'
+                        fontSize: '13px'
                     } : {
-                        background: '#f6f7f9',
+                        background: '#f5f5f7',
                         primaryColor: '#ffffff',
-                        primaryTextColor: '#18191c',
-                        primaryBorderColor: '#cbd5e1',
-                        lineColor: '#64748b',
-                        secondaryColor: '#f1f5f9',
-                        tertiaryColor: '#f8fafc',
-                        edgeLabelBackground: '#f6f7f9',
+                        primaryTextColor: '#1d1d1f',
+                        primaryBorderColor: '#d2d2d7',
+                        lineColor: '#6e6e73',
+                        secondaryColor: '#ebebf0',
+                        tertiaryColor: '#f5f5f7',
+                        edgeLabelBackground: '#f5f5f7',
                         fontFamily: '-apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif',
-                        fontSize: '13.5px'
+                        fontSize: '13px'
                     },
                     maxTextSize: 65536
                 };
@@ -980,29 +1033,41 @@ public enum PreviewShellHTML {
                     currentGeneration = payload.generation;
                     const patch = payload.patch;
 
-                    if (payload.isFullRefresh) {
-                        root.textContent = '';
-                    }
-
                     const insertedNodes = [];
                     const hunks = patch.hunks || [];
-                    for (let h = hunks.length - 1; h >= 0; h--) {
-                        const hunk = hunks[h];
-                        const children = root.children;
-                        const start = Math.min(hunk.oldStart, children.length);
-                        const delCount = Math.min(hunk.deleteCount, children.length - start);
-                        for (let i = 0; i < delCount; i++) {
-                            root.removeChild(children[start]);
+                    if (payload.isFullRefresh && hunks.length === 1 && hunks[0].inserted && hunks[0].inserted.length > 0) {
+                        const items = hunks[0].inserted;
+                        const parts = new Array(items.length);
+                        for (let i = 0; i < items.length; i++) {
+                            parts[i] = '<div class="sutto-block" data-hash="' + items[i].contentHash + '">' + items[i].html + '</div>';
                         }
-                        const refNode = children[start] || null;
-                        if (hunk.inserted && hunk.inserted.length > 0) {
-                            const frag = document.createDocumentFragment();
-                            for (const item of hunk.inserted) {
-                                const el = createBlockElement(item);
-                                insertedNodes.push(el);
-                                frag.appendChild(el);
+                        root.innerHTML = parts.join('');
+                        decorateBlockUI(root);
+                        for (let i = 0; i < root.children.length; i++) {
+                            insertedNodes.push(root.children[i]);
+                        }
+                    } else {
+                        if (payload.isFullRefresh) {
+                            root.textContent = '';
+                        }
+                        for (let h = hunks.length - 1; h >= 0; h--) {
+                            const hunk = hunks[h];
+                            const children = root.children;
+                            const start = Math.min(hunk.oldStart, children.length);
+                            const delCount = Math.min(hunk.deleteCount, children.length - start);
+                            for (let i = 0; i < delCount; i++) {
+                                root.removeChild(children[start]);
                             }
-                            root.insertBefore(frag, refNode);
+                            const refNode = children[start] || null;
+                            if (hunk.inserted && hunk.inserted.length > 0) {
+                                const frag = document.createDocumentFragment();
+                                for (const item of hunk.inserted) {
+                                    const el = createBlockElement(item);
+                                    insertedNodes.push(el);
+                                    frag.appendChild(el);
+                                }
+                                root.insertBefore(frag, refNode);
+                            }
                         }
                     }
 
@@ -1025,7 +1090,9 @@ public enum PreviewShellHTML {
                 scrollToTarget: function(blockIndex, fraction) {
                     const el = root.children[blockIndex];
                     if (!el) return;
-                    const targetY = Math.max(0, el.offsetTop + el.offsetHeight * fraction - 24);
+                    const targetY = (blockIndex === 0 && fraction <= 0.001)
+                        ? 0
+                        : Math.max(0, el.offsetTop + el.offsetHeight * fraction - headerInset);
                     if (Math.abs(window.scrollY - targetY) < 1) return;
                     isProgrammaticScroll = true;
                     window.scrollTo({ top: targetY, behavior: 'instant' });
@@ -1047,6 +1114,9 @@ public enum PreviewShellHTML {
                 setTheme: function(theme, opts) {
                     const prev = document.documentElement.getAttribute('data-theme');
                     document.documentElement.setAttribute('data-theme', theme);
+                    if (opts && opts.accentColor && /^#[0-9a-fA-F]{6}$/.test(opts.accentColor)) {
+                        document.documentElement.style.setProperty('--accent', opts.accentColor);
+                    }
                     if (prev !== theme && opts && opts.mermaidEnabled) {
                         const allBlocks = Array.from(root.children);
                         enqueueEnhancement(allBlocks, { texMathEnabled: false, mermaidEnabled: true });
@@ -1054,6 +1124,11 @@ public enum PreviewShellHTML {
                 },
                 setZoom: function(scale) {
                     document.documentElement.style.setProperty('--font-scale', String(scale));
+                },
+                setHeaderInset: function(px) {
+                    const clamped = Math.max(40, Math.round(Number(px) || 64));
+                    headerInset = clamped;
+                    document.documentElement.style.setProperty('--header-inset', clamped + 'px');
                 },
                 getTopVisibleBlockIndex: function() {
                     return findTopVisibleBlockIndex();

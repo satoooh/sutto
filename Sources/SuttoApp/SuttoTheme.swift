@@ -3,65 +3,85 @@ import QuartzCore
 
 @MainActor
 enum SuttoTheme {
-    // Shared Light & Dark surfaces synchronized between AppKit and WKWebView
+    // Shared Light & Dark surfaces synchronized between AppKit and WKWebView,
+    // aligned with Apple macOS Human Interface Guidelines semantic colors & Increase Contrast.
     static let canvasBackground = NSColor(name: nil) { appearance in
         appearance.isDarkAppearance
-            ? NSColor(srgbRed: 0.110, green: 0.114, blue: 0.125, alpha: 1.0) // #1C1D20
+            ? NSColor(srgbRed: 0.118, green: 0.118, blue: 0.118, alpha: 1.0) // #1E1E1E (macOS Dark window canvas)
             : NSColor(srgbRed: 1.000, green: 1.000, blue: 1.000, alpha: 1.0) // #FFFFFF
     }
 
     static let elevatedSurface = NSColor(name: nil) { appearance in
         appearance.isDarkAppearance
-            ? NSColor(srgbRed: 0.145, green: 0.153, blue: 0.169, alpha: 1.0) // #25272B
-            : NSColor(srgbRed: 0.961, green: 0.965, blue: 0.973, alpha: 1.0) // #F5F6F8
+            ? NSColor(srgbRed: 0.157, green: 0.157, blue: 0.165, alpha: 1.0) // #28282A
+            : NSColor(srgbRed: 0.961, green: 0.961, blue: 0.969, alpha: 1.0) // #F5F5F7 (Apple HIG secondary fill)
+    }
+
+    static let popoverSurface = NSColor(name: nil) { appearance in
+        let opaque = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let alpha: CGFloat = opaque ? 1.0 : 0.96
+        return appearance.isDarkAppearance
+            ? NSColor(srgbRed: 0.165, green: 0.165, blue: 0.173, alpha: alpha) // #2A2A2C
+            : NSColor(srgbRed: 1.000, green: 1.000, blue: 1.000, alpha: alpha)
     }
 
     static let hairlineSeparator = NSColor(name: nil) { appearance in
-        appearance.isDarkAppearance
-            ? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.09)
-            : NSColor(srgbRed: 0.06, green: 0.09, blue: 0.16, alpha: 0.09)
+        let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        if appearance.isDarkAppearance {
+            return NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: highContrast ? 0.28 : 0.10)
+        }
+        return NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: highContrast ? 0.26 : 0.09)
     }
 
     static let primaryInk = NSColor(name: nil) { appearance in
         appearance.isDarkAppearance
-            ? NSColor(srgbRed: 0.925, green: 0.933, blue: 0.949, alpha: 1.0) // #ECEEF2
-            : NSColor(srgbRed: 0.094, green: 0.098, blue: 0.110, alpha: 1.0) // #18191C
+            ? NSColor(srgbRed: 0.961, green: 0.961, blue: 0.969, alpha: 1.0) // #F5F5F7 (Apple HIG primary label)
+            : NSColor(srgbRed: 0.114, green: 0.114, blue: 0.122, alpha: 1.0) // #1D1D1F (Apple HIG primary label)
     }
 
     static let secondaryInk = NSColor(name: nil) { appearance in
-        appearance.isDarkAppearance
-            ? NSColor(srgbRed: 0.631, green: 0.651, blue: 0.698, alpha: 1.0) // #A1A6B2
-            : NSColor(srgbRed: 0.353, green: 0.376, blue: 0.420, alpha: 1.0) // #5A606B
+        let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        if appearance.isDarkAppearance {
+            return highContrast
+                ? NSColor(srgbRed: 0.780, green: 0.780, blue: 0.800, alpha: 1.0)
+                : NSColor(srgbRed: 0.596, green: 0.596, blue: 0.616, alpha: 1.0) // #98989D (macOS secondaryLabel)
+        }
+        return highContrast
+            ? NSColor(srgbRed: 0.260, green: 0.260, blue: 0.280, alpha: 1.0)
+            : NSColor(srgbRed: 0.431, green: 0.431, blue: 0.451, alpha: 1.0) // #6E6E73 (macOS secondaryLabel)
     }
 
     static let segmentedTrack = NSColor(name: nil) { appearance in
-        appearance.isDarkAppearance
-            ? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.075)
-            : NSColor(srgbRed: 0.06, green: 0.09, blue: 0.16, alpha: 0.055)
+        let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        if appearance.isDarkAppearance {
+            return NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: highContrast ? 0.14 : 0.08)
+        }
+        return NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: highContrast ? 0.11 : 0.055)
     }
 
     static let segmentedPill = NSColor(name: nil) { appearance in
         appearance.isDarkAppearance
-            ? NSColor(srgbRed: 0.220, green: 0.231, blue: 0.255, alpha: 1.0) // #383B41
+            ? NSColor(srgbRed: 0.243, green: 0.243, blue: 0.259, alpha: 1.0) // #3E3E42
             : NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
     }
 
     static let segmentedPillBorder = NSColor(name: nil) { appearance in
-        appearance.isDarkAppearance
-            ? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.12)
-            : NSColor(srgbRed: 0.06, green: 0.09, blue: 0.16, alpha: 0.08)
+        let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        if appearance.isDarkAppearance {
+            return NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: highContrast ? 0.34 : 0.12)
+        }
+        return NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: highContrast ? 0.28 : 0.08)
     }
 
     static let segmentedHoverFill = NSColor(name: nil) { appearance in
         appearance.isDarkAppearance
-            ? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.05)
-            : NSColor(srgbRed: 0.06, green: 0.09, blue: 0.16, alpha: 0.04)
+            ? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.06)
+            : NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.045)
     }
 
-    static let accentTint = NSColor(name: nil) { appearance in
-        appearance.isDarkAppearance
-            ? NSColor(srgbRed: 0.345, green: 0.651, blue: 1.000, alpha: 1.0) // #58A6FF
-            : NSColor(srgbRed: 0.035, green: 0.412, blue: 0.855, alpha: 1.0) // #0969DA
+    /// Follows macOS System Settings Accent Color per Apple HIG.
+    static var accentTint: NSColor {
+        NSColor.controlAccentColor
     }
 
     // Emil Kowalski's custom ease-out curve: cubic-bezier(0.23, 1, 0.32, 1)
@@ -71,6 +91,27 @@ enum SuttoTheme {
 
     static var shouldReduceMotion: Bool {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    static var shouldReduceTransparency: Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+    }
+
+    static var shouldIncreaseContrast: Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+    }
+
+    static func accentHexCSS(for appearance: NSAppearance) -> String {
+        var hex = appearance.isDarkAppearance ? "#0a84ff" : "#007aff"
+        appearance.performAsCurrentDrawingAppearance {
+            if let rgb = NSColor.controlAccentColor.usingColorSpace(.sRGB) {
+                let r = Int((rgb.redComponent * 255.0).rounded())
+                let g = Int((rgb.greenComponent * 255.0).rounded())
+                let b = Int((rgb.blueComponent * 255.0).rounded())
+                hex = String(format: "#%02x%02x%02x", min(max(r, 0), 255), min(max(g, 0), 255), min(max(b, 0), 255))
+            }
+        }
+        return hex
     }
 }
 

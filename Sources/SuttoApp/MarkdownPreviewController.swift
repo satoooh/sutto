@@ -99,6 +99,7 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
     public let containerView: NSView
 
     public var onUserManualScroll: ((Int) -> Void)?
+    public var onScrollOffsetChanged: ((CGFloat) -> Void)?
     public var onPatchApplied: ((UInt64, Double) -> Void)?
     public var onMermaidWatchdogTriggered: ((String) -> Void)?
 
@@ -122,6 +123,8 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
     private var pendingScrollTarget: ScrollTarget?
     private var currentZoomScale: Double = 1.0
     private var currentThemeIsDark: Bool = false
+    private var currentAccentHex: String = "#007aff"
+    private var currentHeaderInset: CGFloat = 64.0
     private var currentSettings: ExtensionSettings = .defaults
     private var cachedTopBlockIndex: Int = 0
     private var isMarkedHidden = false
@@ -142,16 +145,26 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         WebViewPoolManager.shared.unregister(previewDocumentID)
     }
 
-    public func ensureWebViewCreated(isDark: Bool, zoomScale: Double) {
+    public func ensureWebViewCreated(isDark: Bool, zoomScale: Double, accentHex: String? = nil, headerInset: CGFloat? = nil) {
         currentThemeIsDark = isDark
         currentZoomScale = zoomScale
+        if let accentHex {
+            currentAccentHex = accentHex
+        } else {
+            let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua) ?? NSApp.effectiveAppearance
+            currentAccentHex = SuttoTheme.accentHexCSS(for: appearance)
+        }
+        if let headerInset {
+            currentHeaderInset = headerInset
+        }
         isVisible = true
         isMarkedHidden = false
         WebViewPoolManager.shared.markVisible(previewDocumentID)
 
         if webView != nil {
-            updateAppearance(isDark: isDark)
+            updateAppearance(isDark: isDark, accentHex: currentAccentHex)
             updateZoom(scale: zoomScale)
+            updateHeaderInset(currentHeaderInset)
             return
         }
 
@@ -190,6 +203,8 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
             nonce: nonce,
             isDark: isDark,
             zoomScale: zoomScale,
+            accentHex: currentAccentHex,
+            headerInsetPx: Int(currentHeaderInset.rounded()),
             languageCode: lang,
             copyCodeLabel: copyLabel,
             copyHeadingLabel: copyHeadingLabel
@@ -284,18 +299,31 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         cachedTopBlockIndex
     }
 
-    public func updateAppearance(isDark: Bool) {
+    public func updateAppearance(isDark: Bool, accentHex: String? = nil) {
         currentThemeIsDark = isDark
+        if let accentHex {
+            currentAccentHex = accentHex
+        } else {
+            let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua) ?? NSApp.effectiveAppearance
+            currentAccentHex = SuttoTheme.accentHexCSS(for: appearance)
+        }
         guard isWebViewReady, let wv = webView else { return }
         let theme = isDark ? "dark" : "light"
         let mmd = currentSettings.mermaidEnabled ? "true" : "false"
-        wv.evaluateJavaScript("window.__sutto && window.__sutto.setTheme('\(theme)', { mermaidEnabled: \(mmd) });", completionHandler: nil)
+        wv.evaluateJavaScript("window.__sutto && window.__sutto.setTheme('\(theme)', { mermaidEnabled: \(mmd), accentColor: '\(currentAccentHex)' });", completionHandler: nil)
     }
 
     public func updateZoom(scale: Double) {
         currentZoomScale = scale
         guard isWebViewReady, let wv = webView else { return }
         wv.evaluateJavaScript(String(format: "window.__sutto && window.__sutto.setZoom(%.4f);", scale), completionHandler: nil)
+    }
+
+    public func updateHeaderInset(_ inset: CGFloat) {
+        let clamped = max(40.0, inset.rounded())
+        currentHeaderInset = clamped
+        guard isWebViewReady, let wv = webView else { return }
+        wv.evaluateJavaScript("window.__sutto && window.__sutto.setHeaderInset(\(Int(clamped)));", completionHandler: nil)
     }
 
     public func fetchMetrics(completion: @escaping @MainActor ([String: Any]?) -> Void) {
@@ -380,6 +408,11 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         switch type {
         case "ready":
             isWebViewReady = true
+            // Replay any zoom/theme/accent/header-inset updates that arrived while WKWebView was loading
+            updateAppearance(isDark: currentThemeIsDark, accentHex: currentAccentHex)
+            updateZoom(scale: currentZoomScale)
+            updateHeaderInset(currentHeaderInset)
+            onScrollOffsetChanged?(0)
             if let pending = queuedOutput {
                 queuedOutput = nil
                 sendPatchToWebView(pending)
@@ -394,6 +427,13 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
             if let idx = body["topBlockIndex"] as? Int {
                 cachedTopBlockIndex = idx
                 onUserManualScroll?(idx)
+            }
+            if let y = body["scrollY"] as? Double {
+                onScrollOffsetChanged?(CGFloat(max(0, y)))
+            }
+        case "scrollOffset":
+            if let y = body["scrollY"] as? Double {
+                onScrollOffsetChanged?(CGFloat(max(0, y)))
             }
         case "mermaidStart":
             if let hash = body["hash"] as? String {

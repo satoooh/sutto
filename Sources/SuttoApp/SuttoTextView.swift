@@ -11,9 +11,9 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
     public var onEditDelta: ((NSRange, String) -> Void)?
     public var onZoomChanged: ((CGFloat) -> Void)?
 
-    public static let defaultFontSize: CGFloat = 14.5
-    public static let minFontSize: CGFloat = 10
-    public static let maxFontSize: CGFloat = 40
+    public static let defaultFontSize: CGFloat = 14.0
+    public static let minFontSize: CGFloat = 10.0
+    public static let maxFontSize: CGFloat = 40.0
 
     public private(set) var currentFontSize: CGFloat = SuttoTextView.defaultFontSize
     public private(set) var didFallbackToTextKit1: Bool = false
@@ -27,6 +27,9 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
 
     private var lineStartsUTF16: [Int] = [0]
     private var lineIndexDirty: Bool = false
+    private var cachedFont: NSFont?
+    private var cachedParagraphStyle: NSParagraphStyle?
+    private var cachedTextAttributes: [NSAttributedString.Key: Any] = [:]
     nonisolated(unsafe) private var fallbackObserver: NSObjectProtocol?
 
     public static func makeTextKit2Editor(frame: NSRect) -> SuttoTextView {
@@ -76,7 +79,7 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         minSize = NSSize(width: 0, height: 0)
 
-        textContainerInset = NSSize(width: 32, height: 28)
+        textContainerInset = NSSize(width: 32, height: 24)
         backgroundColor = SuttoTheme.canvasBackground
         drawsBackground = true
         insertionPointColor = SuttoTheme.accentTint
@@ -104,17 +107,28 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
 
     public func editorParagraphStyle(fontSize: CGFloat) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
-        style.lineHeightMultiple = 1.62
+        style.lineHeightMultiple = 1.60
         style.paragraphSpacing = 0
         return style
     }
 
-    private func currentTextAttributes() -> [NSAttributedString.Key: Any] {
-        [
-            .font: editorFont(size: currentFontSize),
+    private func rebuildCachedTextAttributes() {
+        let f = editorFont(size: currentFontSize)
+        let p = editorParagraphStyle(fontSize: currentFontSize)
+        cachedFont = f
+        cachedParagraphStyle = p
+        cachedTextAttributes = [
+            .font: f,
             .foregroundColor: SuttoTheme.primaryInk,
-            .paragraphStyle: editorParagraphStyle(fontSize: currentFontSize)
+            .paragraphStyle: p
         ]
+    }
+
+    private func currentTextAttributes() -> [NSAttributedString.Key: Any] {
+        if cachedTextAttributes.isEmpty {
+            rebuildCachedTextAttributes()
+        }
+        return cachedTextAttributes
     }
 
     public override func setFrameSize(_ newSize: NSSize) {
@@ -127,12 +141,12 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         guard availableWidth > 80 else { return }
         let sideInset: CGFloat
         if usesCenteredMeasure {
-            let maxMeasure = min(availableWidth - 72, max(620, currentFontSize * 46.0))
-            sideInset = max(36, floor((availableWidth - maxMeasure) * 0.5))
+            let maxMeasure = min(availableWidth - 64, max(640, currentFontSize * 46.0))
+            sideInset = max(32, floor((availableWidth - maxMeasure) * 0.5))
         } else {
-            sideInset = 28
+            sideInset = 24
         }
-        let target = NSSize(width: sideInset, height: 28)
+        let target = NSSize(width: sideInset, height: 24)
         if abs(textContainerInset.width - target.width) >= 1 || abs(textContainerInset.height - target.height) >= 1 {
             textContainerInset = target
         }
@@ -146,10 +160,11 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         let clamped = min(max(size, Self.minFontSize), Self.maxFontSize)
         currentFontSize = clamped
 
-        let attributes = currentTextAttributes()
-        let newFont = editorFont(size: clamped)
+        rebuildCachedTextAttributes()
+        let attributes = cachedTextAttributes
+        let newFont = cachedFont ?? editorFont(size: clamped)
         typingAttributes = attributes
-        defaultParagraphStyle = editorParagraphStyle(fontSize: clamped)
+        defaultParagraphStyle = cachedParagraphStyle ?? editorParagraphStyle(fontSize: clamped)
 
         if let contentStorage = textContentStorage,
            let storage = contentStorage.textStorage,
@@ -292,8 +307,11 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
             guard let storage = self.textContentStorage?.textStorage else { return }
             self.lineIndexDirty = true
             if editedRange.length > 0 {
-                let attributes = currentTextAttributes()
-                storage.addAttributes(attributes, range: editedRange)
+                let existingFont = storage.attribute(.font, at: editedRange.location, effectiveRange: nil) as? NSFont
+                if existingFont != self.cachedFont || editedRange.length > 1 {
+                    let attributes = currentTextAttributes()
+                    storage.addAttributes(attributes, range: editedRange)
+                }
             }
             if let callback = self.onEditDelta {
                 let oldLength = max(0, editedRange.length - delta)
@@ -346,11 +364,24 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
 
     public override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         let wasMarked = hasMarkedText()
+        let incomingNonEmpty: Bool
+        if let str = string as? String {
+            incomingNonEmpty = !str.isEmpty
+        } else if let attr = string as? NSAttributedString {
+            incomingNonEmpty = attr.length > 0
+        } else {
+            incomingNonEmpty = true
+        }
+        var notifiedComposingTrue = wasMarked
+        if !wasMarked && incomingNonEmpty {
+            onIMEStateChanged?(true)
+            notifiedComposingTrue = true
+        }
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         let isNowMarked = hasMarkedText()
-        if isNowMarked != wasMarked {
+        if isNowMarked != notifiedComposingTrue {
             onIMEStateChanged?(isNowMarked)
-            if wasMarked && !isNowMarked {
+            if notifiedComposingTrue && !isNowMarked {
                 onCompositionEnded?()
             }
         }

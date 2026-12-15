@@ -17,6 +17,22 @@ private enum PipelineCommand: Sendable {
 private final class SuttoSplitView: NSSplitView {
     private var isDividerHovered = false
     private var dividerTrackingArea: NSTrackingArea?
+    private let gripLayer = CALayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        gripLayer.cornerRadius = 2.0
+        gripLayer.cornerCurve = .continuous
+        gripLayer.opacity = 0
+        gripLayer.zPosition = 50
+        layer?.addSublayer(gripLayer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
 
     override var dividerThickness: CGFloat { 1.0 }
 
@@ -36,6 +52,7 @@ private final class SuttoSplitView: NSSplitView {
         guard bothVisible else {
             if isDividerHovered {
                 isDividerHovered = false
+                setGripVisible(false)
                 needsDisplay = true
             }
             return
@@ -50,15 +67,18 @@ private final class SuttoSplitView: NSSplitView {
         )
         addTrackingArea(area)
         dividerTrackingArea = area
+        positionGrip(atDividerX: divX)
     }
 
     override func mouseEntered(with event: NSEvent) {
         isDividerHovered = true
+        setGripVisible(true)
         needsDisplay = true
     }
 
     override func mouseExited(with event: NSEvent) {
         isDividerHovered = false
+        setGripVisible(false)
         needsDisplay = true
     }
 
@@ -73,6 +93,7 @@ private final class SuttoSplitView: NSSplitView {
                 let half = floor(bounds.width * 0.5)
                 if half > 100 {
                     setPosition(half, ofDividerAt: 0)
+                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                     updateTrackingAreas()
                     return
                 }
@@ -81,6 +102,39 @@ private final class SuttoSplitView: NSSplitView {
         super.mouseDown(with: event)
         updateTrackingAreas()
     }
+
+    private func positionGrip(atDividerX divX: CGFloat) {
+        let gripW: CGFloat = 4.0
+        let gripH: CGFloat = 32.0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gripLayer.frame = CGRect(
+            x: divX + 0.5 - gripW * 0.5,
+            y: floor((bounds.height - gripH) * 0.5),
+            width: gripW,
+            height: gripH
+        )
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            gripLayer.backgroundColor = SuttoTheme.accentTint.withAlphaComponent(0.85).cgColor
+        }
+        CATransaction.commit()
+    }
+
+    private func setGripVisible(_ visible: Bool) {
+        if arrangedSubviews.count == 2 {
+            positionGrip(atDividerX: arrangedSubviews[0].frame.maxX)
+        }
+        let anim = CABasicAnimation(keyPath: "opacity")
+        anim.fromValue = gripLayer.presentation()?.opacity ?? gripLayer.opacity
+        anim.toValue = Float(visible ? 0.9 : 0.0)
+        anim.duration = visible ? 0.15 : 0.12
+        anim.timingFunction = SuttoTheme.easeOutTimingFunction
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gripLayer.opacity = visible ? 0.9 : 0.0
+        CATransaction.commit()
+        gripLayer.add(anim, forKey: "suttoGripFade")
+    }
 }
 
 private final class DropHighlightOverlayView: NSView {
@@ -88,7 +142,7 @@ private final class DropHighlightOverlayView: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         autoresizingMask = [.width, .height]
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = 10
         layer?.cornerCurve = .continuous
         layer?.borderWidth = 2
         layer?.opacity = 0
@@ -114,7 +168,10 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     private let previewHostView: NSView
     private var plainTextReadView: PlainTextReadView?
     private let modeControl: SuttoModeControl
+    private let meltingHeaderView: SuttoMeltingHeaderView
+    private let zoomPillView: SuttoZoomPillView
     private let dropOverlayView: DropHighlightOverlayView
+    private var previewScrollOffsetY: CGFloat = 0
 
     private let pipeline: PreviewPipeline
     private let commandContinuation: AsyncStream<PipelineCommand>.Continuation
@@ -130,23 +187,29 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     private var savedSelectionAffinity: NSSelectionAffinity = .downstream
     private var lastEditorScrollOriginY: CGFloat = 0
     private var isProgrammaticEditorLoad = false
+    private var isComposingIME = false
+    private var plainTextNeedsResyncAfterIME = false
     private var currentSettings: ExtensionSettings
 
     nonisolated(unsafe) private var scrollObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var plainTextScrollObserver: NSObjectProtocol?
     nonisolated(unsafe) private var settingsObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var accessibilityObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var systemColorsObserver: NSObjectProtocol?
     nonisolated(unsafe) private var appearanceObservation: NSKeyValueObservation?
+    nonisolated(unsafe) private var contentLayoutRectObservation: NSKeyValueObservation?
 
     public init(document: SuttoDocument) {
         let contentRect = NSRect(x: 0, y: 0, width: 920, height: 680)
         let window = NSWindow(
             contentRect: contentRect,
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        window.minSize = NSSize(width: 480, height: 340)
+        window.minSize = NSSize(width: 520, height: 360)
         window.titleVisibility = .visible
-        window.titlebarAppearsTransparent = false
+        window.titlebarAppearsTransparent = true
         window.toolbarStyle = .unifiedCompact
         window.backgroundColor = SuttoTheme.canvasBackground
         window.isRestorable = false
@@ -163,6 +226,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         editorScrollView.hasHorizontalScroller = false
         editorScrollView.autohidesScrollers = true
         editorScrollView.scrollerStyle = .overlay
+        editorScrollView.automaticallyAdjustsContentInsets = false
         editorScrollView.borderType = .noBorder
         editorScrollView.autoresizingMask = [.width, .height]
         editorScrollView.drawsBackground = true
@@ -185,6 +249,13 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         splitView.frame = rootContainer.bounds
         rootContainer.addSubview(splitView)
 
+        let meltingHeaderView = SuttoMeltingHeaderView(frame: NSRect(x: 0, y: contentRect.height - 40, width: contentRect.width, height: 40))
+        rootContainer.addSubview(meltingHeaderView)
+
+        let zoomPillView = SuttoZoomPillView(frame: NSRect(x: (contentRect.width - 100) * 0.5, y: contentRect.height - 84, width: 100, height: 36))
+        zoomPillView.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin]
+        rootContainer.addSubview(zoomPillView)
+
         let dropOverlayView = DropHighlightOverlayView(frame: contentRect.insetBy(dx: 8, dy: 8))
         rootContainer.addSubview(dropOverlayView)
 
@@ -201,14 +272,14 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             .init(
                 title: L10n.tr("toolbar.mode.split", fallback: "Split"),
                 inactiveSymbolName: "rectangle.split.2x1",
-                activeSymbolName: "rectangle.split.2x1.fill",
+                activeSymbolName: "rectangle.split.2x1",
                 shortcutHint: "⇧⌘R",
                 accessibilityTitle: L10n.tr("toolbar.mode.split", fallback: "Split")
             ),
             .init(
                 title: L10n.tr("toolbar.mode.preview", fallback: "Preview"),
-                inactiveSymbolName: "doc.richtext",
-                activeSymbolName: "doc.richtext.fill",
+                inactiveSymbolName: "eye",
+                activeSymbolName: "eye",
                 shortcutHint: "⌘R",
                 accessibilityTitle: L10n.tr("toolbar.mode.preview", fallback: "Preview")
             )
@@ -222,6 +293,8 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         self.textView = textView
         self.previewHostView = previewHostView
         self.modeControl = modeControl
+        self.meltingHeaderView = meltingHeaderView
+        self.zoomPillView = zoomPillView
         self.dropOverlayView = dropOverlayView
         self.markdownPreview = MarkdownPreviewController(documentID: document.documentID)
         self.pipeline = pipeline
@@ -233,17 +306,21 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
 
         window.delegate = self
         splitView.delegate = self
-        modeControl.onSelectSegment = { [weak self] index in
-            self?.modeSegmentChanged(index) ?? false
+        modeControl.onSelectSegment = { [weak self] index, isPointer in
+            self?.modeSegmentChanged(index, isPointer: isPointer) ?? false
         }
         modeControl.shortcutHintProvider = { [weak self] index in
             guard let self else { return nil }
             switch (self.modeStateMachine.mode, index) {
-            case (.editor, 1), (.preview, 1), (.split, 1):
+            case (.editor, 1), (.preview, 1):
                 return "⇧⌘R"
-            case (.editor, 2), (.split, 2):
+            case (.editor, 2):
                 return "⌘R"
             case (.preview, 0):
+                return "⌘R"
+            case (.split(let prev), 0):
+                return prev == .editor ? "⇧⌘R" : nil
+            case (.split, 2):
                 return "⌘R"
             default:
                 return nil
@@ -254,25 +331,37 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
-        toolbar.showsBaselineSeparator = true
+        toolbar.showsBaselineSeparator = false
         window.toolbar = toolbar
+        updateHeaderChromeGeometry()
 
         textView.delegate = self
         textView.onCompositionEnded = { [weak self] in
             guard let self else { return }
+            self.isComposingIME = false
+            self.flushPlainTextAfterIMEIfNeeded()
             (self.document as? SuttoDocument)?.handleIMECompositionEnded()
             if self.modeStateMachine.commitIMEComposition() {
                 self.applyDisplayModeTransition()
             }
         }
         textView.onIMEStateChanged = { [weak self] composing in
-            self?.commandContinuation.yield(.setIMEComposing(composing))
+            guard let self else { return }
+            self.isComposingIME = composing
+            if !composing {
+                self.flushPlainTextAfterIMEIfNeeded()
+            }
+            self.commandContinuation.yield(.setIMEComposing(composing))
         }
         textView.onZoomChanged = { [weak self] fontSize in
             guard let self else { return }
             self.markdownPreview.updateZoom(scale: self.textView.zoomScale)
             if let plain = self.plainTextReadView, !plain.isHidden {
-                plain.setText(self.editorText, fontSize: fontSize)
+                if self.isComposingIME || self.textView.hasMarkedText() {
+                    self.plainTextNeedsResyncAfterIME = true
+                } else {
+                    plain.setText(self.editorText, fontSize: fontSize)
+                }
             }
         }
         textView.onFileDragHighlightChanged = { [weak self] active in
@@ -295,6 +384,11 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
 
         markdownPreview.onUserManualScroll = { [weak self] _ in
             self?.scrollSyncState.userScrolledPreviewManually()
+        }
+        markdownPreview.onScrollOffsetChanged = { [weak self] scrollY in
+            guard let self else { return }
+            self.previewScrollOffsetY = scrollY
+            self.updateMeltingHeaderOpacity()
         }
 
         commandConsumerTask = Task { [weak self] in
@@ -355,11 +449,46 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             }
         }
 
+        accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.updateSurfaceColorsForAppearance()
+            }
+        }
+
+        systemColorsObserver = NotificationCenter.default.addObserver(
+            forName: NSColor.systemColorsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let appearance = self.window?.effectiveAppearance ?? NSApp.effectiveAppearance
+                self.markdownPreview.updateAppearance(
+                    isDark: self.isWindowDarkMode,
+                    accentHex: SuttoTheme.accentHexCSS(for: appearance)
+                )
+                self.updateSurfaceColorsForAppearance()
+            }
+        }
+
         appearanceObservation = window.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.markdownPreview.updateAppearance(isDark: self.isWindowDarkMode)
+                let appearance = self.window?.effectiveAppearance ?? NSApp.effectiveAppearance
+                self.markdownPreview.updateAppearance(
+                    isDark: self.isWindowDarkMode,
+                    accentHex: SuttoTheme.accentHexCSS(for: appearance)
+                )
                 self.updateSurfaceColorsForAppearance()
+            }
+        }
+        contentLayoutRectObservation = window.observe(\.contentLayoutRect, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.updateHeaderChromeGeometry()
             }
         }
         updateSurfaceColorsForAppearance()
@@ -369,10 +498,20 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         if let observer = scrollObserver {
             NotificationCenter.default.removeObserver(observer)
         }
+        if let observer = plainTextScrollObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
         if let observer = settingsObserver {
             NotificationCenter.default.removeObserver(observer)
         }
+        if let observer = accessibilityObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
+        if let observer = systemColorsObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
         appearanceObservation?.invalidate()
+        contentLayoutRectObservation?.invalidate()
     }
 
     @available(*, unavailable)
@@ -388,6 +527,10 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         textView.string
     }
 
+    public var plainTextPreviewText: String? {
+        plainTextReadView?.textView.string
+    }
+
     public var isWindowDarkMode: Bool {
         guard let appearance = window?.effectiveAppearance ?? NSApp.effectiveAppearance as NSAppearance? else {
             return false
@@ -399,12 +542,17 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         (document as? NSDocument)?.undoManager
     }
 
+    public func windowDidResize(_ notification: Notification) {
+        updateHeaderChromeGeometry()
+    }
+
     public func windowDidResignKey(_ notification: Notification) {
         modeControl.dismissTooltipImmediately()
     }
 
     public func windowWillClose(_ notification: Notification) {
         modeControl.dismissTooltipImmediately()
+        zoomPillView.hideImmediately()
         textView.onEditDelta = nil
         markdownPreview.cleanupOnClose()
         commandContinuation.yield(.deactivate)
@@ -476,7 +624,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         }
     }
 
-    private func modeSegmentChanged(_ selectedIndex: Int) -> Bool {
+    private func modeSegmentChanged(_ selectedIndex: Int, isPointer: Bool) -> Bool {
         let target: DisplayMode
         switch selectedIndex {
         case 0:
@@ -488,7 +636,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             target = .preview
         }
         if modeStateMachine.handle(.selectMode(target), isComposingIME: textView.hasMarkedText()) {
-            applyDisplayModeTransition(animatedControl: true)
+            applyDisplayModeTransition(animatedControl: isPointer, restoreEditorFocus: isPointer)
             return true
         }
         return false
@@ -496,14 +644,17 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
 
     @IBAction public func zoomIn(_ sender: Any?) {
         textView.zoomIn()
+        zoomPillView.showZoomScale(textView.zoomScale)
     }
 
     @IBAction public func zoomOut(_ sender: Any?) {
         textView.zoomOut()
+        zoomPillView.showZoomScale(textView.zoomScale)
     }
 
     @IBAction public func resetZoom(_ sender: Any?) {
         textView.resetZoom()
+        zoomPillView.showZoomScale(textView.zoomScale)
     }
 
     public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -525,6 +676,55 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         }
     }
 
+    private var currentTitlebarHeight: CGFloat {
+        guard let window else { return 38.0 }
+        let h = window.frame.height - window.contentLayoutRect.height
+        return max(34.0, h > 1 ? h : 38.0)
+    }
+
+    private func updateHeaderChromeGeometry() {
+        guard let root = window?.contentView else { return }
+        let titleH = currentTitlebarHeight
+        meltingHeaderView.frame = NSRect(x: 0, y: root.bounds.height - titleH, width: root.bounds.width, height: titleH)
+        zoomPillView.frame = NSRect(x: floor((root.bounds.width - 112) * 0.5), y: root.bounds.height - titleH - 48, width: 112, height: 36)
+        let desiredInsets = NSEdgeInsets(top: titleH, left: 0, bottom: 0, right: 0)
+        if abs(editorScrollView.contentInsets.top - titleH) >= 0.5 {
+            let wasAtTop = editorScrollView.contentView.bounds.origin.y <= -editorScrollView.contentInsets.top + 1.0
+            editorScrollView.contentInsets = desiredInsets
+            if wasAtTop {
+                editorScrollView.contentView.scroll(to: NSPoint(x: 0, y: -titleH))
+                editorScrollView.reflectScrolledClipView(editorScrollView.contentView)
+            }
+        }
+        plainTextReadView?.setTopContentInset(titleH)
+        markdownPreview.updateHeaderInset(titleH + 24.0)
+        updateMeltingHeaderOpacity()
+    }
+
+    private func updateMeltingHeaderOpacity() {
+        let editorScrolled = max(0, editorScrollView.contentView.bounds.origin.y + editorScrollView.contentInsets.top)
+        let effectiveScroll: CGFloat
+        switch modeStateMachine.mode {
+        case .editor:
+            effectiveScroll = editorScrolled
+        case .preview:
+            if previewInterpretation == .plainText, let plain = plainTextReadView {
+                effectiveScroll = max(0, plain.contentView.bounds.origin.y + plain.contentInsets.top)
+            } else {
+                effectiveScroll = previewScrollOffsetY
+            }
+        case .split:
+            let rightScroll: CGFloat
+            if previewInterpretation == .plainText, let plain = plainTextReadView {
+                rightScroll = max(0, plain.contentView.bounds.origin.y + plain.contentInsets.top)
+            } else {
+                rightScroll = previewScrollOffsetY
+            }
+            effectiveScroll = max(editorScrolled, rightScroll)
+        }
+        meltingHeaderView.setScrollOffset(effectiveScroll)
+    }
+
     private func updateSurfaceColorsForAppearance() {
         let appearance = window?.effectiveAppearance ?? NSApp.effectiveAppearance
         appearance.performAsCurrentDrawingAppearance {
@@ -532,6 +732,8 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             dropOverlayView.layer?.borderColor = SuttoTheme.accentTint.withAlphaComponent(0.65).cgColor
             dropOverlayView.layer?.backgroundColor = SuttoTheme.accentTint.withAlphaComponent(0.06).cgColor
         }
+        meltingHeaderView.updateAppearanceColors()
+        modeControl.refreshAccessibilityTheme()
         splitView.needsDisplay = true
     }
 
@@ -546,7 +748,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         CATransaction.commit()
     }
 
-    private func applyDisplayModeTransition(animatedControl: Bool = false) {
+    private func applyDisplayModeTransition(animatedControl: Bool = false, restoreEditorFocus: Bool = true) {
         let mode = modeStateMachine.mode
         syncModeControl(animated: animatedControl)
 
@@ -578,7 +780,9 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             if !clampedRanges.isEmpty {
                 textView.setSelectedRanges(clampedRanges, affinity: savedSelectionAffinity, stillSelecting: false)
             }
-            window?.makeFirstResponder(textView)
+            if restoreEditorFocus {
+                window?.makeFirstResponder(textView)
+            }
 
         case .preview:
             editorScrollView.isHidden = true
@@ -603,7 +807,22 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             installEditorDeltaHookIfNeeded()
             refreshActivePreview(forceFullRefresh: !wasShowingPreview && markdownPreview.lastAppliedGeneration != documentGeneration)
             syncPreviewScroll(toSourceLine: editorTopLine)
-            window?.makeFirstResponder(textView)
+            if restoreEditorFocus {
+                window?.makeFirstResponder(textView)
+            }
+        }
+        updateMeltingHeaderOpacity()
+    }
+
+    private func flushPlainTextAfterIMEIfNeeded() {
+        guard plainTextNeedsResyncAfterIME, !isComposingIME, !textView.hasMarkedText() else { return }
+        plainTextNeedsResyncAfterIME = false
+        if modeStateMachine.mode.showsPreview,
+           previewInterpretation == .plainText,
+           let plain = plainTextReadView,
+           !plain.isHidden
+        {
+            plain.setText(editorText, fontSize: textView.currentFontSize)
         }
     }
 
@@ -618,6 +837,10 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             let gen = self.documentGeneration
 
             if self.previewInterpretation == .plainText {
+                if self.isComposingIME || self.textView.hasMarkedText() {
+                    self.plainTextNeedsResyncAfterIME = true
+                    return
+                }
                 if let plain = self.plainTextReadView,
                    !plain.applyDelta(oldRange: oldRange, replacement: replacement, fontSize: self.textView.currentFontSize)
                 {
@@ -649,14 +872,29 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
                 readView = PlainTextReadView(frame: previewHostView.bounds)
                 readView.autoresizingMask = [.width, .height]
                 plainTextReadView = readView
+                plainTextScrollObserver = NotificationCenter.default.addObserver(
+                    forName: NSView.boundsDidChangeNotification,
+                    object: readView.contentView,
+                    queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.updateMeltingHeaderOpacity()
+                    }
+                }
             }
             if readView.superview !== previewHostView {
                 previewHostView.addSubview(readView)
             }
             readView.frame = previewHostView.bounds
             readView.isHidden = false
-            readView.setText(editorText, fontSize: textView.currentFontSize)
+            readView.setTopContentInset(currentTitlebarHeight)
+            if isComposingIME || textView.hasMarkedText() {
+                plainTextNeedsResyncAfterIME = true
+            } else {
+                readView.setText(editorText, fontSize: textView.currentFontSize)
+            }
             installEditorDeltaHookIfNeeded()
+            updateMeltingHeaderOpacity()
             return
         }
 
@@ -665,7 +903,13 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             markdownPreview.containerView.frame = previewHostView.bounds
             previewHostView.addSubview(markdownPreview.containerView)
         }
-        markdownPreview.ensureWebViewCreated(isDark: isWindowDarkMode, zoomScale: textView.zoomScale)
+        let appearance = window?.effectiveAppearance ?? NSApp.effectiveAppearance
+        markdownPreview.ensureWebViewCreated(
+            isDark: isWindowDarkMode,
+            zoomScale: textView.zoomScale,
+            accentHex: SuttoTheme.accentHexCSS(for: appearance),
+            headerInset: currentTitlebarHeight + 24.0
+        )
         installEditorDeltaHookIfNeeded()
 
         let snapshot = editorText
@@ -699,7 +943,19 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         }
     }
 
+    private func normalizedEditorScrollFraction() -> Double {
+        let minY = -editorScrollView.contentInsets.top
+        let docH = textView.bounds.height
+        let visH = editorScrollView.contentView.bounds.height
+        let maxY = max(minY, docH - visH)
+        let span = maxY - minY
+        guard span > 1.0 else { return 0.0 }
+        let currentY = editorScrollView.contentView.bounds.origin.y
+        return min(max(Double((currentY - minY) / span), 0.0), 1.0)
+    }
+
     private func handleEditorScrolled() {
+        updateMeltingHeaderOpacity()
         guard modeStateMachine.mode.showsPreview && modeStateMachine.mode.showsEditor else { return }
         let newOriginY = editorScrollView.contentView.bounds.origin.y
         guard abs(newOriginY - lastEditorScrollOriginY) >= 0.5 else { return }
@@ -707,11 +963,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
 
         _ = scrollSyncState.editorScrolled()
         if previewInterpretation == .plainText {
-            let docH = textView.bounds.height
-            let visH = editorScrollView.contentView.bounds.height
-            let maxY = max(1, docH - visH)
-            let frac = Double(newOriginY / maxY)
-            plainTextReadView?.scrollToFraction(frac)
+            plainTextReadView?.scrollToFraction(normalizedEditorScrollFraction())
         } else {
             let topLine = textView.viewportTopSourceLine()
             syncPreviewScroll(toSourceLine: topLine)
@@ -721,11 +973,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     private func syncPreviewScroll(toSourceLine line: Int) {
         guard !scrollSyncState.isAutoFollowPaused else { return }
         if previewInterpretation == .plainText {
-            let docH = textView.bounds.height
-            let visH = editorScrollView.contentView.bounds.height
-            let maxY = max(1, docH - visH)
-            let frac = Double(editorScrollView.contentView.bounds.origin.y / maxY)
-            plainTextReadView?.scrollToFraction(frac)
+            plainTextReadView?.scrollToFraction(normalizedEditorScrollFraction())
             return
         }
         if let target = ScrollSyncState.target(forSourceLine: line, in: markdownPreview.renderedBlocks) {

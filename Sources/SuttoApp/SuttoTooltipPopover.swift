@@ -49,7 +49,7 @@ final class SuttoTooltipPopover {
         contentLayer.masksToBounds = false
         hostView.layer?.addSublayer(contentLayer)
 
-        pillLayer.cornerRadius = 7.5
+        pillLayer.cornerRadius = 6.0
         pillLayer.cornerCurve = .continuous
         pillLayer.borderWidth = 0.5
         pillLayer.shadowColor = NSColor.black.cgColor
@@ -58,8 +58,8 @@ final class SuttoTooltipPopover {
         pillLayer.shadowOpacity = 0.18
         contentLayer.addSublayer(pillLayer)
 
-        titleLayer.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        titleLayer.fontSize = 11.5
+        titleLayer.font = NSFont.systemFont(ofSize: 11.0, weight: .medium)
+        titleLayer.fontSize = 11.0
         titleLayer.alignmentMode = .left
         titleLayer.isWrapped = false
         contentLayer.addSublayer(titleLayer)
@@ -69,8 +69,8 @@ final class SuttoTooltipPopover {
         keycapBgLayer.borderWidth = 0.5
         contentLayer.addSublayer(keycapBgLayer)
 
-        keycapTextLayer.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .medium)
-        keycapTextLayer.fontSize = 10.5
+        keycapTextLayer.font = NSFont.monospacedSystemFont(ofSize: 10.0, weight: .medium)
+        keycapTextLayer.fontSize = 10.0
         keycapTextLayer.alignmentMode = .center
         keycapTextLayer.isWrapped = false
         contentLayer.addSublayer(keycapTextLayer)
@@ -223,18 +223,18 @@ final class SuttoTooltipPopover {
         let scale = parentWindow.backingScaleFactor > 0 ? parentWindow.backingScaleFactor : (NSScreen.main?.backingScaleFactor ?? 2.0)
         panel.appearance = appearance
 
-        let titleFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        let keyFont = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .medium)
+        let titleFont = NSFont.systemFont(ofSize: 11.0, weight: .medium)
+        let keyFont = NSFont.monospacedSystemFont(ofSize: 10.0, weight: .medium)
         let titleSize = (title as NSString).size(withAttributes: [.font: titleFont])
         let cleanShortcut = (shortcut?.isEmpty == false) ? shortcut : nil
         let keySize = cleanShortcut.map { ($0 as NSString).size(withAttributes: [.font: keyFont]) }
 
-        let padX: CGFloat = 9.0
-        let gap: CGFloat = 6.5
-        let keyPadX: CGFloat = 5.0
-        let keyH: CGFloat = 17.0
-        let pillH: CGFloat = 26.0
-        let shadowPad: CGFloat = 14.0
+        let padX: CGFloat = 8.0
+        let gap: CGFloat = 6.0
+        let keyPadX: CGFloat = 4.0
+        let keyH: CGFloat = 16.0
+        let pillH: CGFloat = 24.0
+        let shadowPad: CGFloat = 16.0
 
         let titleW = ceil(titleSize.width)
         let titleH = ceil(titleSize.height)
@@ -288,9 +288,7 @@ final class SuttoTooltipPopover {
             contentLayer.position = CGPoint(x: panelFrame.width * anchorX, y: panelFrame.height * anchorY)
 
             pillLayer.frame = CGRect(x: shadowPad, y: shadowPad, width: pillW, height: pillH)
-            pillLayer.backgroundColor = isDark
-                ? NSColor(srgbRed: 0.165, green: 0.175, blue: 0.195, alpha: 0.98).cgColor
-                : NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.98).cgColor
+            pillLayer.backgroundColor = SuttoTheme.popoverSurface.cgColor
             pillLayer.borderColor = SuttoTheme.segmentedPillBorder.cgColor
             pillLayer.shadowOpacity = isDark ? 0.45 : 0.16
 

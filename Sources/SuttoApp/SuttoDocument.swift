@@ -14,6 +14,10 @@ public final class SuttoDocument: NSDocument {
 
     private var recoveryTimer: Timer?
     private var firstPendingRecoveryDate: Date?
+    private var lastPendingEditDate: Date?
+    private static let isAutomatedBenchMode: Bool = CommandLine.arguments.contains {
+        $0.hasPrefix("--bench-") || $0.hasPrefix("--capture-screenshots=")
+    }
     nonisolated(unsafe) private var undoObservers: [NSObjectProtocol] = []
     private var pendingSaveAfterIME = false
     private weak var primaryWindowController: SuttoWindowController?
@@ -389,8 +393,21 @@ public final class SuttoDocument: NSDocument {
         syncRecoveryDraftState()
     }
 
+    private var isEditorTextEmpty: Bool {
+        if let textView = primaryWindowController?.textView {
+            if let storage = textView.textContentStorage?.textStorage {
+                return storage.length == 0
+            }
+            if let legacyStorage = textView.textStorage {
+                return legacyStorage.length == 0
+            }
+            return (textView.string as NSString).length == 0
+        }
+        return initialText.isEmpty
+    }
+
     private func syncRecoveryDraftState() {
-        if !isDocumentEdited || (fileURL == nil && currentText.isEmpty) {
+        if !isDocumentEdited || (fileURL == nil && isEditorTextEmpty) {
             clearRecoveryDraft()
             return
         }
@@ -402,23 +419,49 @@ public final class SuttoDocument: NSDocument {
         if firstPendingRecoveryDate == nil {
             firstPendingRecoveryDate = now
         }
-        let elapsed = now.timeIntervalSince(firstPendingRecoveryDate ?? now)
-        let delay: TimeInterval = elapsed >= 5.0 ? 0.0 : min(1.0, max(0.05, 5.0 - elapsed))
+        lastPendingEditDate = now
 
-        recoveryTimer?.invalidate()
+        let elapsed = now.timeIntervalSince(firstPendingRecoveryDate ?? now)
+        if elapsed >= 5.0 {
+            persistRecoveryDraftIfNeeded()
+            return
+        }
+        if recoveryTimer?.isValid == true {
+            return
+        }
+        let delay: TimeInterval = min(1.0, max(0.05, 5.0 - elapsed))
         recoveryTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.persistRecoveryDraftIfNeeded()
+                self?.handleRecoveryTimerFired()
             }
         }
+    }
+
+    private func handleRecoveryTimerFired() {
+        recoveryTimer?.invalidate()
+        recoveryTimer = nil
+        let now = Date()
+        let sinceFirst = now.timeIntervalSince(firstPendingRecoveryDate ?? now)
+        let sinceLast = now.timeIntervalSince(lastPendingEditDate ?? now)
+        if sinceLast < 0.95 && sinceFirst < 4.95 {
+            let nextDelay = min(max(0.05, 1.0 - sinceLast), max(0.05, 5.0 - sinceFirst))
+            recoveryTimer = Timer.scheduledTimer(withTimeInterval: nextDelay, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.handleRecoveryTimerFired()
+                }
+            }
+            return
+        }
+        persistRecoveryDraftIfNeeded()
     }
 
     public func persistRecoveryDraftIfNeeded() {
         recoveryTimer?.invalidate()
         recoveryTimer = nil
         firstPendingRecoveryDate = nil
+        lastPendingEditDate = nil
 
-        if CommandLine.arguments.contains(where: { $0.hasPrefix("--bench-") || $0.hasPrefix("--capture-screenshots=") }) {
+        if Self.isAutomatedBenchMode {
             return
         }
 
@@ -453,6 +496,7 @@ public final class SuttoDocument: NSDocument {
         recoveryTimer?.invalidate()
         recoveryTimer = nil
         firstPendingRecoveryDate = nil
+        lastPendingEditDate = nil
         recoveryStore.removeDraft(id: documentID)
     }
 
