@@ -62,13 +62,13 @@ private final class ModeSegmentAccessibilityElement: NSAccessibilityElement {
     }
 }
 
-/// Tactile macOS capsule mode switcher built with Emil Kowalski's interaction rules:
-/// - Optically balanced SF Symbol triad shifting from outline -> filled/semibold when active.
-/// - Pointer clicks: subtle scale(0.965) press feedback + interruptible 180ms ease-out pill glide.
-/// - Keyboard shortcuts (⌘R / ⇧⌘R): 0ms instant state snap (never animate high-frequency keyboard actions).
-/// - Origin-aware keycap tooltip with 420ms initial delay and 0ms instant handoff between adjacent segments.
-/// - Full VoiceOver radio-group accessibility and Full Keyboard Access support.
-/// - Respects macOS Reduce Motion.
+/// Tactile macOS capsule mode switcher built with Apple macOS HIG + Emil Kowalski's interaction rules:
+/// - Optically balanced 12 pt SF Symbol triad shifting from `.regular` -> `.semibold` weight when active inside a 26 pt continuous capsule.
+/// - Pointer clicks: subtle scale(0.965) press feedback + interruptible `CASpringAnimation` (`stiffness 420, damping 32`).
+/// - Keyboard shortcuts (`⌘R` / `⇧⌘R`), Arrow / Space / Return keys, and VoiceOver AXPress: 0 ms instant state snap (never animate keyboard/AT actions).
+/// - Origin-aware keycap tooltip with 420 ms initial delay and 0 ms instant handoff between adjacent segments.
+/// - Exposed VoiceOver `.radioGroup` + `.radioButton` accessibility hierarchy and native exterior focus ring.
+/// - Respects macOS Reduce Motion and Increase Contrast.
 @MainActor
 public final class SuttoModeControl: NSView {
     public struct SegmentSpec {
@@ -79,8 +79,9 @@ public final class SuttoModeControl: NSView {
         let accessibilityTitle: String
     }
 
+    /// Called when a segment is activated. Parameters: `(selectedIndex, isPointerInteraction)`.
     /// Returns true if the mode transition was accepted by the state machine.
-    public var onSelectSegment: ((Int) -> Bool)?
+    public var onSelectSegment: ((Int, Bool) -> Bool)?
     /// Returns the active shortcut badge for hovering a segment given the current mode (or nil if no single-key transition).
     public var shortcutHintProvider: ((Int) -> String?)?
     public private(set) var selectedSegment: Int = 0
@@ -107,10 +108,12 @@ public final class SuttoModeControl: NSView {
     private var cachedIconScale: CGFloat?
 
     private let trackPadding: CGFloat = 2.0
-    private let preferredHeight: CGFloat = 24.0
-    private let horizontalTextPadding: CGFloat = 9.0
-    private let iconSize: CGFloat = 12.5
-    private let iconTextGap: CGFloat = 4.5
+    private let segmentGap: CGFloat = 2.0
+    private let preferredHeight: CGFloat = 26.0
+    private let horizontalTextPadding: CGFloat = 10.0
+    private let iconSize: CGFloat = 12.0
+    private let iconTextGap: CGFloat = 4.0
+    private let labelFontSize: CGFloat = 12.0
 
     public init(specs: [SegmentSpec]) {
         self.specs = specs
@@ -121,6 +124,9 @@ public final class SuttoModeControl: NSView {
         computeIntrinsicSegmentWidths()
         let initialSize = intrinsicContentSize
         frame = NSRect(origin: .zero, size: initialSize)
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(equalToConstant: preferredHeight).isActive = true
+        widthAnchor.constraint(equalToConstant: initialSize.width).isActive = true
         layoutLayers(for: bounds.size, animated: false)
         accessibilityItems = (0..<specs.count).map { ModeSegmentAccessibilityElement(owner: self, index: $0) }
     }
@@ -138,9 +144,23 @@ public final class SuttoModeControl: NSView {
     }
 
     public override var intrinsicContentSize: NSSize {
-        let contentW = segmentWidths.reduce(0, +) + CGFloat(max(0, segmentWidths.count - 1))
+        let contentW = segmentWidths.reduce(0, +) + CGFloat(max(0, segmentWidths.count - 1)) * segmentGap
         let totalW = contentW + trackPadding * 2
         return NSSize(width: totalW, height: preferredHeight)
+    }
+
+    public override var focusRingType: NSFocusRingType {
+        get { .exterior }
+        set {}
+    }
+
+    public override var focusRingMaskBounds: NSRect {
+        trackLayer.frame.isEmpty ? bounds : trackLayer.frame
+    }
+
+    public override func drawFocusRingMask() {
+        let rect = focusRingMaskBounds
+        NSBezierPath(roundedRect: rect, xRadius: rect.height * 0.5, yRadius: rect.height * 0.5).fill()
     }
 
     public override var acceptsFirstResponder: Bool {
@@ -156,7 +176,7 @@ public final class SuttoModeControl: NSView {
     }
 
     public override func isAccessibilityElement() -> Bool {
-        false
+        true
     }
 
     public override func accessibilityRole() -> NSAccessibility.Role? {
@@ -171,17 +191,27 @@ public final class SuttoModeControl: NSView {
         accessibilityItems
     }
 
+    public override func accessibilitySelectedChildren() -> [Any]? {
+        guard selectedSegment >= 0, selectedSegment < accessibilityItems.count else { return [] }
+        return [accessibilityItems[selectedSegment]]
+    }
+
+    fileprivate func resolvedShortcutHint(forSegment index: Int) -> String? {
+        guard index >= 0, index < specs.count else { return nil }
+        if let provider = shortcutHintProvider {
+            let hint = provider(index)
+            return (hint?.isEmpty == false) ? hint : nil
+        }
+        return specs[index].shortcutHint.isEmpty ? nil : specs[index].shortcutHint
+    }
+
     fileprivate func accessibilityTitle(forSegment index: Int) -> String {
         guard index >= 0, index < specs.count else { return "" }
         return specs[index].accessibilityTitle
     }
 
     fileprivate func accessibilityHelp(forSegment index: Int) -> String? {
-        guard index >= 0, index < specs.count else { return nil }
-        if let hint = shortcutHintProvider?(index), !hint.isEmpty {
-            return hint
-        }
-        return specs[index].shortcutHint.isEmpty ? nil : specs[index].shortcutHint
+        resolvedShortcutHint(forSegment: index)
     }
 
     fileprivate func accessibilityScreenFrame(forSegment index: Int) -> NSRect {
@@ -190,7 +220,7 @@ public final class SuttoModeControl: NSView {
     }
 
     fileprivate func activateSegmentFromAccessibility(_ index: Int) -> Bool {
-        triggerSelection(index, animated: false)
+        triggerSelection(index, isPointer: false)
     }
 
     public func dismissTooltipImmediately() {
@@ -199,7 +229,8 @@ public final class SuttoModeControl: NSView {
 
     public func setSelectedSegment(_ index: Int, animated: Bool) {
         guard index >= 0, index < specs.count else { return }
-        let changed = (index != selectedSegment)
+        let previousSegment = selectedSegment
+        let changed = (index != previousSegment)
         selectedSegment = index
         if !animated {
             tooltipPopover.hide(immediate: true)
@@ -208,15 +239,22 @@ public final class SuttoModeControl: NSView {
         updatePillPosition(animated: shouldAnimate)
         updateSegmentColors(animated: shouldAnimate)
         if changed {
+            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
             NSAccessibility.post(element: self, notification: .valueChanged)
+            if previousSegment >= 0 && previousSegment < accessibilityItems.count {
+                NSAccessibility.post(element: accessibilityItems[previousSegment], notification: .valueChanged)
+            }
+            if index >= 0 && index < accessibilityItems.count {
+                NSAccessibility.post(element: accessibilityItems[index], notification: .valueChanged)
+            }
         }
     }
 
-    private func triggerSelection(_ index: Int, animated: Bool) -> Bool {
+    private func triggerSelection(_ index: Int, isPointer: Bool) -> Bool {
         guard index >= 0, index < specs.count else { return false }
-        let accepted = onSelectSegment?(index) ?? true
-        if accepted {
-            setSelectedSegment(index, animated: animated)
+        let accepted = onSelectSegment?(index, isPointer) ?? true
+        if accepted && selectedSegment != index {
+            setSelectedSegment(index, animated: isPointer)
         }
         return accepted
     }
@@ -225,24 +263,22 @@ public final class SuttoModeControl: NSView {
         guard let root = layer else { return }
         root.masksToBounds = false
 
-        trackLayer.cornerRadius = 6.5
         trackLayer.cornerCurve = .continuous
+        trackLayer.borderWidth = 0.5
         root.addSublayer(trackLayer)
 
-        hoverLayer.cornerRadius = 5.0
         hoverLayer.cornerCurve = .continuous
         hoverLayer.opacity = 0
         root.addSublayer(hoverLayer)
 
-        pillLayer.cornerRadius = 5.0
         pillLayer.cornerCurve = .continuous
         pillLayer.borderWidth = 0.5
-        pillLayer.shadowOpacity = 0.10
-        pillLayer.shadowRadius = 1.8
-        pillLayer.shadowOffset = CGSize(width: 0, height: -0.5)
+        pillLayer.shadowOpacity = 0.12
+        pillLayer.shadowRadius = 2.6
+        pillLayer.shadowOffset = CGSize(width: 0, height: -0.75)
         root.addSublayer(pillLayer)
 
-        let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        let font = NSFont.systemFont(ofSize: labelFontSize, weight: .medium)
         let scale = NSScreen.main?.backingScaleFactor ?? 2.0
 
         for spec in specs {
@@ -257,7 +293,7 @@ public final class SuttoModeControl: NSView {
             let textLayer = CATextLayer()
             textLayer.string = spec.title
             textLayer.font = font
-            textLayer.fontSize = 11.5
+            textLayer.fontSize = labelFontSize
             textLayer.alignmentMode = .left
             textLayer.contentsScale = scale
             textLayer.isWrapped = false
@@ -271,7 +307,7 @@ public final class SuttoModeControl: NSView {
     }
 
     private func computeIntrinsicSegmentWidths() {
-        let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        let font = NSFont.systemFont(ofSize: labelFontSize, weight: .medium)
         segmentWidths = specs.map { spec in
             let textSize = (spec.title as NSString).size(withAttributes: [.font: font])
             return max(64, ceil(horizontalTextPadding * 2 + iconSize + iconTextGap + textSize.width))
@@ -279,15 +315,15 @@ public final class SuttoModeControl: NSView {
     }
 
     private func layoutLayers(for size: NSSize, animated: Bool) {
-        let effectiveH = max(18.0, size.height > 0 ? size.height : preferredHeight)
-        let segH = max(14.0, effectiveH - trackPadding * 2)
-        let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        let effectiveH = max(20.0, size.height > 0 ? size.height : preferredHeight)
+        let segH = max(16.0, effectiveH - trackPadding * 2)
+        let font = NSFont.systemFont(ofSize: labelFontSize, weight: .medium)
 
         var rects: [NSRect] = []
         var cursorX = trackPadding
         for w in segmentWidths {
             rects.append(NSRect(x: cursorX, y: trackPadding, width: w, height: segH))
-            cursorX += w + 1.0
+            cursorX += w + segmentGap
         }
         segmentRects = rects
 
@@ -296,6 +332,9 @@ public final class SuttoModeControl: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         trackLayer.frame = NSRect(x: 0, y: 0, width: totalW, height: effectiveH)
+        trackLayer.cornerRadius = effectiveH * 0.5
+        pillLayer.cornerRadius = segH * 0.5
+        hoverLayer.cornerRadius = segH * 0.5
 
         for i in 0..<specs.count {
             let rect = rects[i]
@@ -364,16 +403,22 @@ public final class SuttoModeControl: NSView {
         trackingArea = area
     }
 
+    public func refreshAccessibilityTheme() {
+        cachedIconThemeIsDark = nil
+        updateAppearanceColors()
+    }
+
     private func updateAppearanceColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             trackLayer.backgroundColor = SuttoTheme.segmentedTrack.cgColor
+            trackLayer.borderColor = SuttoTheme.hairlineSeparator.cgColor
             hoverLayer.backgroundColor = SuttoTheme.segmentedHoverFill.cgColor
             pillLayer.backgroundColor = SuttoTheme.segmentedPill.cgColor
             pillLayer.borderColor = SuttoTheme.segmentedPillBorder.cgColor
             pillLayer.shadowColor = NSColor.black.cgColor
-            pillLayer.shadowOpacity = effectiveAppearance.isDarkAppearance ? 0.30 : 0.10
+            pillLayer.shadowOpacity = effectiveAppearance.isDarkAppearance ? 0.34 : 0.11
             CATransaction.commit()
             updateSegmentColors(animated: false)
         }
@@ -401,8 +446,8 @@ public final class SuttoModeControl: NSView {
                 CATransaction.setDisableActions(true)
             }
 
-            let inactiveConfig = NSImage.SymbolConfiguration(pointSize: 11.0, weight: .regular)
-            let activeConfig = NSImage.SymbolConfiguration(pointSize: 11.0, weight: .semibold)
+            let inactiveConfig = NSImage.SymbolConfiguration(pointSize: 12.0, weight: .regular)
+            let activeConfig = NSImage.SymbolConfiguration(pointSize: 12.0, weight: .semibold)
 
             for i in 0..<specs.count {
                 let isSelected = (i == selectedSegment)
@@ -469,15 +514,48 @@ public final class SuttoModeControl: NSView {
     private func updatePillPosition(animated: Bool) {
         guard selectedSegment < segmentRects.count else { return }
         let target = segmentRects[selectedSegment]
-        CATransaction.begin()
-        if animated && !SuttoTheme.shouldReduceMotion {
-            CATransaction.setAnimationDuration(0.18)
-            CATransaction.setAnimationTimingFunction(SuttoTheme.easeOutTimingFunction)
-        } else {
+        let targetPos = CGPoint(x: target.midX, y: target.midY)
+        let targetBounds = CGRect(origin: .zero, size: target.size)
+
+        if animated && !SuttoTheme.shouldReduceMotion && pillLayer.bounds.width > 0 {
+            let fromPos = pillLayer.presentation()?.position ?? pillLayer.position
+            let fromBounds = pillLayer.presentation()?.bounds ?? pillLayer.bounds
+
+            pillLayer.removeAnimation(forKey: "suttoPillSpringPos")
+            pillLayer.removeAnimation(forKey: "suttoPillSpringBounds")
+
+            CATransaction.begin()
             CATransaction.setDisableActions(true)
+            pillLayer.bounds = targetBounds
+            pillLayer.position = targetPos
+            CATransaction.commit()
+
+            let posSpring = CASpringAnimation(keyPath: "position")
+            posSpring.mass = 0.82
+            posSpring.stiffness = 420
+            posSpring.damping = 32
+            posSpring.fromValue = NSValue(point: fromPos)
+            posSpring.toValue = NSValue(point: targetPos)
+            posSpring.duration = posSpring.settlingDuration
+
+            let boundsSpring = CASpringAnimation(keyPath: "bounds")
+            boundsSpring.mass = 0.82
+            boundsSpring.stiffness = 420
+            boundsSpring.damping = 32
+            boundsSpring.fromValue = NSValue(rect: fromBounds)
+            boundsSpring.toValue = NSValue(rect: targetBounds)
+            boundsSpring.duration = boundsSpring.settlingDuration
+
+            pillLayer.add(posSpring, forKey: "suttoPillSpringPos")
+            pillLayer.add(boundsSpring, forKey: "suttoPillSpringBounds")
+        } else {
+            pillLayer.removeAllAnimations()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            pillLayer.bounds = targetBounds
+            pillLayer.position = targetPos
+            CATransaction.commit()
         }
-        pillLayer.frame = target
-        CATransaction.commit()
     }
 
     private func updateHoverIndicator() {
@@ -524,7 +602,7 @@ public final class SuttoModeControl: NSView {
             return
         }
         let spec = specs[idx]
-        let shortcut = shortcutHintProvider?(idx) ?? (spec.shortcutHint.isEmpty ? nil : spec.shortcutHint)
+        let shortcut = resolvedShortcutHint(forSegment: idx)
         tooltipPopover.show(
             title: spec.title,
             shortcut: shortcut,
@@ -563,11 +641,11 @@ public final class SuttoModeControl: NSView {
         tooltipPopover.hide(immediate: true)
         switch event.keyCode {
         case 123: // Left arrow
-            _ = triggerSelection(max(0, selectedSegment - 1), animated: false)
+            _ = triggerSelection(max(0, selectedSegment - 1), isPointer: false)
         case 124: // Right arrow
-            _ = triggerSelection(min(specs.count - 1, selectedSegment + 1), animated: false)
+            _ = triggerSelection(min(specs.count - 1, selectedSegment + 1), isPointer: false)
         case 49, 36: // Space or Return cycles
-            _ = triggerSelection((selectedSegment + 1) % specs.count, animated: false)
+            _ = triggerSelection((selectedSegment + 1) % specs.count, isPointer: false)
         default:
             super.keyDown(with: event)
         }
@@ -616,7 +694,7 @@ public final class SuttoModeControl: NSView {
                 if inside {
                     hoveredSegment = nil
                     updateHoverIndicator()
-                    _ = triggerSelection(idx, animated: true)
+                    _ = triggerSelection(idx, isPointer: true)
                 }
                 break
             }

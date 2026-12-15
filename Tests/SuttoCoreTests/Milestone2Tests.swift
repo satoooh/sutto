@@ -313,6 +313,57 @@ struct PreviewPipelineTests {
         #expect(outputs.last?.rendered.blocks.first?.html == "<p>yxabc</p>")
     }
 
+    @Test("Incremental local-paragraph fast path matches full-document parse bit-for-bit and falls back on structural tokens")
+    func incrementalFastPathEquivalenceAndFallback() async throws {
+        var text = "# Heading\n\nFirst editable paragraph with 日本語 and **bold**.\n\n"
+        for i in 0..<60 {
+            text.append("## Section \(i)\n\nParagraph \(i) body text.\n\n")
+        }
+
+        let pipeline = PreviewPipeline(documentID: UUID(), debounceNs: 5_000_000, maxLatencyNs: 20_000_000)
+        let collector = OutputCollector()
+        await pipeline.setOutputHandler { output in
+            Task { await collector.append(output) }
+        }
+
+        await pipeline.activate(snapshot: text, generation: 1, settings: .defaults, isComposingIME: false)
+        try await Task.sleep(nanoseconds: 25_000_000)
+
+        let ns = text as NSString
+        let targetRange = ns.range(of: "日本語")
+        let ok1 = await pipeline.enqueueDelta(
+            EditDelta(utf16Location: targetRange.location, utf16Length: targetRange.length, replacement: "高速日本語編集", generation: 2)
+        )
+        #expect(ok1 == true)
+        try await Task.sleep(nanoseconds: 25_000_000)
+
+        let outputs1 = await collector.all()
+        let fastOut = try #require(outputs1.last)
+        #expect(fastOut.generation == 2)
+        #expect(fastOut.usedIncrementalFastPath == true)
+        #expect(fastOut.patch.hunks.count == 1)
+        #expect(fastOut.patch.hunks[0].oldStart == 1)
+
+        let expectedFull = MarkdownRenderer.render(
+            ns.replacingCharacters(in: targetRange, with: "高速日本語編集"),
+            settings: .defaults
+        )
+        #expect(fastOut.rendered.blocks == expectedFull.blocks)
+
+        // Structural edit containing newline must fall back cleanly to full parse
+        let ok2 = await pipeline.enqueueDelta(
+            EditDelta(utf16Location: targetRange.location, utf16Length: 0, replacement: "\n\n## New Split\n\n", generation: 3)
+        )
+        #expect(ok2 == true)
+        try await Task.sleep(nanoseconds: 45_000_000)
+
+        let outputs2 = await collector.all()
+        let fullOut = try #require(outputs2.last)
+        #expect(fullOut.generation == 3)
+        #expect(fullOut.usedIncrementalFastPath == false)
+        #expect(fullOut.rendered.blocks.count == expectedFull.blocks.count + 2)
+    }
+
     @Test("Renders immediately on activate, holds during IME including settings change, and flushes on commit")
     func pipelineLifecycleAndIMEHold() async throws {
         let docID = UUID()
@@ -436,5 +487,131 @@ struct PreviewInfrastructureTests {
 
         #expect(policy.markHidden(id1, at: t0).isEmpty)
         #expect(policy.evictAllHidden() == [id1])
+    }
+
+    @Test("Incremental fast path matches full render on list-indent, trailing whitespace, combining ref-def, surrogate split, and unchanged reactivate")
+    func incrementalFastPathEdgeCases() async {
+        final class SyncBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: PreviewRenderOutput?
+            func set(_ o: PreviewRenderOutput) {
+                lock.lock(); value = o; lock.unlock()
+            }
+            var last: PreviewRenderOutput? {
+                lock.lock(); defer { lock.unlock() }; return value
+            }
+        }
+
+        // 1. Leading space inserted into a paragraph after a list must fall back and match full render
+        do {
+            let doc = "- item\n\n foo\n\nend\n"
+            let pipe = PreviewPipeline(documentID: UUID(), debounceNs: 0, maxLatencyNs: 0)
+            let box = SyncBox()
+            await pipe.setOutputHandler { out in box.set(out) }
+            await pipe.activate(snapshot: doc, generation: 1, settings: .defaults, isComposingIME: false)
+            _ = await pipe.enqueueDelta(EditDelta(utf16Location: 9, utf16Length: 0, replacement: " ", generation: 2))
+            let actual = box.last!
+            let expected = MarkdownRenderer.render("- item\n\n  foo\n\nend\n")
+            #expect(actual.usedIncrementalFastPath == false)
+            #expect(actual.rendered.blocks.map(\.html) == expected.blocks.map(\.html))
+            #expect(actual.rendered.blocks.map(\.utf16Start) == expected.blocks.map(\.utf16Start))
+            #expect(actual.rendered.blocks.map(\.utf16End) == expected.blocks.map(\.utf16End))
+        }
+
+        // 2. Trailing whitespace in fast-path paragraph must keep utf16End/srcByteEnd identical to full render
+        do {
+            let doc = "foo ba r\n\nnext\n"
+            let pipe = PreviewPipeline(documentID: UUID(), debounceNs: 0, maxLatencyNs: 0)
+            let box = SyncBox()
+            await pipe.setOutputHandler { out in box.set(out) }
+            await pipe.activate(snapshot: doc, generation: 1, settings: .defaults, isComposingIME: false)
+            _ = await pipe.enqueueDelta(EditDelta(utf16Location: 7, utf16Length: 1, replacement: "", generation: 2))
+            let actual = box.last!
+            let expected = MarkdownRenderer.render("foo ba \n\nnext\n")
+            #expect(actual.usedIncrementalFastPath == true)
+            #expect(actual.rendered.blocks.map(\.html) == expected.blocks.map(\.html))
+            #expect(actual.rendered.blocks.map(\.utf16Start) == expected.blocks.map(\.utf16Start))
+            #expect(actual.rendered.blocks.map(\.utf16End) == expected.blocks.map(\.utf16End))
+            #expect(actual.rendered.blocks.map(\.srcByteStart) == expected.blocks.map(\.srcByteStart))
+            #expect(actual.rendered.blocks.map(\.srcByteEnd) == expected.blocks.map(\.srcByteEnd))
+        }
+
+        // 3. Combining mark after ']:' and creating ']:' via deletion must disable fast path
+        do {
+            let doc = "Hello [a]\n\n[a]:\u{0301} https://example.com\n"
+            let pipe = PreviewPipeline(documentID: UUID(), debounceNs: 0, maxLatencyNs: 0)
+            let box = SyncBox()
+            await pipe.setOutputHandler { out in box.set(out) }
+            await pipe.activate(snapshot: doc, generation: 1, settings: .defaults, isComposingIME: false)
+            _ = await pipe.enqueueDelta(EditDelta(utf16Location: 5, utf16Length: 0, replacement: "!", generation: 2))
+            let actual = box.last!
+            let expected = MarkdownRenderer.render("Hello! [a]\n\n[a]:\u{0301} https://example.com\n")
+            #expect(actual.usedIncrementalFastPath == false)
+            #expect(actual.rendered.blocks.map(\.html) == expected.blocks.map(\.html))
+        }
+        do {
+            let doc = "[a] : https://example.com\n\nSee [a]\n"
+            let pipe = PreviewPipeline(documentID: UUID(), debounceNs: 0, maxLatencyNs: 0)
+            let box = SyncBox()
+            await pipe.setOutputHandler { out in box.set(out) }
+            await pipe.activate(snapshot: doc, generation: 1, settings: .defaults, isComposingIME: false)
+            _ = await pipe.enqueueDelta(EditDelta(utf16Location: 3, utf16Length: 1, replacement: "", generation: 2))
+            let actual = box.last!
+            let expected = MarkdownRenderer.render("[a]: https://example.com\n\nSee [a]\n")
+            #expect(actual.usedIncrementalFastPath == false)
+            #expect(actual.rendered.blocks.map(\.html) == expected.blocks.map(\.html))
+        }
+
+        // 4. Deleting/splitting inside a UTF-16 surrogate pair falls back safely without crashing
+        do {
+            let doc = "Hello 😀 world\n\nSecond\n"
+            let pipe = PreviewPipeline(documentID: UUID(), debounceNs: 0, maxLatencyNs: 0)
+            let box = SyncBox()
+            await pipe.setOutputHandler { out in box.set(out) }
+            await pipe.activate(snapshot: doc, generation: 1, settings: .defaults, isComposingIME: false)
+            _ = await pipe.enqueueDelta(EditDelta(utf16Location: 7, utf16Length: 0, replacement: "x", generation: 2))
+            let actual = box.last!
+            #expect(actual.usedIncrementalFastPath == false)
+            #expect(!actual.rendered.blocks.isEmpty)
+        }
+
+        // 5. Deactivate then reactivate on unchanged snapshot preserves fast path on next edit
+        do {
+            let doc = "First paragraph\n\nSecond paragraph\n"
+            let pipe = PreviewPipeline(documentID: UUID(), debounceNs: 0, maxLatencyNs: 0)
+            let box = SyncBox()
+            await pipe.setOutputHandler { out in box.set(out) }
+            await pipe.activate(snapshot: doc, generation: 1, settings: .defaults, isComposingIME: false)
+            await pipe.deactivate()
+            await pipe.activate(snapshot: doc, generation: 1, settings: .defaults, isComposingIME: false)
+            _ = await pipe.enqueueDelta(EditDelta(utf16Location: 5, utf16Length: 0, replacement: "!", generation: 2))
+            let actual = box.last!
+            let expected = MarkdownRenderer.render("First! paragraph\n\nSecond paragraph\n")
+            #expect(actual.usedIncrementalFastPath == true)
+            #expect(actual.rendered.blocks.map(\.html) == expected.blocks.map(\.html))
+        }
+
+        // 6. Typing sequentially at the END of a paragraph hits fast path and matches full render
+        do {
+            let doc = "End typing test\n\nSecond paragraph\n"
+            let pipe = PreviewPipeline(documentID: UUID(), debounceNs: 0, maxLatencyNs: 0)
+            let box = SyncBox()
+            await pipe.setOutputHandler { out in box.set(out) }
+            await pipe.activate(snapshot: doc, generation: 1, settings: .defaults, isComposingIME: false)
+            var current = doc
+            var cursor = 15
+            let additions = ["!", "あ", "い", "う", " "]
+            for (idx, ch) in additions.enumerated() {
+                _ = await pipe.enqueueDelta(EditDelta(utf16Location: cursor, utf16Length: 0, replacement: ch, generation: UInt64(idx + 2)))
+                let strIdx = current.utf16.index(current.utf16.startIndex, offsetBy: cursor)
+                current.insert(contentsOf: ch, at: strIdx)
+                cursor += (ch as NSString).length
+                let actual = box.last!
+                let expected = MarkdownRenderer.render(current)
+                #expect(actual.usedIncrementalFastPath == true)
+                #expect(actual.rendered.blocks.map(\.html) == expected.blocks.map(\.html))
+                #expect(actual.rendered.blocks.map(\.utf16End) == expected.blocks.map(\.utf16End))
+            }
+        }
     }
 }

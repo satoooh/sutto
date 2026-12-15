@@ -4,13 +4,13 @@
 
 # Sutto（スッと）
 
-**開いて、すぐ書く。ひと押しで読む。**
+開いて、すぐ書く。ひと押しで読む。
 
-Open, write, and preview plain text and Markdown on Apple Silicon Macs — built natively with Swift, AppKit, TextKit 2, and MD4C.
+A native plain text and Markdown editor for Apple Silicon Macs, built with Swift, AppKit, TextKit 2, and MD4C.
 
 [![Platform](https://img.shields.io/badge/macOS-14.0%2B%20Apple%20Silicon-000000?style=flat-square&logo=apple&logoColor=white)](https://github.com/satoooh/sutto/releases)
 [![Swift](https://img.shields.io/badge/Swift-6%20%7C%20TextKit%202-F05138?style=flat-square&logo=swift&logoColor=white)](#architecture)
-[![Bundle](https://img.shields.io/badge/Archive-3.14%20MiB%20arm64-0969DA?style=flat-square)](https://github.com/satoooh/sutto/releases)
+[![Bundle](https://img.shields.io/badge/Archive-3.34%20MiB%20arm64-0969DA?style=flat-square)](https://github.com/satoooh/sutto/releases)
 
 <br>
 
@@ -26,52 +26,53 @@ Open, write, and preview plain text and Markdown on Apple Silicon Macs — built
 
 ## Views
 
-| Split View (Dark) | Reading Preview (`⌘R`) |
+| Split view (Dark) | Preview (`⌘R`) |
 | :---: | :---: |
 | <img alt="Sutto Split Dark" src="docs/images/sutto-split-dark.png" width="440"> | <img alt="Sutto Reading Preview" src="docs/images/sutto-preview-light.png" width="440"> |
 
 ---
 
-## Design & Craft
+## What it does
 
-Sutto strips away sidebars, status bars, formatting toolbars, and workspace databases so a single window holds just your document title and a mode switcher:
+One window holds one file. The titlebar shows only the file name and a view mode switcher. There is no sidebar, status bar, formatting bar, or note database.
 
-- **Instant blank canvas** — Launches straight into a focused TextKit 2 editor without creating a `WKWebView` until you preview.
-- **One keystroke to read or split** — `⌘R` switches between Edit and a centered ~40-character reading column; `⇧⌘R` opens live side-by-side Split View with incremental DOM patching and scroll sync.
-- **Restrained, responsive interactions** — Keyboard shortcuts (`⌘R`, `⇧⌘R`) switch with zero transition animation (`0 ms`). Pointer clicks on the capsule switcher use an optically balanced SF Symbol triad (regular → semibold/filled on active, preserving natural aspect ratio), tactile press feedback (`scale(0.965)`), an interruptible `180 ms` `cubic-bezier(0.23, 1, 0.32, 1)` pill glide, and an origin-aware keycap tooltip (`420 ms` initial delay, `0 ms` instant handoff between adjacent segments, screen-edge clamped), with full VoiceOver radio-group accessibility. Double-clicking the split divider snaps back to 50/50. In Preview, code blocks crossfade their language label into a pinned hover Copy button with a `blur(2px)` copy-to-check transition, headings reveal an out-of-flow link icon button on hover, external links carry a subtle nudging arrow icon, and task lists use crisp high-contrast optical checkboxes. All motion honors macOS Reduce Motion.
-- **Zero data loss** — Preserves UTF-8 BOM, LF / CRLF / CR / mixed line endings, trailing newline state, symlinks, POSIX permissions, and extended attributes via `NSFileCoordinator` + `F_FULLFSYNC`. Rejects invalid UTF-8 rather than silently substituting `U+FFFD`. Detects external edits before saving and never overwrites them silently.
-- **Japanese IME native** — Defers `⌘R`, `⇧⌘R`, `⌘S`, and live preview updates while marked text is active, flushing cleanly on commit. Localized in Japanese and English (`ja.lproj` / `en.lproj`).
+- **Opens straight into an editor.** Launch puts the cursor in a blank TextKit 2 view. Sutto does not create a `WKWebView` until you open Markdown preview.
+- **Switches view with one shortcut.** Press `⌘R` to switch between Edit and Preview. Press `⇧⌘R` to open or close Split View. Preview centers text in a 40-character column and syncs scroll position with the editor.
+- **Follows macOS interface conventions.** The layout uses a 4 pt / 8 pt spacing grid, the macOS type ramp (`26 / 22 / 17 / 15 / 13 / 12 pt`), and a transparent `.fullSizeContentView` titlebar that blends with the document at scroll `y = 0` and reveals a frosted titlebar backdrop when you scroll. Keyboard switches (`⌘R`, `⇧⌘R`, arrow keys) snap in `0 ms` and preserve focus. Pointer clicks on the 26 pt mode switcher animate with a spring. Hovering the 1 pt split divider shows a 4 × 32 pt grip, and double-clicking resets the split to 50/50. Zooming (`⌘+`, `⌘-`, `⌘0`) shows a 28 pt percentage badge and posts a VoiceOver announcement. Colors follow `NSColor.controlAccentColor`, Increase Contrast, Reduce Transparency, Reduce Motion, and WCAG AA contrast ratios.
+- **Preserves original files.** Saves keep UTF-8 BOM, LF / CRLF / CR / mixed line endings, trailing newline state, symlinks, POSIX permissions, and extended attributes using `NSFileCoordinator` and `F_FULLFSYNC`. Invalid UTF-8 fails to open instead of replacing bytes with `U+FFFD`. External edits trigger a conflict sheet before overwriting.
+- **Handles Japanese IME directly.** Marked text defers `⌘R`, `⇧⌘R`, `⌘S`, and both Markdown and plain-text live split updates until composition commits. Menus and alerts are localized in Japanese and English (`ja.lproj`, `en.lproj`).
 
 ---
 
 ## Performance
 
-Measured on Apple M5 Max (`arm64`), 120 Hz ProMotion display, Release build (`v1.2.0`; full 60 s suite verified on `v1.1.0` and re-measured on `v1.2.0` for edit/layout and archive size), local SSD:
+Measured on Apple M5 Max (`arm64`), 120 Hz display, local SSD, Release build (`v1.3.0`). Launch, editor memory, and 60 s idle CPU come from `v1.1.0`; rendering, fast path, split update, typing, split memory, and archive size are measured on `v1.3.0`.
 
 | Metric | Target | Measured |
 | --- | ---: | ---: |
 | Repeated process launch to cursor (30 runs, p95) | <= 300 ms | **174.8 ms** |
-| Main-thread edit + layout commit, 100 KiB Japanese doc — Editor (p95) | <= 8.33 ms (120 Hz budget) | **4.92 ms** |
-| Main-thread edit + layout commit, 100 KiB Japanese doc — Split (p95) | <= 8.33 ms (120 Hz budget) | **6.17 ms** |
+| Edit and layout commit, 100 KiB Japanese doc, Editor (p95) | <= 8.33 ms | **4.10 ms** (p50 1.61 ms) |
+| Edit and layout commit, 100 KiB Japanese doc, Split (p95) | <= 8.33 ms | **5.33 ms** (p50 2.57 ms) |
 | Editor-only memory (10 s settled, no WebView) | <= 50 MiB | **25.3 MiB** |
-| 100 KiB C Markdown render + source map (p95) | <= 5 ms | **0.87 ms** |
-| First preview from switch (100 KiB doc, p95) | <= 500 ms | **226.4 ms** |
-| Split live update after edit (100 KiB doc, p95) | <= 100 ms | **59.1 ms** |
-| Incremental DOM patch (single block, p95) | <= 3 ms | **1.00 ms** |
-| Split memory (app + 3 WebKit helpers) | <= 150 MiB | **122.2 MiB** |
+| 100 KiB C Markdown full render and source map (p95) | <= 5 ms | **1.74 ms** (p50 0.87 ms) |
+| 100 KiB incremental single-line paragraph fast path (docs without `]:`, p95) | — | **0.014 ms** (14.3 µs, 60.6× vs render, 64.5× vs render + diff) |
+| First preview from switch (100 KiB doc, p95) | <= 500 ms | **217.8 ms** (p50 201.8 ms) |
+| Split live update after edit (100 KiB doc, p95) | <= 100 ms | **10.99 ms** (p50 5.99 ms) |
+| Incremental DOM patch (single block, p95) | <= 3 ms | **< 1.00 ms** (p95 0.00 ms) |
+| Split memory (app + 3 WebKit helpers) | <= 150 MiB | **134.0 MiB** |
 | Idle CPU after split render (60 s window) | < 0.50% | **0.23%** |
-| Distribution archive (`Sutto-1.2.0-arm64.zip`) | <= 20 MiB | **3.14 MiB** |
+| Distribution archive (`Sutto-1.3.0-arm64.zip`) | <= 20 MiB | **3.34 MiB** |
 
-Reproduce the full acceptance suite locally:
+Run the full acceptance suite locally:
 
 ```sh
-bash scripts/build-app.sh 1.2.0
+bash scripts/build-app.sh 1.3.0
 bash scripts/bench-v10.sh 60
 ```
 
 ---
 
-## Install & Build
+## Install and build
 
 ### Download from GitHub Releases
 
@@ -82,39 +83,39 @@ xattr -d com.apple.quarantine Sutto.app
 open Sutto.app
 ```
 
-### Build from Source
+### Build from source
 
 Requires an Apple Silicon Mac (`arm64`), macOS 14.0+, and Xcode / Swift 6.
 
 ```sh
-bash scripts/verify.sh 1.2.0
+bash scripts/verify.sh 1.3.0
 open build/Sutto.app
 ```
 
 ---
 
-## Optional Offline Extensions
+## Optional offline extensions
 
-All extensions default to **off**, persist app-wide under **View > Extensions** (**表示 > 拡張機能**), and load bundled assets lazily only when enabled and present in the document:
+All extensions start **off** and persist app-wide under **View > Extensions** (**表示 > 拡張機能**). Sutto loads bundled scripts only when an extension is enabled and matching syntax appears in the document.
 
-| Extension | Enabled behavior | Disabled / Error behavior |
+| Extension | Enabled | Disabled or error |
 | --- | --- | --- |
-| **GitHub Alerts** | Styled callouts with icons for `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]` | Standard blockquote |
-| **TeX Math (KaTeX)** | Inline `$…$`, standalone `$$` fences, and ```` ```math ```` rendered offline (`trust: false`) | Original source visible |
-| **Mermaid Diagrams** | ```` ```mermaid ```` blocks rendered offline (`securityLevel: 'strict'`, `htmlLabels: false`) with native hang watchdog | Original code block visible |
+| **GitHub Alerts** | Callouts for `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]` | Standard blockquote |
+| **TeX Math (KaTeX)** | Inline `$…$`, standalone `$$` blocks, and ```` ```math ```` blocks (`trust: false`) | Original source text |
+| **Mermaid Diagrams** | ```` ```mermaid ```` blocks (`securityLevel: 'strict'`, `htmlLabels: false`) with native hang watchdog | Original code block |
 
-Everything runs 100% offline with a strict CSP (`default-src 'none'; img-src 'none'; connect-src 'none'`), bundle-only `sutto-asset://` loading, heading anchor `#fragment` navigation, and HTTP(S)-only external link opening.
+Preview runs offline under a strict CSP (`default-src 'none'; img-src 'none'; connect-src 'none'`), loads assets only from the app bundle over `sutto-asset://`, supports `#fragment` heading links, and opens external links only for HTTP(S).
 
 ---
 
-## Keyboard Shortcuts
+## Keyboard shortcuts
 
 | Shortcut | Action |
 | --- | --- |
 | `⌘N` / `⌘O` | New document / Open file |
 | `⌘S` / `⇧⌘S` | Save / Save As (`.md` default, `.txt` supported) |
 | `⌘R` | Toggle Edit and Preview (from Split, switch to Preview) |
-| `⇧⌘R` | Toggle Split View (restores previous single view) |
+| `⇧⌘R` | Toggle Split View (returns to previous single view) |
 | `⌘F` / `⌥⌘F` | Find / Find and Replace |
 | `⌘+` / `⌘-` / `⌘0` | Zoom In / Zoom Out / Actual Size |
 
@@ -122,7 +123,7 @@ Everything runs 100% offline with a strict CSP (`default-src 'none'; img-src 'no
 
 ## Architecture
 
-- **`Sources/CMD4C`** — Vendored MD4C 0.6.0 with exact source-span hooks (`md_parse_sutto`), single-dollar disambiguation, standalone `$$` fence parsing, collision-free UTF-8 heading slugs, and a single-pass C HTML renderer (`sutto_md4c.c`).
-- **`Sources/SuttoCore`** — Pure Swift core: strict lossless `DocumentCodec`, coordinated `AtomicFileWriter`, `RecoveryDraftStore`, `DisplayModeStateMachine`, multi-hunk `BlockDiffer`, ordered `PreviewPipeline`, `ScrollSyncState`, `PreviewSecurityPolicy`, `WebViewEvictionPolicy`, and `MermaidWatchdogPolicy`.
-- **`Sources/SuttoApp`** — Native AppKit shell: explicit TextKit 2 `SuttoTextView`, `NSDocument` `SuttoDocument`, unified `SuttoTheme`, tactile `SuttoModeControl`, native read-only `PlainTextReadView`, and lazy `WKWebView` `MarkdownPreviewController`.
-- **`Resources/`** — `en.lproj` / `ja.lproj` localizations, third-party notices, and bundled KaTeX 0.19.1 + Mermaid 12.4.1 verified by `Resources/Extensions/SHA256SUMS` on every build.
+- **`Sources/CMD4C`**: Vendored MD4C 0.6.0 with exact source-span hooks (`md_parse_sutto`), single-dollar disambiguation, standalone `$$` fence parsing, UTF-8 heading slugs, and a single-pass C HTML renderer (`sutto_md4c.c`).
+- **`Sources/SuttoCore`**: Pure Swift core containing `DocumentCodec`, `AtomicFileWriter`, `RecoveryDraftStore`, `DisplayModeStateMachine`, `BlockDiffer`, `PreviewPipeline`, `ScrollSyncState`, `PreviewSecurityPolicy`, `WebViewEvictionPolicy`, and `MermaidWatchdogPolicy`.
+- **`Sources/SuttoApp`**: Native AppKit shell with `SuttoTextView`, `SuttoDocument`, `SuttoTheme`, `SuttoModeControl`, `SuttoMeltingHeaderView`, `SuttoZoomPillView`, `SuttoTooltipPopover`, `PlainTextReadView`, and `MarkdownPreviewController`.
+- **`Resources/`**: `en.lproj` and `ja.lproj` localizations, third-party notices, and bundled KaTeX 0.19.1 + Mermaid 12.4.1 verified against `Resources/Extensions/SHA256SUMS` during build.

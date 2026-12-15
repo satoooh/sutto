@@ -187,6 +187,7 @@ enum BenchAndCaptureRunner {
             }
 
             // 4. Real #fragment link click navigates via WKNavigationDelegate to Japanese heading
+            // Also verify entering Preview at top of a long document lands at scrollY == 0 (not clipped under titlebar)
             var longDoc = "# Top Heading\n\n[Jump to target](#日本語ターゲット)\n\n"
             for i in 0..<35 {
                 longDoc.append("段落 \(i): 長文ドキュメントのスクロール検証用テキストです。十分な高さを確保します。\n\n")
@@ -194,15 +195,71 @@ enum BenchAndCaptureRunner {
             longDoc.append("## 日本語ターゲット\n\n到達先段落。\n")
             wc.loadInitialText(longDoc)
             wc.togglePreview(nil)
+            // Immediately zoom BEFORE fresh WKWebView finishes loading to verify first-load zoom replay
+            wc.zoomIn(nil)
             try? await Task.sleep(nanoseconds: 650_000_000)
+            let computedScale = await evalJSDouble(
+                webView: wc.markdownPreview.webView,
+                script: "parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--font-scale'))"
+            )
+            let firstLoadZoomOK = computedScale.map { abs($0 - wc.textView.zoomScale) < 0.02 } ?? false
+            wc.resetZoom(nil)
+            try? await Task.sleep(nanoseconds: 120_000_000)
 
-            let anchorClicked: Bool = await evalJSBool(
+            let initialPreviewScrollY = await evalJSDouble(webView: wc.markdownPreview.webView, script: "window.scrollY")
+            let docScrollable = await evalJSBool(
+                webView: wc.markdownPreview.webView,
+                script: "document.documentElement.scrollHeight > window.innerHeight + 100"
+            ) ?? false
+            let topScrollOK = docScrollable && (initialPreviewScrollY.map { abs($0) <= 1.0 } ?? false)
+
+            let anchorClicked = await evalJSBool(
                 webView: wc.markdownPreview.webView,
                 script: "(() => { const a = document.querySelector('a[href^=\"#\"]'); if (!a) return false; a.click(); return true; })()"
-            )
+            ) ?? false
             try? await Task.sleep(nanoseconds: 550_000_000)
-            let scrollY = await evalJSDouble(webView: wc.markdownPreview.webView, script: "window.scrollY")
-            let fragmentScrollOK = anchorClicked && scrollY > 200.0
+            let scrollY = await evalJSDouble(webView: wc.markdownPreview.webView, script: "window.scrollY") ?? -1
+            let fragmentScrollOK = anchorClicked && scrollY > 200.0 && topScrollOK
+
+            // 4b. Leading-edge Split mode must never leak IME preedit into Markdown OR Plain-Text preview
+            wc.loadInitialText("本文テスト\n")
+            wc.toggleSplitView(nil)
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            let splitBaselineReady = await evalJSBool(
+                webView: wc.markdownPreview.webView,
+                script: "document.getElementById('sutto-root')?.textContent?.includes('本文テスト') ?? false"
+            ) ?? false
+            let splitLoc = (wc.textView.string as NSString).length - 1
+            wc.textView.setSelectedRange(NSRange(location: splitLoc, length: 0))
+            wc.textView.setMarkedText("みかくてい", selectedRange: NSRange(location: 5, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+            try? await Task.sleep(nanoseconds: 160_000_000)
+            let preeditLeaked = await evalJSBool(
+                webView: wc.markdownPreview.webView,
+                script: "document.getElementById('sutto-root')?.textContent?.includes('みかくてい') ?? false"
+            )
+            wc.textView.insertText("確定語", replacementRange: NSRange(location: NSNotFound, length: 0))
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            let committedAppeared = await evalJSBool(
+                webView: wc.markdownPreview.webView,
+                script: "document.getElementById('sutto-root')?.textContent?.includes('確定語') ?? false"
+            ) ?? false
+            let imeSplitNoLeakOK = splitBaselineReady && (preeditLeaked == false) && committedAppeared
+
+            // 4c. Plain-text Split mode must also hold IME preedit and resync on commit
+            wc.togglePreviewAsMarkdown(nil) // switch to plainText
+            wc.loadInitialText("プレーン本文\n")
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            let plainLoc = (wc.textView.string as NSString).length - 1
+            wc.textView.setSelectedRange(NSRange(location: plainLoc, length: 0))
+            wc.textView.setMarkedText("みかくてい", selectedRange: NSRange(location: 5, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            let plainLeaked = wc.plainTextPreviewText?.contains("みかくてい") ?? true
+            wc.textView.insertText("確定済", replacementRange: NSRange(location: NSNotFound, length: 0))
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            let plainCommitted = wc.plainTextPreviewText?.contains("確定済") ?? false
+            let imePlainSplitNoLeakOK = !plainLeaked && plainCommitted
+            wc.togglePreviewAsMarkdown(nil) // restore Markdown
+            wc.toggleSplitView(nil)
 
             // 5. Native Mermaid hang watchdog + heading survival + cached SVG label fidelity
             let watchdogDocID = UUID()
@@ -266,7 +323,7 @@ enum BenchAndCaptureRunner {
             let headingsSurvived = await evalJSBool(
                 webView: watchdogController.webView,
                 script: "Boolean(document.getElementById('sutto-mmd-1') && document.getElementById('dsutto-mmd-1'))"
-            )
+            ) ?? false
 
             var triggeredHash: String?
             watchdogController.onMermaidWatchdogTriggered = { hash in
@@ -303,7 +360,7 @@ enum BenchAndCaptureRunner {
             let labelPreserved = await evalJSBool(
                 webView: watchdogController.webView,
                 script: "(() => { const svg = document.querySelector('.sutto-mermaid-block svg'); return Boolean(svg && svg.textContent && svg.textContent.includes('#SuttoMmd-1')); })()"
-            )
+            ) ?? false
             let watchdogRecoveryOK = preControlRendered
                 && headingsSurvived
                 && recovered
@@ -313,16 +370,62 @@ enum BenchAndCaptureRunner {
             watchdogController.cleanupOnClose()
             watchdogWindow.close()
 
-            // 6. Mode switcher accessibility
+            // 6. Mode switcher accessibility, 26pt height, and keyboard focus retention without spring animation
             let toolbarItems = wc.window?.toolbar?.items ?? []
             let modeView = toolbarItems.compactMap { $0.view as? SuttoModeControl }.first
             let a11yChildren = (modeView?.accessibilityChildren() as? [NSAccessibilityElement]) ?? []
-            let a11yOK = modeView?.accessibilityRole() == .radioGroup
+            let unignored = modeView.map { NSAccessibility.unignoredChildren(from: [$0]) } ?? []
+            let selectedA11y = (modeView?.accessibilitySelectedChildren() as? [NSAccessibilityElement]) ?? []
+            let a11yOK = (modeView?.isAccessibilityElement() == true)
+                && unignored.count == 1
+                && (unignored.first as AnyObject?) === modeView
+                && modeView?.accessibilityRole() == .radioGroup
                 && a11yChildren.count == 3
+                && selectedA11y.count == 1
                 && a11yChildren.allSatisfy { $0.accessibilityRole() == .radioButton && !$0.accessibilityFrame().isEmpty }
+            let height26OK = modeView.map { abs($0.frame.height - 26.0) < 0.5 } ?? false
 
-            let pass = imePreviewOK && imeSaveOK && externalSingleSheetOK && fragmentScrollOK && watchdogRecoveryOK && a11yOK
-            print("SUTTO_E2E_GUI ime_preview=\(imePreviewOK) ime_save=\(imeSaveOK) external_single_sheet=\(externalSingleSheetOK) fragment_scroll=\(fragmentScrollOK) scroll_y=\(String(format: "%.1f", scrollY)) watchdog_recovery=\(watchdogRecoveryOK) headings_survived=\(headingsSurvived) a11y=\(a11yOK) verdict=\(pass ? "PASS" : "FAIL")")
+            var keyboardModeFocusOK = false
+            if let modeView, let win = wc.window {
+                // Start in Edit mode with focus on modeControl, press Right Arrow twice -> Split -> Preview
+                if wc.currentDisplayMode != .editor {
+                    wc.togglePreview(nil)
+                }
+                win.makeFirstResponder(modeView)
+                if let rightEvent = NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: .zero,
+                    modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: win.windowNumber,
+                    context: nil,
+                    characters: String(UnicodeScalar(NSRightArrowFunctionKey)!),
+                    charactersIgnoringModifiers: String(UnicodeScalar(NSRightArrowFunctionKey)!),
+                    isARepeat: false,
+                    keyCode: 124
+                ) {
+                    modeView.keyDown(with: rightEvent)
+                    let stayedFocused1 = win.firstResponder === modeView
+                    let inSplit = wc.currentDisplayMode.showsPreview && wc.currentDisplayMode != .preview
+                    modeView.keyDown(with: rightEvent)
+                    let stayedFocused2 = win.firstResponder === modeView
+                    let inPreview = wc.currentDisplayMode == .preview
+                    keyboardModeFocusOK = stayedFocused1 && inSplit && stayedFocused2 && inPreview
+                }
+            }
+
+            let pass = imePreviewOK
+                && imeSaveOK
+                && imeSplitNoLeakOK
+                && imePlainSplitNoLeakOK
+                && firstLoadZoomOK
+                && externalSingleSheetOK
+                && fragmentScrollOK
+                && watchdogRecoveryOK
+                && a11yOK
+                && height26OK
+                && keyboardModeFocusOK
+            print("SUTTO_E2E_GUI ime_preview=\(imePreviewOK) ime_save=\(imeSaveOK) ime_split_no_leak=\(imeSplitNoLeakOK) ime_plain_no_leak=\(imePlainSplitNoLeakOK) first_load_zoom=\(firstLoadZoomOK) external_single_sheet=\(externalSingleSheetOK) top_scroll_y=\(String(format: "%.1f", initialPreviewScrollY ?? -1)) fragment_scroll=\(fragmentScrollOK) scroll_y=\(String(format: "%.1f", scrollY)) watchdog_recovery=\(watchdogRecoveryOK) headings_survived=\(headingsSurvived) a11y=\(a11yOK) height26=\(height26OK) kbd_focus=\(keyboardModeFocusOK) verdict=\(pass ? "PASS" : "FAIL")")
             cleanupAndExit(pass ? 0 : 1)
         }
     }
@@ -346,33 +449,33 @@ enum BenchAndCaptureRunner {
             exit(code)
         }
 
-        let showcaseMarkdown = """
-        # Sutto（スッと）
+        let sampleMarkdown = """
+        # 週末の実験メモ
 
-        **開いて、すぐ書く。ひと押しで読む。** — [GitHub Releases](https://github.com/satoooh/sutto/releases)
+        キャッシュのヒット率と応答時間を整理しておく。[計測スクリプト](https://github.com/satoooh/sutto)と同じ条件で再実行する。
 
         > [!TIP]
-        > `⌘R` で編集とプレビューを往復、`⇧⌘R` で左右分割に切替。IME 変換や選択範囲、Undo 履歴を保ちます。
+        > ローカル SSD 上の Release ビルドで 30 回計測し、中央値と p95 を残す。
 
-        - [x] TextKit 2 ネイティブ編集・UTF-8 BOM / 改行の完全保持
-        - [x] MD4C 差分解析 + ローカルオフライン拡張（Alerts / KaTeX / Mermaid）
+        - [x] UTF-8 と改行コードの往復テストを通す
+        - [x] オフライン環境で数式と図の描画を確認する
 
         ```mermaid
         flowchart LR
-            A["TextKit 2"] --> B["MD4C 差分解析"]
-            B --> C["DOM 最小パッチ"]
-            C --> D["プレビュー"]
+            A["入力"] --> B["差分解析"]
+            B --> C["部分更新"]
+            C --> D["表示"]
         ```
 
-        60 Hz の入力予算は $T_{\\text{frame}} = \\frac{1000}{60} \\approx 16.7\\text{ ms}$。
+        目標の応答時間は $t_{\\text{p95}} \\le 16.7\\text{ ms}$（60 Hz で 1 フレーム以内）。
 
         $$
-        \\Delta t_{\\text{p95}} = \\text{percentile}_{95}\\bigl(t_{\\text{draw}} - t_{\\text{input}}\\bigr) \\le T_{\\text{frame}}
+        \\text{speedup} = \\frac{t_{\\text{full}}}{t_{\\text{incremental}}}
         $$
 
         ```swift
-        let doc = MarkdownRenderer.render(source, settings: .defaults)
-        let patch = BlockDiffer.diff(old: previous.blocks, new: doc.blocks)
+        let median = samples.sorted()[samples.count / 2]
+        print(String(format: "p50 = %.2f ms", median))
         ```
         """
 
@@ -381,8 +484,8 @@ enum BenchAndCaptureRunner {
             store.save(ExtensionSettings(githubAlertsEnabled: true, texMathEnabled: true, mermaidEnabled: true))
             NotificationCenter.default.post(name: AppDelegate.extensionSettingsDidChangeNotification, object: nil)
 
-            let sampleFile = tempDir.appendingPathComponent("Sutto-Showcase.md")
-            try? showcaseMarkdown.write(to: sampleFile, atomically: true, encoding: .utf8)
+            let sampleFile = tempDir.appendingPathComponent("notes.md")
+            try? sampleMarkdown.write(to: sampleFile, atomically: true, encoding: .utf8)
             try? doc.read(from: sampleFile, ofType: "net.daringfireball.markdown")
             doc.fileURL = sampleFile
             doc.updateChangeCount(.changeCleared)
@@ -401,7 +504,7 @@ enum BenchAndCaptureRunner {
 
             wc.toggleSplitView(nil)
             let readyLight = await waitForShowcaseRender(wc: wc, expectDark: false)
-            wc.textView.scroll(.zero)
+            wc.textView.scroll(NSPoint(x: 0, y: -80))
             _ = try? await wc.markdownPreview.webView?.evaluateJavaScript("window.scrollTo(0, 0);")
             window.displayIfNeeded()
             try? await Task.sleep(nanoseconds: 250_000_000)
@@ -420,7 +523,7 @@ enum BenchAndCaptureRunner {
             window.appearance = NSAppearance(named: .darkAqua)
             wc.markdownPreview.updateAppearance(isDark: true)
             let readyDark = await waitForShowcaseRender(wc: wc, expectDark: true)
-            wc.textView.scroll(.zero)
+            wc.textView.scroll(NSPoint(x: 0, y: -80))
             _ = try? await wc.markdownPreview.webView?.evaluateJavaScript("window.scrollTo(0, 0);")
             window.displayIfNeeded()
             try? await Task.sleep(nanoseconds: 450_000_000)
@@ -482,7 +585,7 @@ enum BenchAndCaptureRunner {
                 })()
                 """
             )
-            if ready {
+            if ready == true {
                 return true
             }
         }
@@ -571,6 +674,21 @@ enum BenchAndCaptureRunner {
             )
             webSnapshot.draw(in: destWebRect, from: .zero, operation: .sourceOver, fraction: 1.0)
         }
+        // Re-composite floating titlebar/toolbar siblings above full-size WKWebView snapshot
+        for subview in themeFrame.subviews where subview !== window.contentView && !subview.isHidden {
+            let subRect = subview.frame
+            guard subRect.width > 0, subRect.height > 0,
+                  let subRep = subview.bitmapImageRepForCachingDisplay(in: subview.bounds)
+            else { continue }
+            subview.cacheDisplay(in: subview.bounds, to: subRep)
+            let destSub = NSRect(
+                x: pad + subRect.origin.x,
+                y: pad + subRect.origin.y,
+                width: subRect.width,
+                height: subRect.height
+            )
+            subRep.draw(in: destSub, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+        }
         NSGraphicsContext.restoreGraphicsState()
 
         let isDark = window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -604,20 +722,34 @@ enum BenchAndCaptureRunner {
         }
     }
 
-    private static func evalJSBool(webView: WKWebView?, script: String) async -> Bool {
-        guard let webView else { return false }
+    private static func evalJSBool(webView: WKWebView?, script: String) async -> Bool? {
+        guard let webView else { return nil }
         return await withCheckedContinuation { cont in
-            webView.evaluateJavaScript(script) { val, _ in
-                cont.resume(returning: (val as? Bool) ?? false)
+            webView.evaluateJavaScript(script) { val, err in
+                guard err == nil else {
+                    cont.resume(returning: nil)
+                    return
+                }
+                cont.resume(returning: val as? Bool)
             }
         }
     }
 
-    private static func evalJSDouble(webView: WKWebView?, script: String) async -> Double {
-        guard let webView else { return 0 }
+    private static func evalJSDouble(webView: WKWebView?, script: String) async -> Double? {
+        guard let webView else { return nil }
         return await withCheckedContinuation { cont in
-            webView.evaluateJavaScript(script) { val, _ in
-                cont.resume(returning: (val as? Double) ?? 0)
+            webView.evaluateJavaScript(script) { val, err in
+                guard err == nil else {
+                    cont.resume(returning: nil)
+                    return
+                }
+                if let d = val as? Double {
+                    cont.resume(returning: d)
+                } else if let n = val as? NSNumber {
+                    cont.resume(returning: n.doubleValue)
+                } else {
+                    cont.resume(returning: nil)
+                }
             }
         }
     }
