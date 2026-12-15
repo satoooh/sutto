@@ -51,7 +51,6 @@
 "toolbar.mode.split" = "分割";
 "toolbar.mode.preview" = "プレビュー";
 "toolbar.mode.label" = "表示モード";
-"toolbar.mode.tooltip" = "編集・分割 (⇧⌘R)・プレビュー (⌘R) を切り替え";
 
 /* Document & Save Panel */
 "doc.untitled" = "名称未設定";
@@ -71,3 +70,4 @@
 "alert.writeFailed.relocated" = "%@\n\n編集中の内容はエディタに残っています。元のファイルは次の場所に移動されました:\n%@";
 "alert.writeFailed.intact" = "%@\n\n元のファイルと編集中の内容は変更されていません。別の場所に保存できます。";
 "preview.copyCode" = "コードをコピー";
+"preview.copyHeadingLink" = "見出しリンクをコピー";

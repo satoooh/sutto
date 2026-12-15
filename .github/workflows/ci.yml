@@ -23,7 +23,7 @@ jobs:
         run: swift test
 
       - name: Build Release Sutto.app and verify asset checksums
-        run: bash scripts/build-app.sh 1.1.0-ci
+        run: bash scripts/build-app.sh 1.2.0-ci
 
       - name: Run C Markdown renderer microbenchmark
         run: swift run -c release SuttoBench

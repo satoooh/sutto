@@ -625,25 +625,35 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
 
         let viewMenuItem = NSMenuItem()
         let viewMenu = NSMenu(title: L10n.tr("menu.view", fallback: "View"))
-        viewMenu.addItem(withTitle: L10n.tr("menu.view.togglePreview", fallback: "Toggle Preview"), action: #selector(SuttoWindowController.togglePreview(_:)), keyEquivalent: "r")
+        let previewItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.togglePreview", fallback: "Toggle Preview"), action: #selector(SuttoWindowController.togglePreview(_:)), keyEquivalent: "r")
+        previewItem.image = Self.menuSymbol("doc.richtext")
         let splitItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.toggleSplit", fallback: "Toggle Split View"), action: #selector(SuttoWindowController.toggleSplitView(_:)), keyEquivalent: "R")
         splitItem.keyEquivalentModifierMask = [.command, .shift]
-        viewMenu.addItem(withTitle: L10n.tr("menu.view.previewAsMarkdown", fallback: "Preview as Markdown"), action: #selector(SuttoWindowController.togglePreviewAsMarkdown(_:)), keyEquivalent: "")
+        splitItem.image = Self.menuSymbol("rectangle.split.2x1")
+        let asMarkdownItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.previewAsMarkdown", fallback: "Preview as Markdown"), action: #selector(SuttoWindowController.togglePreviewAsMarkdown(_:)), keyEquivalent: "")
+        asMarkdownItem.image = Self.menuSymbol("text.badge.checkmark")
         viewMenu.addItem(.separator())
-        viewMenu.addItem(withTitle: L10n.tr("menu.view.zoomIn", fallback: "Zoom In"), action: #selector(SuttoWindowController.zoomIn(_:)), keyEquivalent: "+")
-        viewMenu.addItem(withTitle: L10n.tr("menu.view.zoomOut", fallback: "Zoom Out"), action: #selector(SuttoWindowController.zoomOut(_:)), keyEquivalent: "-")
-        viewMenu.addItem(withTitle: L10n.tr("menu.view.actualSize", fallback: "Actual Size"), action: #selector(SuttoWindowController.resetZoom(_:)), keyEquivalent: "0")
+        let zoomInItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.zoomIn", fallback: "Zoom In"), action: #selector(SuttoWindowController.zoomIn(_:)), keyEquivalent: "+")
+        zoomInItem.image = Self.menuSymbol("plus.magnifyingglass")
+        let zoomOutItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.zoomOut", fallback: "Zoom Out"), action: #selector(SuttoWindowController.zoomOut(_:)), keyEquivalent: "-")
+        zoomOutItem.image = Self.menuSymbol("minus.magnifyingglass")
+        let actualSizeItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.actualSize", fallback: "Actual Size"), action: #selector(SuttoWindowController.resetZoom(_:)), keyEquivalent: "0")
+        actualSizeItem.image = Self.menuSymbol("1.magnifyingglass")
         if MarkdownPreviewController.hasBundledExtensionsDirectory() {
             viewMenu.addItem(.separator())
             let extTitle = L10n.tr("menu.view.extensions", fallback: "Extensions")
             let extMenuItem = NSMenuItem(title: extTitle, action: nil, keyEquivalent: "")
+            extMenuItem.image = Self.menuSymbol("puzzlepiece.extension")
             let extMenu = NSMenu(title: extTitle)
             let alertsItem = extMenu.addItem(withTitle: L10n.tr("menu.view.ext.alerts", fallback: "GitHub Alerts"), action: #selector(toggleGitHubAlertsExtension(_:)), keyEquivalent: "")
             alertsItem.target = self
+            alertsItem.image = Self.menuSymbol("exclamationmark.bubble")
             let mathItem = extMenu.addItem(withTitle: L10n.tr("menu.view.ext.math", fallback: "TeX Math (KaTeX)"), action: #selector(toggleTeXMathExtension(_:)), keyEquivalent: "")
             mathItem.target = self
+            mathItem.image = Self.menuSymbol("function")
             let mermaidItem = extMenu.addItem(withTitle: L10n.tr("menu.view.ext.mermaid", fallback: "Mermaid Diagrams"), action: #selector(toggleMermaidExtension(_:)), keyEquivalent: "")
             mermaidItem.target = self
+            mermaidItem.image = Self.menuSymbol("point.3.connected.trianglepath.dotted")
             extMenuItem.submenu = extMenu
             viewMenu.addItem(extMenuItem)
         }
@@ -662,5 +672,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
 
         NSApp.mainMenu = mainMenu
         NSApp.windowsMenu = windowMenu
+    }
+
+    private static func menuSymbol(_ name: String) -> NSImage? {
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+        return NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(config)
     }
 }
