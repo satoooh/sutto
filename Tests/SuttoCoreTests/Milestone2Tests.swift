@@ -307,8 +307,14 @@ struct PreviewPipelineTests {
         #expect(rejected == false)
 
         await pipeline.resyncSnapshot("yxabc", generation: 3)
-        try await Task.sleep(nanoseconds: 40_000_000)
-        let outputs = await collector.all()
+        var outputs: [PreviewRenderOutput] = []
+        for _ in 0..<50 {
+            outputs = await collector.all()
+            if outputs.last?.generation == 3 {
+                break
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
         #expect(outputs.last?.generation == 3)
         #expect(outputs.last?.rendered.blocks.first?.html == "<p>yxabc</p>")
     }
