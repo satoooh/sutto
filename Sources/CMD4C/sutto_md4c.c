@@ -222,6 +222,17 @@ static int is_safe_http_or_fragment_href(const char *href, size_t len) {
     return 0;
 }
 
+static int href_has_uri_scheme(const char *href, size_t len) {
+    size_t i = 0;
+    while (i < len && (unsigned char)href[i] <= 0x20) i++;
+    for (; i < len; i++) {
+        char c = href[i];
+        if (c == ':') return 1;
+        if (c == '/' || c == '?' || c == '#') return 0;
+    }
+    return 0;
+}
+
 typedef struct {
     uint32_t byte_start;
     uint32_t utf16_start;
@@ -997,7 +1008,14 @@ static int on_enter_span(MD_SPANTYPE type, void *detail, void *userdata) {
                 }
                 buf_append_cstr(&r->arena, " rel=\"noopener noreferrer\">");
             } else {
-                buf_append_cstr(&r->arena, "<span class=\"sutto-disabled-link\">");
+                buf_append_cstr(&r->arena, "<span class=\"sutto-disabled-link\"");
+                if (href_decoded.len > 0 && !href_has_uri_scheme(href_decoded.data, href_decoded.len)) {
+                    r->cur_top.flags |= SUTTO_BLOCK_FLAG_HAS_MEDIA;
+                    buf_append_cstr(&r->arena, " data-local-href=\"");
+                    buf_append_escaped_html(&r->arena, href_decoded.data, href_decoded.len);
+                    buf_append_cstr(&r->arena, "\"");
+                }
+                buf_append_cstr(&r->arena, ">");
             }
             buf_free(&href_decoded);
             break;
@@ -1031,7 +1049,14 @@ static int on_leave_span(MD_SPANTYPE type, void *detail, void *userdata) {
         if (type == MD_SPAN_IMG) {
             r->image_depth--;
             if (r->image_depth == 0) {
-                buf_append_cstr(&r->arena, "<span class=\"sutto-image-placeholder\"><span class=\"sutto-image-badge\">Image</span>");
+                buf_append_cstr(&r->arena, "<span class=\"sutto-image-placeholder\"");
+                if (r->image_src.len > 0) {
+                    r->cur_top.flags |= SUTTO_BLOCK_FLAG_HAS_MEDIA;
+                    buf_append_cstr(&r->arena, " data-media-src=\"");
+                    buf_append(&r->arena, r->image_src.data, r->image_src.len);
+                    buf_append_cstr(&r->arena, "\"");
+                }
+                buf_append_cstr(&r->arena, "><span class=\"sutto-image-badge\">Image</span>");
                 if (r->image_alt.len > 0) {
                     buf_append_cstr(&r->arena, "<span class=\"sutto-image-alt\">");
                     buf_append(&r->arena, r->image_alt.data, r->image_alt.len);

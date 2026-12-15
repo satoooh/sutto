@@ -6,12 +6,16 @@ import SuttoCore
 /// - Only initializes when Info.plist contains a valid HTTPS `SUFeedURL` and a non-zero 32-byte Ed25519 `SUPublicEDKey`,
 ///   and never runs in automated benchmark/screenshot modes.
 /// - Defers `SPUStandardUpdaterController` startup until after the first window is interactive so cold launch stays fast.
-/// - Keeps menu validation strictly side-effect free (never starts Sparkle during `validateMenuItem`).
+/// - Lets Sparkle own `SUAutomaticallyUpdate` and `SUEnableAutomaticChecks` directly (never overwrites user choices on launch).
+/// - Observes live Sparkle updater KVO properties so Settings and menus stay in sync with Sparkle dialogs.
 @MainActor
 final class SuttoUpdater {
+    static let stateDidChangeNotification = Notification.Name("SuttoUpdaterStateDidChange")
+
     let isConfigured: Bool
     private var controller: SPUStandardUpdaterController?
     private var didScheduleStart = false
+    private let observerBag = ObserverBag()
 
     init(isAutomatedBenchMode: Bool) {
         let info = Bundle.main.infoDictionary
@@ -35,12 +39,32 @@ final class SuttoUpdater {
 
     private func ensureControllerStarted() {
         guard isConfigured, controller == nil else { return }
-        controller = SPUStandardUpdaterController(
+        let stdController = SPUStandardUpdaterController(
             startingUpdater: true,
             updaterDelegate: nil,
             userDriverDelegate: nil
         )
+        controller = stdController
+        let spu = stdController.updater
+        observerBag.store(spu.observe(\.canCheckForUpdates, options: [.new]) { _, _ in
+            Task { @MainActor in
+                NSApp.mainMenu?.update()
+                NotificationCenter.default.post(name: SuttoUpdater.stateDidChangeNotification, object: nil)
+            }
+        })
+        observerBag.store(spu.observe(\.automaticallyChecksForUpdates, options: [.new]) { _, _ in
+            Task { @MainActor in
+                NSApp.mainMenu?.update()
+                NotificationCenter.default.post(name: SuttoUpdater.stateDidChangeNotification, object: nil)
+            }
+        })
+        observerBag.store(spu.observe(\.automaticallyDownloadsUpdates, options: [.new]) { _, _ in
+            Task { @MainActor in
+                NotificationCenter.default.post(name: SuttoUpdater.stateDidChangeNotification, object: nil)
+            }
+        })
         NSApp.mainMenu?.update()
+        NotificationCenter.default.post(name: Self.stateDidChangeNotification, object: nil)
     }
 
     var isReady: Bool {
@@ -61,6 +85,20 @@ final class SuttoUpdater {
             guard isConfigured else { return }
             ensureControllerStarted()
             controller?.updater.automaticallyChecksForUpdates = newValue
+            NotificationCenter.default.post(name: Self.stateDidChangeNotification, object: nil)
+        }
+    }
+
+    var automaticallyDownloadsUpdates: Bool {
+        get {
+            guard isConfigured, let controller else { return false }
+            return controller.updater.automaticallyDownloadsUpdates
+        }
+        set {
+            guard isConfigured else { return }
+            ensureControllerStarted()
+            controller?.updater.automaticallyDownloadsUpdates = newValue
+            NotificationCenter.default.post(name: Self.stateDidChangeNotification, object: nil)
         }
     }
 

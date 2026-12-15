@@ -1,29 +1,97 @@
 import AppKit
+import Darwin
 import SuttoCore
 import WebKit
 
-private final class SuttoAssetSchemeHandler: NSObject, WKURLSchemeHandler {
-    private let extensionsRootURL: URL?
+@MainActor
+private protocol LocalMediaTokenResolver: AnyObject {
+    func resolveLocalMedia(token: String) -> ResolvedLocalMedia?
+}
 
-    init(extensionsRootURL: URL?) {
+private final class ActiveSchemeTaskRegistry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var activeIDs: Set<ObjectIdentifier> = []
+
+    func register(_ id: ObjectIdentifier) {
+        lock.lock()
+        activeIDs.insert(id)
+        lock.unlock()
+    }
+
+    func unregister(_ id: ObjectIdentifier) {
+        lock.lock()
+        activeIDs.remove(id)
+        lock.unlock()
+    }
+
+    func isActive(_ id: ObjectIdentifier) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeIDs.contains(id)
+    }
+
+    /// Atomically removes `id` if active and returns `true` iff it was active.
+    func consumeIfActive(_ id: ObjectIdentifier) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeIDs.remove(id) != nil
+    }
+}
+
+private final class SchemeTaskBox: @unchecked Sendable {
+    let task: any WKURLSchemeTask
+    let id: ObjectIdentifier
+
+    init(_ task: any WKURLSchemeTask) {
+        self.task = task
+        self.id = ObjectIdentifier(task as AnyObject)
+    }
+}
+
+private final class SuttoAssetSchemeHandler: NSObject, WKURLSchemeHandler {
+    nonisolated private static let maxFullTransferBytes: UInt64 = 32 * 1024 * 1024
+    nonisolated private static let maxChunkBytes: UInt64 = 2 * 1024 * 1024
+
+    private let extensionsRootURL: URL?
+    weak var mediaResolver: (any LocalMediaTokenResolver)?
+    private let taskRegistry = ActiveSchemeTaskRegistry()
+    private let mediaQueue = DispatchQueue(
+        label: "io.github.satoooh.Sutto.mediaIO",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
+    init(extensionsRootURL: URL?, mediaResolver: (any LocalMediaTokenResolver)?) {
         self.extensionsRootURL = extensionsRootURL?.resolvingSymlinksInPath().standardizedFileURL
+        self.mediaResolver = mediaResolver
         super.init()
     }
 
     func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+        let box = SchemeTaskBox(urlSchemeTask)
+        taskRegistry.register(box.id)
+
         guard let url = urlSchemeTask.request.url,
               url.scheme == PreviewSecurityPolicy.assetScheme,
               (url.host ?? "").isEmpty
         else {
-            urlSchemeTask.didFailWithError(NSError(domain: NSURLErrorDomain, code: NSURLErrorNoPermissionsToReadFile))
+            finishWithError(box, NSError(domain: NSURLErrorDomain, code: NSURLErrorNoPermissionsToReadFile))
             return
         }
 
         let path = url.path
-        guard PreviewSecurityPolicy.isAllowedAssetPath(path),
-              let root = extensionsRootURL
-        else {
-            urlSchemeTask.didFailWithError(NSError(domain: NSURLErrorDomain, code: NSURLErrorNoPermissionsToReadFile))
+        guard PreviewSecurityPolicy.isAllowedAssetPath(path) else {
+            finishWithError(box, NSError(domain: NSURLErrorDomain, code: NSURLErrorNoPermissionsToReadFile))
+            return
+        }
+
+        if path.hasPrefix("/doc-media/") {
+            serveDocumentMediaAsync(path: path, url: url, rangeHeader: urlSchemeTask.request.value(forHTTPHeaderField: "Range"), box: box)
+            return
+        }
+
+        guard let root = extensionsRootURL else {
+            finishWithError(box, NSError(domain: NSURLErrorDomain, code: NSURLErrorNoPermissionsToReadFile))
             return
         }
 
@@ -35,7 +103,7 @@ private final class SuttoAssetSchemeHandler: NSObject, WKURLSchemeHandler {
               Array(candidateComponents.prefix(rootComponents.count)) == rootComponents,
               let data = try? Data(contentsOf: candidateURL)
         else {
-            urlSchemeTask.didFailWithError(NSError(domain: NSURLErrorDomain, code: NSURLErrorFileDoesNotExist))
+            finishWithError(box, NSError(domain: NSURLErrorDomain, code: NSURLErrorFileDoesNotExist))
             return
         }
 
@@ -62,12 +130,205 @@ private final class SuttoAssetSchemeHandler: NSObject, WKURLSchemeHandler {
             expectedContentLength: data.count,
             textEncodingName: encodingName
         )
+        guard taskRegistry.consumeIfActive(box.id) else { return }
         urlSchemeTask.didReceive(response)
         urlSchemeTask.didReceive(data)
         urlSchemeTask.didFinish()
     }
 
-    func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {}
+    func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
+        let id = ObjectIdentifier(urlSchemeTask as AnyObject)
+        taskRegistry.unregister(id)
+    }
+
+    private func finishWithError(_ box: SchemeTaskBox, _ error: Error) {
+        guard taskRegistry.consumeIfActive(box.id) else { return }
+        box.task.didFailWithError(error)
+    }
+
+    private func serveDocumentMediaAsync(
+        path: String,
+        url: URL,
+        rangeHeader: String?,
+        box: SchemeTaskBox
+    ) {
+        let token = String(path.dropFirst("/doc-media/".count))
+        let resolved: ResolvedLocalMedia? = MainActor.assumeIsolated {
+            mediaResolver?.resolveLocalMedia(token: token)
+        }
+        guard let media = resolved else {
+            finishWithError(box, NSError(domain: NSURLErrorDomain, code: NSURLErrorFileDoesNotExist))
+            return
+        }
+
+        let registry = taskRegistry
+        mediaQueue.async {
+            guard registry.isActive(box.id) else { return }
+            Self.readAndDeliverMedia(
+                media: media,
+                url: url,
+                rangeHeader: rangeHeader,
+                box: box,
+                registry: registry
+            )
+        }
+    }
+
+    nonisolated private static func readAndDeliverMedia(
+        media: ResolvedLocalMedia,
+        url: URL,
+        rangeHeader: String?,
+        box: SchemeTaskBox,
+        registry: ActiveSchemeTaskRegistry
+    ) {
+        func failOnMain(_ code: Int) {
+            DispatchQueue.main.async {
+                guard registry.consumeIfActive(box.id) else { return }
+                box.task.didFailWithError(NSError(domain: NSURLErrorDomain, code: code))
+            }
+        }
+
+        // Open non-blocking and never follow a swapped leaf symlink
+        let fd = Darwin.open(media.fileURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else {
+            failOnMain(NSURLErrorFileDoesNotExist)
+            return
+        }
+        defer { Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG
+        else {
+            failOnMain(NSURLErrorNoPermissionsToReadFile)
+            return
+        }
+
+        // Verify exact file identity (st_dev, st_ino) against the authorized snapshot (blocks TOCTOU leaf/ancestor symlink swap)
+        if media.inode != 0 && (st.st_dev != media.deviceID || st.st_ino != media.inode) {
+            failOnMain(NSURLErrorNoPermissionsToReadFile)
+            return
+        }
+
+        let totalSize = UInt64(max(0, st.st_size))
+
+        if let rangeHeader, let parsedRange = MediaByteRange.parse(rangeHeader, totalSize: totalSize) {
+            switch parsedRange {
+            case .unsatisfiable:
+                let headers = [
+                    "Content-Range": "bytes */\(totalSize)",
+                    "Cache-Control": "no-store"
+                ]
+                guard let resp = HTTPURLResponse(url: url, statusCode: 416, httpVersion: "HTTP/1.1", headerFields: headers) else {
+                    failOnMain(NSURLErrorBadServerResponse)
+                    return
+                }
+                DispatchQueue.main.async {
+                    guard registry.consumeIfActive(box.id) else { return }
+                    box.task.didReceive(resp)
+                    box.task.didFinish()
+                }
+                return
+
+            case .range(let start, let requestedEnd):
+                let cappedEnd = min(requestedEnd, start + maxChunkBytes - 1)
+                let expectedCount = Int(cappedEnd - start + 1)
+                guard let data = readExactBytes(fd: fd, offset: start, count: expectedCount) else {
+                    failOnMain(NSURLErrorNetworkConnectionLost)
+                    return
+                }
+                let actualEnd = start + UInt64(data.count) - 1
+                let headers = [
+                    "Content-Type": media.mimeType,
+                    "Accept-Ranges": "bytes",
+                    "Content-Range": "bytes \(start)-\(actualEnd)/\(totalSize)",
+                    "Content-Length": "\(data.count)",
+                    "Cache-Control": "no-store",
+                    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"
+                ]
+                guard let resp = HTTPURLResponse(url: url, statusCode: 206, httpVersion: "HTTP/1.1", headerFields: headers) else {
+                    failOnMain(NSURLErrorBadServerResponse)
+                    return
+                }
+                DispatchQueue.main.async {
+                    guard registry.consumeIfActive(box.id) else { return }
+                    box.task.didReceive(resp)
+                    box.task.didReceive(data)
+                    box.task.didFinish()
+                }
+                return
+            }
+        }
+
+        // Non-range full transfer (images or small non-range media, capped at 32 MiB)
+        if totalSize > maxFullTransferBytes {
+            failOnMain(NSURLErrorDataLengthExceedsMaximum)
+            return
+        }
+
+        let headers = [
+            "Content-Type": media.mimeType,
+            "Accept-Ranges": "bytes",
+            "Content-Length": "\(totalSize)",
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"
+        ]
+        guard let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers) else {
+            failOnMain(NSURLErrorBadServerResponse)
+            return
+        }
+
+        guard registry.isActive(box.id) else { return }
+        DispatchQueue.main.async {
+            guard registry.isActive(box.id) else { return }
+            box.task.didReceive(resp)
+        }
+
+        var offset: UInt64 = 0
+        while offset < totalSize {
+            guard registry.isActive(box.id) else { return }
+            let toRead = Int(min(totalSize - offset, maxChunkBytes))
+            guard let chunk = readExactBytes(fd: fd, offset: offset, count: toRead) else {
+                failOnMain(NSURLErrorNetworkConnectionLost)
+                return
+            }
+            offset += UInt64(chunk.count)
+            DispatchQueue.main.async {
+                guard registry.isActive(box.id) else { return }
+                box.task.didReceive(chunk)
+            }
+        }
+
+        DispatchQueue.main.async {
+            guard registry.consumeIfActive(box.id) else { return }
+            box.task.didFinish()
+        }
+    }
+
+    /// Reads exactly `count` bytes from `fd` starting at `offset` via `pread`.
+    /// Returns `nil` on I/O error or premature EOF (file truncated mid-transfer).
+    nonisolated private static func readExactBytes(fd: Int32, offset: UInt64, count: Int) -> Data? {
+        guard count > 0 else { return Data() }
+        var data = Data(count: count)
+        var totalRead = 0
+        let ok = data.withUnsafeMutableBytes { rawBuf -> Bool in
+            guard let base = rawBuf.baseAddress else { return false }
+            while totalRead < count {
+                let n = Darwin.pread(fd, base.advanced(by: totalRead), count - totalRead, off_t(offset + UInt64(totalRead)))
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    return false
+                }
+                if n == 0 {
+                    // Premature EOF before expected length
+                    return false
+                }
+                totalRead += n
+            }
+            return true
+        }
+        return ok ? data : nil
+    }
 }
 
 private final class WeakScriptMessageProxy: NSObject, WKScriptMessageHandler {
@@ -84,17 +345,25 @@ private final class WeakScriptMessageProxy: NSObject, WKScriptMessageHandler {
     }
 }
 
+private struct MediaDescriptor: Encodable {
+    let url: String
+    let kind: String
+    let isRemote: Bool
+}
+
 private struct PatchEnvelope: Encodable {
     let generation: UInt64
     let isFullRefresh: Bool
     let texMathEnabled: Bool
     let mermaidEnabled: Bool
+    let loadRemoteMediaEnabled: Bool
     let blockedMermaidHashes: [String]
+    let mediaMap: [String: MediaDescriptor]
     let patch: BlockDiffPatch
 }
 
 @MainActor
-public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WKUIDelegate, EvictablePreviewOwner {
+public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WKUIDelegate, EvictablePreviewOwner, LocalMediaTokenResolver {
     public let previewDocumentID: UUID
     public let containerView: NSView
 
@@ -130,6 +399,17 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
     private var isMarkedHidden = false
     private var isVisible = false
 
+    public private(set) var documentDirectory: URL?
+    public private(set) var allowedDroppedMediaURLs: Set<URL> = []
+    public private(set) var loadRemoteMediaEnabled: Bool = AppPreferencesStore().load().loadRemoteMediaEnabled
+
+    private var tokenToMedia: [String: ResolvedLocalMedia] = [:]
+    private var urlToToken: [URL: String] = [:]
+    private var tokenOrder: [String] = []
+    private var mediaScopeGeneration: UInt64 = 0
+    private var needsMediaFullRefresh = false
+    private static let maxLocalMediaTokens = 1024
+
     public init(documentID: UUID, mermaidWatchdog: MermaidWatchdogPolicy = MermaidWatchdogPolicy()) {
         self.previewDocumentID = documentID
         self.mermaidWatchdog = mermaidWatchdog
@@ -137,6 +417,59 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         self.containerView.autoresizingMask = [.width, .height]
         super.init()
         WebViewPoolManager.shared.register(self)
+    }
+
+    public func updateMediaContext(
+        documentDirectory: URL?,
+        allowedDroppedURLs: Set<URL>,
+        loadRemoteMediaEnabled: Bool
+    ) {
+        let normalizedDir = documentDirectory?.resolvingSymlinksInPath().standardizedFileURL
+        let remoteChanged = (self.loadRemoteMediaEnabled != loadRemoteMediaEnabled)
+        let localScopeChanged = (self.documentDirectory != normalizedDir || self.allowedDroppedMediaURLs != allowedDroppedURLs)
+
+        self.documentDirectory = normalizedDir
+        self.allowedDroppedMediaURLs = allowedDroppedURLs
+        self.loadRemoteMediaEnabled = loadRemoteMediaEnabled
+
+        if localScopeChanged {
+            mediaScopeGeneration &+= 1
+            // Immediately retire old directory/allowlist grants so stale tokens cannot be fetched mid-transition
+            tokenToMedia.removeAll()
+            urlToToken.removeAll()
+            tokenOrder.removeAll()
+            needsMediaFullRefresh = true
+        }
+
+        if remoteChanged, webView != nil {
+            let shouldRebuild = isVisible
+            let replay = latestKnownOutput
+            releaseWebView()
+            if shouldRebuild {
+                ensureWebViewCreated(
+                    isDark: currentThemeIsDark,
+                    zoomScale: currentZoomScale,
+                    accentHex: currentAccentHex,
+                    headerInset: currentHeaderInset
+                )
+                if let replay {
+                    queuedOutput = replay
+                }
+            }
+            return
+        }
+
+        if localScopeChanged, isVisible, isWebViewReady, let replay = latestKnownOutput {
+            if isSendingPatch {
+                queuedOutput = replay
+            } else {
+                sendPatchToWebView(replay, forceFullRefreshOverride: true)
+            }
+        }
+    }
+
+    fileprivate func resolveLocalMedia(token: String) -> ResolvedLocalMedia? {
+        tokenToMedia[token]
     }
 
     public func cleanupOnClose() {
@@ -165,6 +498,9 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
             updateAppearance(isDark: isDark, accentHex: currentAccentHex)
             updateZoom(scale: zoomScale)
             updateHeaderInset(currentHeaderInset)
+            if needsMediaFullRefresh, isWebViewReady, !isSendingPatch, let replay = latestKnownOutput {
+                sendPatchToWebView(replay, forceFullRefreshOverride: true)
+            }
             return
         }
 
@@ -173,7 +509,7 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
         let extensionsURL = Self.resolveBundledExtensionsDirectory()
-        let schemeHandler = SuttoAssetSchemeHandler(extensionsRootURL: extensionsURL)
+        let schemeHandler = SuttoAssetSchemeHandler(extensionsRootURL: extensionsURL, mediaResolver: self)
         config.setURLSchemeHandler(schemeHandler, forURLScheme: PreviewSecurityPolicy.assetScheme)
 
         let controller = WKUserContentController()
@@ -207,7 +543,9 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
             headerInsetPx: Int(currentHeaderInset.rounded()),
             languageCode: lang,
             copyCodeLabel: copyLabel,
-            copyHeadingLabel: copyHeadingLabel
+            copyHeadingLabel: copyHeadingLabel,
+            allowLocalMedia: true,
+            allowRemoteMedia: loadRemoteMediaEnabled
         )
         let baseURL = URL(string: "\(PreviewSecurityPolicy.assetScheme)://app/")
         wv.loadHTMLString(shellHTML, baseURL: baseURL)
@@ -242,6 +580,9 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         lastAppliedGeneration = 0
         lastAppliedSettings = nil
         isMarkedHidden = false
+        tokenToMedia.removeAll()
+        urlToToken.removeAll()
+        tokenOrder.removeAll()
     }
 
     public func applyRenderOutput(_ output: PreviewRenderOutput) {
@@ -339,28 +680,44 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         }
     }
 
-    private func sendPatchToWebView(_ output: PreviewRenderOutput) {
+    private func sendPatchToWebView(_ output: PreviewRenderOutput, forceFullRefreshOverride: Bool = false) {
         guard let wv = webView else { return }
-        let needsFullRefresh = output.isFullRefresh
+        let needsFullRefresh = forceFullRefreshOverride
+            || needsMediaFullRefresh
+            || output.isFullRefresh
             || lastAppliedGeneration == 0
             || output.baseGeneration != lastAppliedGeneration
             || output.settings != lastAppliedSettings
+        needsMediaFullRefresh = false
 
         let patchToSend: BlockDiffPatch
+        let mediaCandidates: [String]
         if needsFullRefresh {
             let allItems = output.rendered.blocks.map { BlockPatchItem(block: $0) }
             let hunk = BlockEditHunk(oldStart: 0, deleteCount: 0, inserted: allItems)
             patchToSend = BlockDiffPatch(hunks: allItems.isEmpty ? [] : [hunk])
+            mediaCandidates = output.rendered.blocks.compactMap { $0.hasMedia ? $0.html : nil }
         } else {
             patchToSend = output.patch
+            var scanned: [String] = []
+            for hunk in patchToSend.hunks {
+                for item in hunk.inserted where item.hasMedia {
+                    scanned.append(item.html)
+                }
+            }
+            mediaCandidates = scanned
         }
+
+        let mediaMap = buildMediaMap(fromHTMLFragments: mediaCandidates, pruneUnusedTokens: needsFullRefresh)
 
         let envelope = PatchEnvelope(
             generation: output.generation,
             isFullRefresh: needsFullRefresh,
             texMathEnabled: output.settings.texMathEnabled,
             mermaidEnabled: output.settings.mermaidEnabled,
+            loadRemoteMediaEnabled: loadRemoteMediaEnabled,
             blockedMermaidHashes: mermaidWatchdog.sortedBlockedHashes,
+            mediaMap: mediaMap,
             patch: patchToSend
         )
 
@@ -373,6 +730,7 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         let gen = output.generation
         let settings = output.settings
         let epoch = webViewEpoch
+        let scopeGen = mediaScopeGeneration
         isSendingPatch = true
         let t0 = DispatchTime.now().uptimeNanoseconds
         let js = "window.__sutto && window.__sutto.applyPatch(\(jsonStr));"
@@ -385,13 +743,16 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
             Task { @MainActor [weak self] in
                 guard let self, self.webViewEpoch == epoch else { return }
                 self.isSendingPatch = false
-                if succeeded {
+                if succeeded && self.mediaScopeGeneration == scopeGen {
                     self.lastAppliedGeneration = gen
                     self.lastAppliedSettings = settings
                     self.recentTerminationDates.removeAll()
                     self.onPatchApplied?(gen, jsDomMs)
                 }
-                if let next = self.queuedOutput {
+                if self.mediaScopeGeneration != scopeGen, let latest = self.latestKnownOutput {
+                    self.queuedOutput = nil
+                    self.sendPatchToWebView(latest, forceFullRefreshOverride: true)
+                } else if let next = self.queuedOutput {
                     self.queuedOutput = nil
                     self.sendPatchToWebView(next)
                 }
@@ -588,6 +949,141 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
             NSWorkspace.shared.open(url)
         }
         return nil
+    }
+
+    private func buildMediaMap(
+        fromHTMLFragments fragments: [String],
+        pruneUnusedTokens: Bool
+    ) -> [String: MediaDescriptor] {
+        guard !fragments.isEmpty else {
+            if pruneUnusedTokens {
+                tokenToMedia.removeAll()
+                urlToToken.removeAll()
+                tokenOrder.removeAll()
+            }
+            return [:]
+        }
+
+        var result: [String: MediaDescriptor] = [:]
+        var referencedTokens: Set<String> = []
+        let remoteEnabled = loadRemoteMediaEnabled
+
+        for html in fragments {
+            let hasMediaSrc = html.contains("data-media-src=\"")
+            let hasLocalHref = html.contains("data-local-href=\"")
+            guard hasMediaSrc || hasLocalHref else { continue }
+
+            if hasMediaSrc {
+                for raw in Self.extractAttributeValues(named: "data-media-src", in: html) {
+                    if result[raw] != nil { continue }
+                    if let resolved = MediaAttachmentPolicy.resolveAuthorizedLocalMedia(
+                        rawSource: raw,
+                        documentDirectory: documentDirectory,
+                        allowedDroppedURLs: allowedDroppedMediaURLs
+                    ) {
+                        if let token = registerLocalMediaToken(for: resolved, protectedTokens: referencedTokens) {
+                            referencedTokens.insert(token)
+                            result[raw] = MediaDescriptor(
+                                url: "\(PreviewSecurityPolicy.assetScheme):///doc-media/\(token)",
+                                kind: resolved.kind.rawValue,
+                                isRemote: false
+                            )
+                        }
+                    } else if remoteEnabled, let (remoteURL, kind) = MediaAttachmentPolicy.isAllowedRemoteHTTPSMediaURL(raw) {
+                        result[raw] = MediaDescriptor(
+                            url: remoteURL.absoluteString,
+                            kind: kind.rawValue,
+                            isRemote: true
+                        )
+                    }
+                }
+            }
+
+            if hasLocalHref {
+                for raw in Self.extractAttributeValues(named: "data-local-href", in: html) {
+                    if result[raw] != nil { continue }
+                    if let resolved = MediaAttachmentPolicy.resolveAuthorizedLocalMedia(
+                        rawSource: raw,
+                        documentDirectory: documentDirectory,
+                        allowedDroppedURLs: allowedDroppedMediaURLs
+                    ), resolved.kind == .video {
+                        if let token = registerLocalMediaToken(for: resolved, protectedTokens: referencedTokens) {
+                            referencedTokens.insert(token)
+                            result[raw] = MediaDescriptor(
+                                url: "\(PreviewSecurityPolicy.assetScheme):///doc-media/\(token)",
+                                kind: resolved.kind.rawValue,
+                                isRemote: false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if pruneUnusedTokens {
+            let staleTokens = tokenOrder.filter { !referencedTokens.contains($0) }
+            for stale in staleTokens {
+                if let media = tokenToMedia.removeValue(forKey: stale) {
+                    urlToToken.removeValue(forKey: media.fileURL)
+                }
+            }
+            tokenOrder.removeAll { !referencedTokens.contains($0) }
+        }
+
+        return result
+    }
+
+    /// Mints or reuses a token without ever evicting any token already advertised in `protectedTokens`.
+    /// Returns `nil` when `maxLocalMediaTokens` is exhausted by protected tokens (leaving excess items as safe placeholders).
+    private func registerLocalMediaToken(
+        for media: ResolvedLocalMedia,
+        protectedTokens: Set<String>
+    ) -> String? {
+        if let existing = urlToToken[media.fileURL] {
+            tokenToMedia[existing] = media
+            return existing
+        }
+        if tokenOrder.count >= Self.maxLocalMediaTokens {
+            if let evictIdx = tokenOrder.firstIndex(where: { !protectedTokens.contains($0) }) {
+                let evicted = tokenOrder.remove(at: evictIdx)
+                if let oldMedia = tokenToMedia.removeValue(forKey: evicted) {
+                    urlToToken.removeValue(forKey: oldMedia.fileURL)
+                }
+            } else {
+                return nil
+            }
+        }
+        let token = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        tokenToMedia[token] = media
+        urlToToken[media.fileURL] = token
+        tokenOrder.append(token)
+        return token
+    }
+
+    private static func extractAttributeValues(named attrName: String, in html: String) -> [String] {
+        let needle = "\(attrName)=\""
+        var results: [String] = []
+        var searchStart = html.startIndex
+        while let range = html.range(of: needle, range: searchStart..<html.endIndex) {
+            let valStart = range.upperBound
+            guard let endQuote = html[valStart...].firstIndex(of: "\"") else { break }
+            let rawAttr = String(html[valStart..<endQuote])
+            if !rawAttr.isEmpty {
+                results.append(unescapeHTMLAttribute(rawAttr))
+            }
+            searchStart = html.index(after: endQuote)
+        }
+        return results
+    }
+
+    private static func unescapeHTMLAttribute(_ value: String) -> String {
+        guard value.contains("&") else { return value }
+        return value
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&amp;", with: "&")
     }
 
     public static func hasBundledExtensionsDirectory() -> Bool {

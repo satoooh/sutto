@@ -20,9 +20,15 @@ public enum PreviewShellHTML {
         headerInsetPx: Int = 64,
         languageCode: String = "ja",
         copyCodeLabel: String = "Copy code",
-        copyHeadingLabel: String = "Copy heading link"
+        copyHeadingLabel: String = "Copy heading link",
+        allowLocalMedia: Bool = true,
+        allowRemoteMedia: Bool = true
     ) -> String {
-        let csp = PreviewSecurityPolicy.contentSecurityPolicy(nonce: nonce)
+        let csp = PreviewSecurityPolicy.contentSecurityPolicy(
+            nonce: nonce,
+            allowLocalMedia: allowLocalMedia,
+            allowRemoteMedia: allowRemoteMedia
+        )
         let theme = isDark ? "dark" : "light"
         let safeAccent = accentHex.range(of: #"^#[0-9a-fA-F]{6}$"#, options: .regularExpression) != nil
             ? accentHex
@@ -469,6 +475,40 @@ public enum PreviewShellHTML {
             font-size: 0.84em;
             word-break: break-all;
         }
+        .sutto-media-figure {
+            margin: 12px 0;
+            display: block;
+            max-width: 100%;
+        }
+        .sutto-media-inline {
+            display: inline-block;
+            max-width: 100%;
+            vertical-align: middle;
+        }
+        .sutto-media-img {
+            display: block;
+            max-width: 100%;
+            max-height: 70vh;
+            width: auto;
+            height: auto;
+            border-radius: 8px;
+            border: 1px solid var(--border);
+            background: var(--surface);
+        }
+        .sutto-media-video {
+            display: block;
+            width: 100%;
+            max-width: 100%;
+            max-height: 70vh;
+            border-radius: 8px;
+            border: 1px solid var(--border);
+            background: #000000;
+        }
+        .sutto-media-caption {
+            margin-top: 6px;
+            font-size: 0.800em;
+            color: var(--muted);
+        }
         .sutto-alert {
             --alert-accent: var(--alert-note);
             position: relative;
@@ -731,6 +771,127 @@ public enum PreviewShellHTML {
                 el.querySelectorAll('.sutto-image-badge').forEach(badgeEl => {
                     if (badgeEl.querySelector('.sutto-image-icon')) return;
                     badgeEl.innerHTML = IMAGE_ICON_SVG;
+                });
+            }
+
+            function isSoleMeaningfulChild(node, parent) {
+                if (!parent || parent.tagName !== 'P') return false;
+                for (const child of parent.childNodes) {
+                    if (child === node) continue;
+                    if (child.nodeType === Node.TEXT_NODE && !(child.textContent || '').trim()) continue;
+                    return false;
+                }
+                return true;
+            }
+
+            function upgradeMediaInContainer(container, mediaMap) {
+                if (!mediaMap || Object.keys(mediaMap).length === 0) return;
+
+                container.querySelectorAll('.sutto-image-placeholder[data-media-src]').forEach(ph => {
+                    const rawSrc = ph.dataset.mediaSrc;
+                    const entry = rawSrc && mediaMap[rawSrc];
+                    if (!entry || !entry.url) return;
+
+                    const altEl = ph.querySelector('.sutto-image-alt');
+                    const altText = altEl ? (altEl.textContent || '') : '';
+                    const fallbackClone = ph.cloneNode(true);
+                    const soleInParagraph = isSoleMeaningfulChild(ph, ph.parentElement);
+
+                    if (entry.kind === 'video') {
+                        const fig = document.createElement('figure');
+                        fig.className = 'sutto-media-figure';
+                        const vid = document.createElement('video');
+                        vid.className = 'sutto-media-video';
+                        vid.controls = true;
+                        vid.playsInline = true;
+                        vid.preload = 'metadata';
+                        vid.src = entry.url;
+                        vid.onerror = function() {
+                            if (fig.parentNode) fig.parentNode.replaceChild(fallbackClone, fig);
+                        };
+                        fig.appendChild(vid);
+                        if (altText) {
+                            const cap = document.createElement('figcaption');
+                            cap.className = 'sutto-media-caption';
+                            cap.textContent = altText;
+                            fig.appendChild(cap);
+                        }
+                        if (soleInParagraph && ph.parentElement && ph.parentElement.parentNode) {
+                            ph.parentElement.parentNode.replaceChild(fig, ph.parentElement);
+                        } else if (ph.parentNode) {
+                            ph.parentNode.replaceChild(fig, ph);
+                        }
+                    } else {
+                        const img = document.createElement('img');
+                        img.className = 'sutto-media-img';
+                        img.loading = 'lazy';
+                        img.decoding = 'async';
+                        img.referrerPolicy = 'no-referrer';
+                        img.alt = altText;
+                        img.src = entry.url;
+
+                        if (soleInParagraph && ph.parentElement && ph.parentElement.parentNode) {
+                            const fig = document.createElement('figure');
+                            fig.className = 'sutto-media-figure';
+                            img.onerror = function() {
+                                if (fig.parentNode) {
+                                    const p = document.createElement('p');
+                                    p.appendChild(fallbackClone);
+                                    fig.parentNode.replaceChild(p, fig);
+                                }
+                            };
+                            fig.appendChild(img);
+                            if (altText) {
+                                const cap = document.createElement('figcaption');
+                                cap.className = 'sutto-media-caption';
+                                cap.textContent = altText;
+                                fig.appendChild(cap);
+                            }
+                            ph.parentElement.parentNode.replaceChild(fig, ph.parentElement);
+                        } else if (ph.parentNode) {
+                            const wrap = document.createElement('span');
+                            wrap.className = 'sutto-media-inline';
+                            img.onerror = function() {
+                                if (wrap.parentNode) wrap.parentNode.replaceChild(fallbackClone, wrap);
+                            };
+                            wrap.appendChild(img);
+                            ph.parentNode.replaceChild(wrap, ph);
+                        }
+                    }
+                });
+
+                container.querySelectorAll('.sutto-disabled-link[data-local-href]').forEach(span => {
+                    const rawHref = span.dataset.localHref;
+                    const entry = rawHref && mediaMap[rawHref];
+                    if (!entry || entry.kind !== 'video' || !entry.url) return;
+
+                    const labelText = span.textContent || rawHref;
+                    const fallbackClone = span.cloneNode(true);
+                    const soleInParagraph = isSoleMeaningfulChild(span, span.parentElement);
+
+                    const fig = document.createElement('figure');
+                    fig.className = 'sutto-media-figure';
+                    const vid = document.createElement('video');
+                    vid.className = 'sutto-media-video';
+                    vid.controls = true;
+                    vid.playsInline = true;
+                    vid.preload = 'metadata';
+                    vid.src = entry.url;
+                    vid.onerror = function() {
+                        if (fig.parentNode) fig.parentNode.replaceChild(fallbackClone, fig);
+                    };
+                    fig.appendChild(vid);
+                    if (labelText) {
+                        const cap = document.createElement('figcaption');
+                        cap.className = 'sutto-media-caption';
+                        cap.textContent = labelText;
+                        fig.appendChild(cap);
+                    }
+                    if (soleInParagraph && span.parentElement && span.parentElement.parentNode) {
+                        span.parentElement.parentNode.replaceChild(fig, span.parentElement);
+                    } else if (span.parentNode) {
+                        span.parentNode.replaceChild(fig, span);
+                    }
                 });
             }
 
@@ -1035,6 +1196,7 @@ public enum PreviewShellHTML {
 
                     const insertedNodes = [];
                     const hunks = patch.hunks || [];
+                    const mediaMap = payload.mediaMap || null;
                     if (payload.isFullRefresh && hunks.length === 1 && hunks[0].inserted && hunks[0].inserted.length > 0) {
                         const items = hunks[0].inserted;
                         const parts = new Array(items.length);
@@ -1043,6 +1205,7 @@ public enum PreviewShellHTML {
                         }
                         root.innerHTML = parts.join('');
                         decorateBlockUI(root);
+                        if (mediaMap) upgradeMediaInContainer(root, mediaMap);
                         for (let i = 0; i < root.children.length; i++) {
                             insertedNodes.push(root.children[i]);
                         }
@@ -1063,6 +1226,7 @@ public enum PreviewShellHTML {
                                 const frag = document.createDocumentFragment();
                                 for (const item of hunk.inserted) {
                                     const el = createBlockElement(item);
+                                    if (mediaMap) upgradeMediaInContainer(el, mediaMap);
                                     insertedNodes.push(el);
                                     frag.appendChild(el);
                                 }
@@ -1152,6 +1316,7 @@ public enum PreviewShellHTML {
                         mathFallbackCount: root.querySelectorAll('.sutto-math-inline:not([data-rendered-math-key]), .sutto-math-display:not([data-rendered-math-key]), .sutto-math-block:not([data-rendered-math-key])').length,
                         hasJavascriptHref: root.querySelectorAll('a[href^="javascript:"]').length,
                         imgTagCount: root.querySelectorAll('img').length,
+                        videoTagCount: root.querySelectorAll('video').length,
                         taggedSvgUnchanged: taggedSvgNode !== null && taggedSvgNode === currentFirstSvg && taggedSvgNode.isConnected
                     });
                 }

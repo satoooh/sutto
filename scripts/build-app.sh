@@ -193,7 +193,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
 ${SPARKLE_KEY_PLIST}	<key>SUEnableAutomaticChecks</key>
 	<true/>
 	<key>SUAllowsAutomaticUpdates</key>
-	<false/>
+	<true/>
+	<key>SUAutomaticallyUpdate</key>
+	<true/>
 	<key>SUAllowsPackageUpdates</key>
 	<false/>
 	<key>SUVerifyUpdateBeforeExtraction</key>

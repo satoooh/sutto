@@ -8,7 +8,7 @@ Plain-text and Markdown editor for Apple Silicon Macs.
 
 [![Platform](https://img.shields.io/badge/macOS-14.0%2B%20Apple%20Silicon-000000?style=flat-square&logo=apple&logoColor=white)](https://github.com/satoooh/sutto/releases)
 [![Swift](https://img.shields.io/badge/Swift-6%20%7C%20TextKit%202-F05138?style=flat-square&logo=swift&logoColor=white)](#architecture)
-[![Bundle](https://img.shields.io/badge/Archive-4.37%20MiB%20arm64-0969DA?style=flat-square)](https://github.com/satoooh/sutto/releases)
+[![Bundle](https://img.shields.io/badge/Archive-4.48%20MiB%20arm64-0969DA?style=flat-square)](https://github.com/satoooh/sutto/releases)
 
 <br>
 
@@ -37,8 +37,9 @@ One window holds one file. The titlebar shows only the file name and a view mode
 - **Opens straight into an editor.** Launch puts the cursor in a blank TextKit 2 view. Sutto does not create a `WKWebView` until you open Markdown preview.
 - **Switches view with one shortcut.** Press `⌘R` to switch between Edit and Preview. Press `⇧⌘R` to open or close Split View. Preview centers text in a 40-character column and syncs scroll position with the editor.
 - **Follows macOS interface conventions.** The layout uses a 4 pt / 8 pt spacing grid, the macOS type ramp (`26 / 22 / 17 / 15 / 13 / 12 pt`), and a transparent `.fullSizeContentView` titlebar that blends with the document at scroll `y = 0` and reveals a frosted titlebar backdrop when you scroll. Keyboard switches (`⌘R`, `⇧⌘R`, arrow keys) snap in `0 ms` and preserve focus. Pointer clicks on the 26 pt mode switcher animate with a spring. Hovering the 1 pt split divider shows a 4 × 32 pt grip, and double-clicking resets the split to 50/50. Zooming (`⌘+`, `⌘-`, `⌘0`) shows a 28 pt percentage badge and posts a VoiceOver announcement. Colors follow `NSColor.controlAccentColor`, Increase Contrast, Reduce Transparency, Reduce Motion, and WCAG AA contrast ratios.
-- **Preserves original files.** Saves keep UTF-8 BOM, LF / CRLF / CR / mixed line endings, trailing newline state, symlinks, POSIX permissions, and extended attributes using `NSFileCoordinator` and `F_FULLFSYNC`. Invalid UTF-8 fails to open instead of replacing bytes with `U+FFFD`. External edits trigger a conflict sheet before overwriting.
-- **Handles Japanese IME directly.** Marked text defers `⌘R`, `⇧⌘R`, `⌘S`, and both Markdown and plain-text live split updates until composition commits. Menus and alerts are localized in Japanese and English (`ja.lproj`, `en.lproj`).
+- **Preserves original files and autosaves cleanly.** Untitled windows stay unsaved until your first `⌘S` (backed by a local crash-recovery draft). Once a file exists on disk, Sutto autosaves edits after a short idle pause off the main thread without blocking typing or Japanese IME. Saves keep UTF-8 BOM, LF / CRLF / CR / mixed line endings, trailing newline state, symlinks, POSIX permissions, and extended attributes using `NSFileCoordinator` and `F_FULLFSYNC`. External edits pause autosave immediately and trigger a conflict sheet on explicit save instead of overwriting.
+- **Renders dropped and remote media safely.** Drag images or videos onto the editor to insert clean relative Markdown at the drop caret; drop text or code files to open them in new windows. Local images and videos inside the document folder (or dropped during the session) stream from `sutto-asset:///doc-media/` with HTTP 206 byte-range support and file-identity checks. Remote HTTPS images and embedded videos (`![alt](https://…)`) render with `referrerpolicy="no-referrer"` and can be disabled in **Settings (`⌘,`)** for strictly offline preview.
+- **Handles Japanese IME directly.** Marked text defers `⌘R`, `⇧⌘R`, `⌘S`, autosave, and both Markdown and plain-text live split updates until composition commits. Menus, alerts, and Settings (`⌘,`) are localized in Japanese and English (`ja.lproj`, `en.lproj`), with live System / Light / Dark appearance switching.
 
 ---
 
@@ -59,12 +60,12 @@ Measured on Apple M5 Max (`arm64`), 120 Hz display, local SSD, Release build (`v
 | Incremental DOM patch (single block, p95) | <= 3 ms | **< 1.00 ms** (p95 0.00 ms) |
 | Split memory (app + 3 WebKit helpers) | <= 150 MiB | **134.0 MiB** |
 | Idle CPU after split render (60 s window) | < 0.50% | **0.23%** |
-| Distribution archive (`Sutto-1.4.0-arm64.zip`, with Sparkle 2) | <= 20 MiB | **4.37 MiB** |
+| Distribution archive (`Sutto-1.5.0-arm64.zip`, with Sparkle 2) | <= 20 MiB | **4.48 MiB** |
 
 Run the full acceptance suite locally:
 
 ```sh
-bash scripts/build-app.sh 1.4.0
+bash scripts/build-app.sh 1.5.0
 bash scripts/bench-v10.sh 60
 ```
 
@@ -74,7 +75,7 @@ bash scripts/bench-v10.sh 60
 
 ### Download from GitHub Releases
 
-Download `Sutto-<version>-arm64.zip` from [Releases](https://github.com/satoooh/sutto/releases) and move `Sutto.app` to `/Applications`. Releases built with `SUPublicEDKey` check for updates over HTTPS using Sparkle 2 with EdDSA signature and signed-feed verification (`SUSendProfileInfo` is disabled, automatic installation is disabled, and automatic checks can be toggled under **Sutto > Automatically Check for Updates**).
+Download `Sutto-<version>-arm64.zip` from [Releases](https://github.com/satoooh/sutto/releases) and move `Sutto.app` to `/Applications`. Signed releases check for and automatically download updates over HTTPS using Sparkle 2 with EdDSA signature, bundle ID, and signed-feed verification (`SUSendProfileInfo` is disabled). You can toggle automatic checks and automatic downloads any time under **Sutto > Settings… (`⌘,`)**.
 
 If you run an unsigned ad-hoc build from source or an earlier unnotarized archive, macOS Gatekeeper will quarantine the app until cleared.
 
@@ -85,7 +86,7 @@ See [docs/RELEASING.md](docs/RELEASING.md) for Developer ID signing, Apple Notar
 Requires an Apple Silicon Mac (`arm64`), macOS 14.0+, and Xcode / Swift 6.
 
 ```sh
-bash scripts/verify.sh 1.4.0
+bash scripts/verify.sh 1.5.0
 open build/Sutto.app
 ```
 
@@ -101,7 +102,7 @@ All extensions start **off** and persist app-wide under **View > Extensions** (*
 | **TeX Math (KaTeX)** | Inline `$…$`, standalone `$$` blocks, and ```` ```math ```` blocks (`trust: false`) | Original source text |
 | **Mermaid Diagrams** | ```` ```mermaid ```` blocks (`securityLevel: 'strict'`, `htmlLabels: false`) with native hang watchdog | Original code block |
 
-Preview runs offline under a strict CSP (`default-src 'none'; img-src 'none'; connect-src 'none'`), loads assets only from the app bundle over `sutto-asset://`, supports `#fragment` heading links, and opens external links only for HTTP(S).
+Preview runs under a strict CSP (`default-src 'none'; connect-src 'none'; script-src 'nonce-…' sutto-asset:`), loads extension scripts only from the app bundle over `sutto-asset://`, serves authorized local media over `sutto-asset:///doc-media/`, supports `#fragment` heading links, and opens external links only for HTTP(S). Turn off **Load remote HTTPS images and videos** in **Settings (`⌘,`)** to lock `img-src` and `media-src` to `sutto-asset:` with zero network requests.
 
 ---
 
@@ -109,6 +110,7 @@ Preview runs offline under a strict CSP (`default-src 'none'; img-src 'none'; co
 
 | Shortcut | Action |
 | --- | --- |
+| `⌘,` | Open Settings (Appearance, Autosave, Preview, Updates) |
 | `⌘N` / `⌘O` | New document / Open file |
 | `⌘S` / `⇧⌘S` | Save / Save As (`.md` default, `.txt` supported) |
 | `⌘R` | Toggle Edit and Preview (from Split, switch to Preview) |

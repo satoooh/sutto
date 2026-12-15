@@ -30,6 +30,7 @@ public struct RenderedBlock: Sendable, Equatable {
     public let hasMath: Bool
     public let hasMermaid: Bool
     public let hasAlert: Bool
+    public let hasMedia: Bool
     public let html: String
 
     public init(
@@ -44,6 +45,7 @@ public struct RenderedBlock: Sendable, Equatable {
         hasMath: Bool,
         hasMermaid: Bool,
         hasAlert: Bool,
+        hasMedia: Bool = false,
         html: String
     ) {
         self.kind = kind
@@ -57,6 +59,7 @@ public struct RenderedBlock: Sendable, Equatable {
         self.hasMath = hasMath
         self.hasMermaid = hasMermaid
         self.hasAlert = hasAlert
+        self.hasMedia = hasMedia
         self.html = html
     }
 }
@@ -145,6 +148,7 @@ public enum MarkdownRenderer {
                         hasMath: (b.flags & SUTTO_BLOCK_FLAG_HAS_MATH.rawValue) != 0,
                         hasMermaid: (b.flags & SUTTO_BLOCK_FLAG_HAS_MERMAID.rawValue) != 0,
                         hasAlert: (b.flags & SUTTO_BLOCK_FLAG_HAS_ALERT.rawValue) != 0,
+                        hasMedia: (b.flags & SUTTO_BLOCK_FLAG_HAS_MEDIA.rawValue) != 0,
                         html: html
                     )
                 )

@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import QuartzCore
 import SuttoCore
 import WebKit
@@ -107,13 +108,24 @@ enum BenchAndCaptureRunner {
         let suiteName = "sutto.e2e.gui.\(UUID().uuidString)"
         if let benchDefaults = UserDefaults(suiteName: suiteName) {
             ExtensionSettingsStore.activeDefaults = benchDefaults
+            AppPreferencesStore.activeDefaults = benchDefaults
         }
+        let e2ePrefsStore = AppPreferencesStore()
+        e2ePrefsStore.save(AppPreferences(
+            appearance: .system,
+            autosaveEnabled: true,
+            loadRemoteMediaEnabled: false
+        ))
+        NotificationCenter.default.post(name: AppDelegate.appPreferencesDidChangeNotification, object: nil)
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("sutto-e2e-\(UUID().uuidString)", isDirectory: true)
+        let outsideDropDir = FileManager.default.temporaryDirectory.appendingPathComponent("sutto-e2e-drop-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: outsideDropDir, withIntermediateDirectories: true)
 
         let cleanupAndExit: (Int32) -> Void = { code in
             UserDefaults.standard.removePersistentDomain(forName: suiteName)
             try? FileManager.default.removeItem(at: tempDir)
+            try? FileManager.default.removeItem(at: outsideDropDir)
             fflush(stdout)
             fflush(stderr)
             exit(code)
@@ -414,6 +426,174 @@ enum BenchAndCaptureRunner {
                 }
             }
 
+            // 7. Conflict-safe autosave for saved files + silent external-conflict suspension
+            if wc.currentDisplayMode != .editor {
+                wc.togglePreview(nil)
+            }
+            let autosaveURL = tempDir.appendingPathComponent("autosave-test.md")
+            wc.loadInitialText("Initial line\n")
+            await withCheckedContinuation { cont in
+                doc.save(to: autosaveURL, ofType: "net.daringfireball.markdown", for: .saveAsOperation) { _ in
+                    cont.resume()
+                }
+            }
+            doc.allowAutosaveInAutomatedTests = true
+            doc.autosaveIdleDelayOverride = 0.20
+            wc.textView.insertText("Autosaved edit\n", replacementRange: NSRange(location: (wc.textView.string as NSString).length, length: 0))
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            let autosavedDisk = (try? String(contentsOf: autosaveURL, encoding: .utf8)) ?? ""
+            let autosaveWroteCleanly = autosavedDisk.contains("Autosaved edit") && !doc.isDocumentEdited
+            // Verify Undo still restores pre-autosave text
+            doc.undoManager?.undo()
+            let undoAfterAutosaveOK = !wc.textView.string.contains("Autosaved edit")
+            doc.undoManager?.redo()
+            try? await Task.sleep(nanoseconds: 550_000_000)
+            // External overwrite while open -> autosave must suspend silently without overwriting disk
+            let extContent = "# External Change Must Survive\n"
+            try? extContent.write(to: autosaveURL, atomically: true, encoding: .utf8)
+            wc.textView.insertText("Conflicting local edit\n", replacementRange: NSRange(location: (wc.textView.string as NSString).length, length: 0))
+            wc.textView.breakUndoCoalescing()
+            if let wakeEvent = NSEvent.otherEvent(
+                with: .applicationDefined,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: wc.window?.windowNumber ?? 0,
+                context: nil,
+                subtype: 0,
+                data1: 0,
+                data2: 0
+            ) {
+                NSApp.postEvent(wakeEvent, atStart: false)
+            }
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            let diskStillExternal = (try? String(contentsOf: autosaveURL, encoding: .utf8)) == extContent
+            let autosaveConflictSafeOK = diskStillExternal && doc.isAutosaveSuspendedForExternalConflict && doc.isDocumentEdited
+            doc.allowAutosaveInAutomatedTests = false
+            let autosaveOK = autosaveWroteCleanly && undoAfterAutosaveOK && autosaveConflictSafeOK
+
+            // 8. Settings Appearance switching updates NSApp.appearance and WebView data-theme live
+            if wc.currentDisplayMode != .preview {
+                wc.togglePreview(nil)
+            }
+            var prefs = e2ePrefsStore.load()
+            prefs.appearance = .dark
+            e2ePrefsStore.save(prefs)
+            NotificationCenter.default.post(name: AppDelegate.appPreferencesDidChangeNotification, object: nil)
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            let appDarkOK = NSApp.appearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let webDarkTheme = await evalJSBool(
+                webView: wc.markdownPreview.webView,
+                script: "document.documentElement.getAttribute('data-theme') === 'dark'"
+            ) ?? false
+
+            prefs.appearance = .light
+            e2ePrefsStore.save(prefs)
+            NotificationCenter.default.post(name: AppDelegate.appPreferencesDidChangeNotification, object: nil)
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            let appLightOK = NSApp.appearance?.bestMatch(from: [.darkAqua, .aqua]) == .aqua
+            let webLightTheme = await evalJSBool(
+                webView: wc.markdownPreview.webView,
+                script: "document.documentElement.getAttribute('data-theme') === 'light'"
+            ) ?? false
+
+            prefs.appearance = .system
+            e2ePrefsStore.save(prefs)
+            NotificationCenter.default.post(name: AppDelegate.appPreferencesDidChangeNotification, object: nil)
+            let appearanceSwitchOK = appDarkOK && webDarkTheme && appLightOK && webLightTheme
+
+            // 9. Drag-and-drop local image/video rendering + outside-dir block + remote media CSP toggle
+            // Valid 1x1 PNG bytes
+            let tinyPNGBytes = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")!
+            let dropPic = outsideDropDir.appendingPathComponent("dropped-pic.png")
+            let dropVid = outsideDropDir.appendingPathComponent("dropped-clip.mp4")
+            let unauthorizedPic = outsideDropDir.appendingPathComponent("secret.png")
+            try? tinyPNGBytes.write(to: dropPic)
+            let wroteMP4 = await writeMinimalValidMP4(to: dropVid)
+            try? tinyPNGBytes.write(to: unauthorizedPic)
+
+            wc.loadInitialText("")
+            if wc.currentDisplayMode != .split(previousSingle: .editor) && wc.currentDisplayMode != .split(previousSingle: .preview) {
+                wc.toggleSplitView(nil)
+            }
+            wc.handleMediaDropped([dropPic, dropVid], insertionIndex: 0)
+            let unauthRel = MediaAttachmentPolicy.markdownPath(for: unauthorizedPic, relativeTo: doc.fileURL)
+            wc.textView.insertText("\n![Secret](\(unauthRel))\n![Remote](https://127.0.0.1/pic.png)\n", replacementRange: NSRange(location: (wc.textView.string as NSString).length, length: 0))
+
+            var localImgDecoded = false
+            var localVidJS = false
+            var blockedStayedPlaceholder = false
+            var cspRemoteOffOK = false
+            for _ in 0..<30 {
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                localImgDecoded = await evalJSBool(
+                    webView: wc.markdownPreview.webView,
+                    script: """
+                    (() => {
+                        const imgs = Array.from(document.querySelectorAll('img'));
+                        if (imgs.length !== 1) return false;
+                        return imgs[0].src.startsWith('sutto-asset:///doc-media/') && imgs[0].complete && imgs[0].naturalWidth === 1;
+                    })()
+                    """
+                ) ?? false
+                localVidJS = await evalJSBool(
+                    webView: wc.markdownPreview.webView,
+                    script: """
+                    (() => {
+                        const vids = Array.from(document.querySelectorAll('video'));
+                        return vids.length === 1
+                            && vids[0].src.startsWith('sutto-asset:///doc-media/')
+                            && vids[0].readyState >= 1
+                            && vids[0].videoWidth === 16;
+                    })()
+                    """
+                ) ?? false
+                blockedStayedPlaceholder = await evalJSBool(
+                    webView: wc.markdownPreview.webView,
+                    script: "document.querySelectorAll('.sutto-image-placeholder').length === 2"
+                ) ?? false
+                cspRemoteOffOK = await evalJSBool(
+                    webView: wc.markdownPreview.webView,
+                    script: """
+                    (() => {
+                        const meta = document.querySelector('meta[http-equiv="Content-Security-Policy"]');
+                        const c = meta ? meta.getAttribute('content') || '' : '';
+                        return c.includes('img-src sutto-asset:;') && !c.includes('https:');
+                    })()
+                    """
+                ) ?? false
+                if localImgDecoded && localVidJS && blockedStayedPlaceholder && cspRemoteOffOK {
+                    break
+                }
+            }
+            let localVidMounted = wroteMP4 && localVidJS
+
+            // Clear remote image markdown before enabling remote CSP so E2E never makes any network request
+            wc.loadInitialText("Plain text check\n")
+            prefs = e2ePrefsStore.load()
+            prefs.loadRemoteMediaEnabled = true
+            e2ePrefsStore.save(prefs)
+            NotificationCenter.default.post(name: AppDelegate.appPreferencesDidChangeNotification, object: nil)
+
+            var cspRemoteOnOK = false
+            for _ in 0..<25 {
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                cspRemoteOnOK = await evalJSBool(
+                    webView: wc.markdownPreview.webView,
+                    script: """
+                    (() => {
+                        const meta = document.querySelector('meta[http-equiv="Content-Security-Policy"]');
+                        const c = meta ? meta.getAttribute('content') || '' : '';
+                        return c.includes('img-src sutto-asset: https:;') && c.includes('media-src sutto-asset: https:;');
+                    })()
+                    """
+                ) ?? false
+                if cspRemoteOnOK {
+                    break
+                }
+            }
+            let mediaDropAndCSPOK = localImgDecoded && localVidMounted && blockedStayedPlaceholder && cspRemoteOffOK && cspRemoteOnOK
+
             let pass = imePreviewOK
                 && imeSaveOK
                 && imeSplitNoLeakOK
@@ -425,7 +605,10 @@ enum BenchAndCaptureRunner {
                 && a11yOK
                 && height26OK
                 && keyboardModeFocusOK
-            print("SUTTO_E2E_GUI ime_preview=\(imePreviewOK) ime_save=\(imeSaveOK) ime_split_no_leak=\(imeSplitNoLeakOK) ime_plain_no_leak=\(imePlainSplitNoLeakOK) first_load_zoom=\(firstLoadZoomOK) external_single_sheet=\(externalSingleSheetOK) top_scroll_y=\(String(format: "%.1f", initialPreviewScrollY ?? -1)) fragment_scroll=\(fragmentScrollOK) scroll_y=\(String(format: "%.1f", scrollY)) watchdog_recovery=\(watchdogRecoveryOK) headings_survived=\(headingsSurvived) a11y=\(a11yOK) height26=\(height26OK) kbd_focus=\(keyboardModeFocusOK) verdict=\(pass ? "PASS" : "FAIL")")
+                && autosaveOK
+                && appearanceSwitchOK
+                && mediaDropAndCSPOK
+            print("SUTTO_E2E_GUI ime_preview=\(imePreviewOK) ime_save=\(imeSaveOK) ime_split_no_leak=\(imeSplitNoLeakOK) ime_plain_no_leak=\(imePlainSplitNoLeakOK) first_load_zoom=\(firstLoadZoomOK) external_single_sheet=\(externalSingleSheetOK) top_scroll_y=\(String(format: "%.1f", initialPreviewScrollY ?? -1)) fragment_scroll=\(fragmentScrollOK) scroll_y=\(String(format: "%.1f", scrollY)) watchdog_recovery=\(watchdogRecoveryOK) headings_survived=\(headingsSurvived) a11y=\(a11yOK) height26=\(height26OK) kbd_focus=\(keyboardModeFocusOK) autosave=\(autosaveOK) appearance=\(appearanceSwitchOK) media_dnd_csp=\(mediaDropAndCSPOK) verdict=\(pass ? "PASS" : "FAIL")")
             cleanupAndExit(pass ? 0 : 1)
         }
     }
@@ -760,6 +943,39 @@ enum BenchAndCaptureRunner {
             out.append(contentsOf: collectButtonTitles(in: sub))
         }
         return out
+    }
+
+    private nonisolated static func writeMinimalValidMP4(to url: URL) async -> Bool {
+        try? FileManager.default.removeItem(at: url)
+        guard let writer = try? AVAssetWriter(outputURL: url, fileType: .mp4) else { return false }
+        let settings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: 16,
+            AVVideoHeightKey: 16
+        ]
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+        let attrs: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: 16,
+            kCVPixelBufferHeightKey as String: 16
+        ]
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: attrs)
+        guard writer.canAdd(input) else { return false }
+        writer.add(input)
+        guard writer.startWriting() else { return false }
+        writer.startSession(atSourceTime: .zero)
+
+        var pixelBuffer: CVPixelBuffer?
+        CVPixelBufferCreate(kCFAllocatorDefault, 16, 16, kCVPixelFormatType_32BGRA, nil, &pixelBuffer)
+        guard let pb = pixelBuffer else { return false }
+        for _ in 0..<20 where !input.isReadyForMoreMediaData {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        guard input.isReadyForMoreMediaData else { return false }
+        adaptor.append(pb, withPresentationTime: .zero)
+        input.markAsFinished()
+        await writer.finishWriting()
+        return writer.status == .completed
     }
 
     private static func percentile(_ sorted: [Double], _ p: Double) -> Double {

@@ -48,6 +48,7 @@ public final class SuttoDocumentController: NSDocumentController {
 @MainActor
 public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     public static let extensionSettingsDidChangeNotification = Notification.Name("SuttoExtensionSettingsDidChange")
+    public static let appPreferencesDidChangeNotification = Notification.Name("SuttoAppPreferencesDidChange")
 
     private var hasRestoredRecoveryDrafts = false
     private let benchLaunchMode: Bool
@@ -60,7 +61,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     private let captureScreenshotsDir: String?
     private let processStartTimeNs: UInt64
     private let settingsStore = ExtensionSettingsStore()
+    private let preferencesStore = AppPreferencesStore()
     private let updater: SuttoUpdater
+    private let observerBag = ObserverBag()
+    private var settingsWindowController: SuttoSettingsWindowController?
 
     public init(
         benchLaunchMode: Bool,
@@ -90,7 +94,24 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     }
 
     public func applicationWillFinishLaunching(_ notification: Notification) {
+        applyAppearancePreference()
+        observerBag.addObserver(forName: Self.appPreferencesDidChangeNotification) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.applyAppearancePreference()
+            }
+        }
         buildMainMenu()
+    }
+
+    public func applyAppearancePreference() {
+        switch preferencesStore.load().appearance {
+        case .system:
+            NSApp.appearance = nil
+        case .light:
+            NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark:
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
     }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
@@ -196,6 +217,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             }
         }
         sender.reply(toOpenOrPrint: .success)
+    }
+
+    @objc public func openSettings(_ sender: Any?) {
+        if settingsWindowController == nil {
+            settingsWindowController = SuttoSettingsWindowController(
+                preferencesStore: preferencesStore,
+                extensionStore: settingsStore,
+                updater: updater
+            )
+        }
+        settingsWindowController?.showSettings()
     }
 
     @objc private func checkForUpdates(_ sender: Any?) {
@@ -395,8 +427,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         let suiteName = "sutto.bench.extensions.\(UUID().uuidString)"
         if let benchDefaults = UserDefaults(suiteName: suiteName) {
             ExtensionSettingsStore.activeDefaults = benchDefaults
+            AppPreferencesStore.activeDefaults = benchDefaults
         }
         let benchStore = ExtensionSettingsStore()
+        let benchPrefsStore = AppPreferencesStore()
+        benchPrefsStore.save(AppPreferences(
+            appearance: .system,
+            autosaveEnabled: false,
+            loadRemoteMediaEnabled: false
+        ))
+        NotificationCenter.default.post(name: Self.appPreferencesDidChangeNotification, object: nil)
         let finishCleanly: (Int32) -> Void = { code in
             UserDefaults.standard.removePersistentDomain(forName: suiteName)
             fflush(stdout)
@@ -594,6 +634,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: L10n.tr("menu.app.about", fallback: "About Sutto"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        let settingsItem = appMenu.addItem(
+            withTitle: L10n.tr("menu.app.settings", fallback: "Settings…"),
+            action: #selector(openSettings(_:)),
+            keyEquivalent: ","
+        )
+        settingsItem.target = self
         if updater.isConfigured {
             let checkUpdatesItem = appMenu.addItem(
                 withTitle: L10n.tr("menu.app.checkForUpdates", fallback: "Check for Updates…"),

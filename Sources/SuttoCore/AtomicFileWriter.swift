@@ -2,11 +2,14 @@ import Darwin
 import Foundation
 
 public enum FileSaveError: Error, Equatable, Sendable, LocalizedError {
+    case cancelled
     case externalModificationDetected(currentDiskFingerprint: FileFingerprint?)
     case writeFailed(underlyingDescription: String, originalRelocatedPath: String?)
 
     public var errorDescription: String? {
         switch self {
+        case .cancelled:
+            return "The save operation was cancelled."
         case .externalModificationDetected(let fp):
             if fp == nil {
                 return "The file was moved or deleted by another application since it was loaded."
@@ -18,6 +21,40 @@ public enum FileSaveError: Error, Equatable, Sendable, LocalizedError {
             }
             return "Could not save the file: \(description)"
         }
+    }
+}
+
+/// Synchronized cancellation gate checked inside `NSFileCoordinator` immediately before committing a replacement.
+/// Once `tryEnterCommit()` succeeds, `cancel()` returns `false` to indicate the write has already committed.
+public final class AtomicSaveCancellationGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var committed = false
+
+    public init() {}
+
+    /// Marks this save cancelled if commit has not started. Returns `true` if cancellation won before commit.
+    @discardableResult
+    public func cancel() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if committed { return false }
+        cancelled = true
+        return true
+    }
+
+    public var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    public func tryEnterCommit() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if cancelled { return false }
+        committed = true
+        return true
     }
 }
 
@@ -38,8 +75,12 @@ public enum AtomicFileWriter {
         text: String,
         metadata: TextMetadata,
         to destinationURL: URL,
-        expectedFingerprint: FileFingerprint?
+        expectedFingerprint: FileFingerprint?,
+        cancellationGate: AtomicSaveCancellationGate? = nil
     ) throws -> FileSaveOutcome {
+        if cancellationGate?.isCancelled == true {
+            throw FileSaveError.cancelled
+        }
         let resolvedURL = destinationURL.resolvingSymlinksInPath()
         let encoded = DocumentCodec.encode(text, metadata: metadata)
         let directoryURL = resolvedURL.deletingLastPathComponent()
@@ -54,6 +95,11 @@ public enum AtomicFileWriter {
                 underlyingDescription: error.localizedDescription,
                 originalRelocatedPath: nil
             )
+        }
+
+        if cancellationGate?.isCancelled == true {
+            try? fm.removeItem(at: tempURL)
+            throw FileSaveError.cancelled
         }
 
         let coordinator = NSFileCoordinator(filePresenter: nil)
@@ -83,6 +129,12 @@ public enum AtomicFileWriter {
                     )
                     return
                 }
+            }
+
+            if let gate = cancellationGate, !gate.tryEnterCommit() {
+                try? fm.removeItem(at: tempURL)
+                capturedError = FileSaveError.cancelled
+                return
             }
 
             do {

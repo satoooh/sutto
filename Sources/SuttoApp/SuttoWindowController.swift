@@ -15,7 +15,17 @@ private enum PipelineCommand: Sendable {
 }
 
 private final class SuttoSplitView: NSSplitView {
-    private var isDividerHovered = false
+    private let dividerHoverLock = NSLock()
+    nonisolated(unsafe) private var _dividerHoveredSnapshot = false
+    nonisolated(unsafe) private var _resolvedHairlineColor: NSColor = NSColor.separatorColor
+    nonisolated(unsafe) private var _resolvedHoverColor: NSColor = NSColor.controlAccentColor.withAlphaComponent(0.55)
+    private var isDividerHovered = false {
+        didSet {
+            dividerHoverLock.lock()
+            _dividerHoveredSnapshot = isDividerHovered
+            dividerHoverLock.unlock()
+        }
+    }
     private var dividerTrackingArea: NSTrackingArea?
     private let gripLayer = CALayer()
 
@@ -27,6 +37,7 @@ private final class SuttoSplitView: NSSplitView {
         gripLayer.opacity = 0
         gripLayer.zPosition = 50
         layer?.addSublayer(gripLayer)
+        refreshDividerColors()
     }
 
     @available(*, unavailable)
@@ -34,10 +45,27 @@ private final class SuttoSplitView: NSSplitView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override var dividerThickness: CGFloat { 1.0 }
+    func refreshDividerColors() {
+        var hairline = NSColor.separatorColor
+        var hover = NSColor.controlAccentColor.withAlphaComponent(0.55)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            hairline = SuttoTheme.hairlineSeparator.usingColorSpace(.sRGB) ?? SuttoTheme.hairlineSeparator
+            hover = SuttoTheme.accentTint.withAlphaComponent(0.55).usingColorSpace(.sRGB) ?? SuttoTheme.accentTint.withAlphaComponent(0.55)
+        }
+        dividerHoverLock.lock()
+        _resolvedHairlineColor = hairline
+        _resolvedHoverColor = hover
+        dividerHoverLock.unlock()
+        needsDisplay = true
+    }
 
-    override var dividerColor: NSColor {
-        isDividerHovered ? SuttoTheme.accentTint.withAlphaComponent(0.55) : SuttoTheme.hairlineSeparator
+    nonisolated override var dividerThickness: CGFloat { 1.0 }
+
+    nonisolated override var dividerColor: NSColor {
+        dividerHoverLock.lock()
+        let color = _dividerHoveredSnapshot ? _resolvedHoverColor : _resolvedHairlineColor
+        dividerHoverLock.unlock()
+        return color
     }
 
     override func updateTrackingAreas() {
@@ -138,6 +166,10 @@ private final class SuttoSplitView: NSSplitView {
 }
 
 private final class DropHighlightOverlayView: NSView {
+    private let pillEffectView = NSVisualEffectView()
+    private let iconView = NSImageView()
+    private let labelField = NSTextField(labelWithString: "")
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
@@ -146,11 +178,91 @@ private final class DropHighlightOverlayView: NSView {
         layer?.cornerCurve = .continuous
         layer?.borderWidth = 2
         layer?.opacity = 0
+
+        pillEffectView.material = .hudWindow
+        pillEffectView.blendingMode = .withinWindow
+        pillEffectView.state = .active
+        pillEffectView.wantsLayer = true
+        pillEffectView.layer?.cornerRadius = 17
+        pillEffectView.layer?.cornerCurve = .continuous
+        pillEffectView.layer?.borderWidth = 1
+        pillEffectView.layer?.masksToBounds = true
+        pillEffectView.translatesAutoresizingMaskIntoConstraints = false
+
+        iconView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+        iconView.contentTintColor = SuttoTheme.accentTint
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+
+        labelField.font = .systemFont(ofSize: 13, weight: .medium)
+        labelField.textColor = .labelColor
+        labelField.translatesAutoresizingMaskIntoConstraints = false
+
+        let stack = NSStackView(views: [iconView, labelField])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        pillEffectView.addSubview(stack)
+        addSubview(pillEffectView)
+
+        NSLayoutConstraint.activate([
+            pillEffectView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            pillEffectView.topAnchor.constraint(equalTo: topAnchor, constant: 48),
+            pillEffectView.heightAnchor.constraint(equalToConstant: 34),
+            stack.leadingAnchor.constraint(equalTo: pillEffectView.leadingAnchor, constant: 14),
+            stack.trailingAnchor.constraint(equalTo: pillEffectView.trailingAnchor, constant: -14),
+            stack.centerYAnchor.constraint(equalTo: pillEffectView.centerYAnchor)
+        ])
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    func updateIntent(_ intent: EditorDropIntent) {
+        let symbolName: String
+        let text: String
+        switch intent {
+        case .openDocuments(let count):
+            symbolName = "doc.text"
+            text = count == 1
+                ? L10n.tr("drop.openFile", fallback: "Open File")
+                : L10n.format("drop.openFiles", fallback: "Open %d Files", count)
+        case .insertImages(let count):
+            symbolName = "photo"
+            text = count == 1
+                ? L10n.tr("drop.insertImage", fallback: "Insert Image")
+                : L10n.format("drop.insertImages", fallback: "Insert %d Images", count)
+        case .insertVideos(let count):
+            symbolName = "film"
+            text = count == 1
+                ? L10n.tr("drop.attachVideo", fallback: "Attach Video")
+                : L10n.format("drop.attachVideos", fallback: "Attach %d Videos", count)
+        case .insertMedia(let count):
+            symbolName = "photo.on.rectangle.angled"
+            text = L10n.format("drop.insertMedia", fallback: "Insert %d Media Items", count)
+        case .insertMediaAndOpenDocuments(let mediaCount, let docCount):
+            symbolName = "photo.on.rectangle.angled"
+            text = L10n.format(
+                "drop.insertMediaAndOpenFiles",
+                fallback: "Insert %d Media, Open %d Files",
+                mediaCount,
+                docCount
+            )
+        }
+        iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
+        labelField.stringValue = text
+    }
+
+    func updateAppearanceColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.borderColor = SuttoTheme.accentTint.withAlphaComponent(0.65).cgColor
+            layer?.backgroundColor = SuttoTheme.accentTint.withAlphaComponent(0.05).cgColor
+            pillEffectView.layer?.borderColor = SuttoTheme.hairlineSeparator.cgColor
+        }
+        iconView.contentTintColor = SuttoTheme.accentTint
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -163,7 +275,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     public let textView: SuttoTextView
     public let markdownPreview: MarkdownPreviewController
 
-    private let splitView: NSSplitView
+    private let splitView: SuttoSplitView
     private let editorScrollView: NSScrollView
     private let previewHostView: NSView
     private var plainTextReadView: PlainTextReadView?
@@ -190,14 +302,9 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     private var isComposingIME = false
     private var plainTextNeedsResyncAfterIME = false
     private var currentSettings: ExtensionSettings
-
-    nonisolated(unsafe) private var scrollObserver: NSObjectProtocol?
-    nonisolated(unsafe) private var plainTextScrollObserver: NSObjectProtocol?
-    nonisolated(unsafe) private var settingsObserver: NSObjectProtocol?
-    nonisolated(unsafe) private var accessibilityObserver: NSObjectProtocol?
-    nonisolated(unsafe) private var systemColorsObserver: NSObjectProtocol?
-    nonisolated(unsafe) private var appearanceObservation: NSKeyValueObservation?
-    nonisolated(unsafe) private var contentLayoutRectObservation: NSKeyValueObservation?
+    private let preferencesStore = AppPreferencesStore()
+    private var allowedDroppedMediaURLs: Set<URL> = []
+    private let observerBag = ObserverBag()
 
     public init(document: SuttoDocument) {
         let contentRect = NSRect(x: 0, y: 0, width: 920, height: 680)
@@ -364,8 +471,11 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
                 }
             }
         }
-        textView.onFileDragHighlightChanged = { [weak self] active in
-            self?.setDropHighlightVisible(active)
+        textView.onDropIntentChanged = { [weak self] intent in
+            self?.setDropIntent(intent)
+        }
+        textView.onMediaDropped = { [weak self] urls, dropIndex in
+            self?.handleMediaDropped(urls, insertionIndex: dropIndex)
         }
         textView.onFilesDropped = { urls in
             for url in urls {
@@ -429,40 +539,49 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             }
         }
 
-        scrollObserver = NotificationCenter.default.addObserver(
+        observerBag.addObserver(
             forName: NSView.boundsDidChangeNotification,
-            object: editorScrollView.contentView,
-            queue: .main
+            object: editorScrollView.contentView
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.handleEditorScrolled()
             }
         }
 
-        settingsObserver = NotificationCenter.default.addObserver(
-            forName: AppDelegate.extensionSettingsDidChangeNotification,
-            object: nil,
-            queue: .main
+        observerBag.addObserver(
+            forName: AppDelegate.extensionSettingsDidChangeNotification
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.reloadExtensionSettings()
             }
         }
 
-        accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
+        observerBag.addObserver(
+            forName: AppDelegate.appPreferencesDidChangeNotification
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.syncPreviewMediaContext()
+                let appearance = self.window?.effectiveAppearance ?? NSApp.effectiveAppearance
+                self.markdownPreview.updateAppearance(
+                    isDark: self.isWindowDarkMode,
+                    accentHex: SuttoTheme.accentHexCSS(for: appearance)
+                )
+                self.updateSurfaceColorsForAppearance()
+            }
+        }
+
+        observerBag.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
-            object: nil,
-            queue: .main
+            center: NSWorkspace.shared.notificationCenter
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.updateSurfaceColorsForAppearance()
             }
         }
 
-        systemColorsObserver = NotificationCenter.default.addObserver(
-            forName: NSColor.systemColorsDidChangeNotification,
-            object: nil,
-            queue: .main
+        observerBag.addObserver(
+            forName: NSColor.systemColorsDidChangeNotification
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -475,7 +594,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             }
         }
 
-        appearanceObservation = window.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+        observerBag.store(window.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let appearance = self.window?.effectiveAppearance ?? NSApp.effectiveAppearance
@@ -485,33 +604,14 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
                 )
                 self.updateSurfaceColorsForAppearance()
             }
-        }
-        contentLayoutRectObservation = window.observe(\.contentLayoutRect, options: [.new]) { [weak self] _, _ in
+        })
+        observerBag.store(window.observe(\.contentLayoutRect, options: [.new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in
                 self?.updateHeaderChromeGeometry()
             }
-        }
+        })
+        syncPreviewMediaContext()
         updateSurfaceColorsForAppearance()
-    }
-
-    deinit {
-        if let observer = scrollObserver {
-            NotificationCenter.default.removeObserver(observer)
-        }
-        if let observer = plainTextScrollObserver {
-            NotificationCenter.default.removeObserver(observer)
-        }
-        if let observer = settingsObserver {
-            NotificationCenter.default.removeObserver(observer)
-        }
-        if let observer = accessibilityObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(observer)
-        }
-        if let observer = systemColorsObserver {
-            NotificationCenter.default.removeObserver(observer)
-        }
-        appearanceObservation?.invalidate()
-        contentLayoutRectObservation?.invalidate()
     }
 
     @available(*, unavailable)
@@ -554,6 +654,8 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         modeControl.dismissTooltipImmediately()
         zoomPillView.hideImmediately()
         textView.onEditDelta = nil
+        allowedDroppedMediaURLs.removeAll()
+        observerBag.invalidateAll()
         markdownPreview.cleanupOnClose()
         commandContinuation.yield(.deactivate)
         commandContinuation.finish()
@@ -572,6 +674,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         if let doc = document as? SuttoDocument, !userOverrodePreviewInterpretation {
             previewInterpretation = doc.documentFormat.defaultPreviewInterpretation
         }
+        syncPreviewMediaContext()
         documentGeneration &+= 1
 
         if modeStateMachine.mode.showsPreview {
@@ -580,6 +683,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     }
 
     public func documentFormatDidUpdate(_ format: DocumentFileFormat) {
+        syncPreviewMediaContext()
         guard !userOverrodePreviewInterpretation else { return }
         let next = format.defaultPreviewInterpretation
         guard next != previewInterpretation else { return }
@@ -587,6 +691,41 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         if modeStateMachine.mode.showsPreview {
             refreshActivePreview(forceFullRefresh: true)
         }
+    }
+
+    public func syncPreviewMediaContext() {
+        let docDir = (document as? SuttoDocument)?.fileURL?.deletingLastPathComponent()
+        let remoteEnabled = preferencesStore.load().loadRemoteMediaEnabled
+        markdownPreview.updateMediaContext(
+            documentDirectory: docDir,
+            allowedDroppedURLs: allowedDroppedMediaURLs,
+            loadRemoteMediaEnabled: remoteEnabled
+        )
+    }
+
+    public func handleMediaDropped(_ urls: [URL], insertionIndex: Int? = nil) {
+        guard !urls.isEmpty else { return }
+        for url in urls {
+            let canonical = url.resolvingSymlinksInPath().standardizedFileURL
+            allowedDroppedMediaURLs.insert(canonical)
+        }
+        let docURL = (document as? SuttoDocument)?.fileURL
+        let snippet = MediaAttachmentPolicy.markdownSnippet(for: urls, relativeTo: docURL)
+        guard !snippet.isEmpty else { return }
+
+        syncPreviewMediaContext()
+
+        let currentNS = textView.string as NSString
+        let targetIndex = min(insertionIndex ?? textView.selectedRange().location, currentNS.length)
+        var wrapped = snippet
+        if targetIndex > 0 && currentNS.character(at: targetIndex - 1) != 0x0A {
+            wrapped = "\n" + wrapped
+        }
+        if targetIndex < currentNS.length && currentNS.character(at: targetIndex) != 0x0A {
+            wrapped += "\n"
+        }
+        textView.insertText(wrapped, replacementRange: NSRange(location: targetIndex, length: 0))
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
     }
 
     public override func showWindow(_ sender: Any?) {
@@ -729,20 +868,28 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         let appearance = window?.effectiveAppearance ?? NSApp.effectiveAppearance
         appearance.performAsCurrentDrawingAppearance {
             previewHostView.layer?.backgroundColor = SuttoTheme.canvasBackground.cgColor
-            dropOverlayView.layer?.borderColor = SuttoTheme.accentTint.withAlphaComponent(0.65).cgColor
-            dropOverlayView.layer?.backgroundColor = SuttoTheme.accentTint.withAlphaComponent(0.06).cgColor
         }
+        dropOverlayView.updateAppearanceColors()
         meltingHeaderView.updateAppearanceColors()
         modeControl.refreshAccessibilityTheme()
-        splitView.needsDisplay = true
+        splitView.refreshDividerColors()
     }
 
-    private func setDropHighlightVisible(_ visible: Bool) {
+    private var activeDropIntent: EditorDropIntent?
+
+    private func setDropIntent(_ intent: EditorDropIntent?) {
+        guard intent != activeDropIntent else { return }
+        activeDropIntent = intent
+        if let intent {
+            dropOverlayView.updateIntent(intent)
+        }
+        let visible = (intent != nil)
         if let parentBounds = dropOverlayView.superview?.bounds {
             dropOverlayView.frame = parentBounds.insetBy(dx: 8, dy: 8)
         }
+        let duration: CFTimeInterval = SuttoTheme.shouldReduceMotion ? 0.0 : (visible ? 0.14 : 0.12)
         CATransaction.begin()
-        CATransaction.setAnimationDuration(visible ? 0.16 : 0.14)
+        CATransaction.setAnimationDuration(duration)
         CATransaction.setAnimationTimingFunction(SuttoTheme.easeOutTimingFunction)
         dropOverlayView.layer?.opacity = visible ? 1.0 : 0.0
         CATransaction.commit()
@@ -872,10 +1019,9 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
                 readView = PlainTextReadView(frame: previewHostView.bounds)
                 readView.autoresizingMask = [.width, .height]
                 plainTextReadView = readView
-                plainTextScrollObserver = NotificationCenter.default.addObserver(
+                observerBag.addObserver(
                     forName: NSView.boundsDidChangeNotification,
-                    object: readView.contentView,
-                    queue: .main
+                    object: readView.contentView
                 ) { [weak self] _ in
                     MainActor.assumeIsolated {
                         self?.updateMeltingHeaderOpacity()

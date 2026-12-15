@@ -1,5 +1,6 @@
 /* App Menu */
 "menu.app.about" = "Sutto について";
+"menu.app.settings" = "設定…";
 "menu.app.checkForUpdates" = "アップデートを確認…";
 "menu.app.autoCheckUpdates" = "アップデートを自動的に確認";
 "menu.app.hide" = "Sutto を隠す";
@@ -73,3 +74,33 @@
 "alert.writeFailed.intact" = "%@\n\n元のファイルと編集中の内容は変更されていません。別の場所に保存できます。";
 "preview.copyCode" = "コードをコピー";
 "preview.copyHeadingLink" = "見出しリンクをコピー";
+
+/* Settings */
+"settings.window.title" = "設定";
+"settings.section.appearance" = "外観";
+"settings.appearance.label" = "外観モード";
+"settings.appearance.system" = "システム";
+"settings.appearance.light" = "ライト";
+"settings.appearance.dark" = "ダーク";
+"settings.section.editing" = "編集と保存";
+"settings.autosave.title" = "保存済みファイルの変更を自動保存";
+"settings.autosave.caption" = "名称未設定の文書は、最初に ⌘S で保存するまで自動保存されません。";
+"settings.section.preview" = "プレビュー";
+"settings.preview.remoteMedia" = "リモートの HTTPS 画像・動画を表示";
+"settings.preview.remoteMediaCaption" = "文書フォルダ内やこのセッションでドロップしたローカル素材は、読み取り可能な場合にローカル表示されます。";
+"settings.section.updates" = "ソフトウェアアップデート";
+"settings.updates.autoCheck" = "アップデートを自動的に確認";
+"settings.updates.autoDownload" = "アップデートを自動的にダウンロードしてインストール";
+"settings.updates.checkNow" = "今すぐ確認…";
+"settings.updates.unconfigured" = "自動アップデートは署名済みリリースビルドで有効になります。";
+"settings.updates.version" = "バージョン %@";
+
+/* Drag & Drop Intent */
+"drop.openFile" = "ファイルを開く";
+"drop.openFiles" = "%d 個のファイルを開く";
+"drop.insertImage" = "画像を挿入";
+"drop.insertImages" = "%d 枚の画像を挿入";
+"drop.attachVideo" = "動画を添付";
+"drop.attachVideos" = "%d 本の動画を添付";
+"drop.insertMedia" = "%d 件のメディアを挿入";
+"drop.insertMediaAndOpenFiles" = "メディア %d 件を挿入・ファイル %d 件を開く";
