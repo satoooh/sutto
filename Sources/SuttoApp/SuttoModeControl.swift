@@ -27,6 +27,14 @@ private final class ModeSegmentAccessibilityElement: NSAccessibilityElement {
         }
     }
 
+    override func accessibilityHelp() -> String? {
+        let owner = self.owner
+        let idx = self.index
+        return MainActor.assumeIsolated {
+            owner?.accessibilityHelp(forSegment: idx)
+        }
+    }
+
     override func accessibilityValue() -> Any? {
         let owner = self.owner
         let idx = self.index
@@ -55,20 +63,26 @@ private final class ModeSegmentAccessibilityElement: NSAccessibilityElement {
 }
 
 /// Tactile macOS capsule mode switcher built with Emil Kowalski's interaction rules:
+/// - Optically balanced SF Symbol triad shifting from outline -> filled/semibold when active.
 /// - Pointer clicks: subtle scale(0.965) press feedback + interruptible 180ms ease-out pill glide.
 /// - Keyboard shortcuts (⌘R / ⇧⌘R): 0ms instant state snap (never animate high-frequency keyboard actions).
+/// - Origin-aware keycap tooltip with 420ms initial delay and 0ms instant handoff between adjacent segments.
 /// - Full VoiceOver radio-group accessibility and Full Keyboard Access support.
 /// - Respects macOS Reduce Motion.
 @MainActor
 public final class SuttoModeControl: NSView {
     public struct SegmentSpec {
         let title: String
-        let symbolName: String
+        let inactiveSymbolName: String
+        let activeSymbolName: String
+        let shortcutHint: String
         let accessibilityTitle: String
     }
 
     /// Returns true if the mode transition was accepted by the state machine.
     public var onSelectSegment: ((Int) -> Bool)?
+    /// Returns the active shortcut badge for hovering a segment given the current mode (or nil if no single-key transition).
+    public var shortcutHintProvider: ((Int) -> String?)?
     public private(set) var selectedSegment: Int = 0
 
     private let specs: [SegmentSpec]
@@ -76,6 +90,7 @@ public final class SuttoModeControl: NSView {
     private var segmentRects: [NSRect] = []
     private var hoveredSegment: Int?
     private var pressedSegment: Int?
+    private var suppressedTooltipSegment: Int?
 
     private let trackLayer = CALayer()
     private let hoverLayer = CALayer()
@@ -85,14 +100,16 @@ public final class SuttoModeControl: NSView {
     private var labelLayers: [CATextLayer] = []
     private var trackingArea: NSTrackingArea?
     private var accessibilityItems: [ModeSegmentAccessibilityElement] = []
+    private let tooltipPopover = SuttoTooltipPopover()
 
     private var cachedIconThemeIsDark: Bool?
     private var cachedIconSelectedSegment: Int?
+    private var cachedIconScale: CGFloat?
 
     private let trackPadding: CGFloat = 2.0
     private let preferredHeight: CGFloat = 24.0
     private let horizontalTextPadding: CGFloat = 9.0
-    private let iconSize: CGFloat = 12.0
+    private let iconSize: CGFloat = 12.5
     private let iconTextGap: CGFloat = 4.5
 
     public init(specs: [SegmentSpec]) {
@@ -111,6 +128,13 @@ public final class SuttoModeControl: NSView {
     @available(*, unavailable)
     public required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            tooltipPopover.teardown()
+        }
+        super.viewWillMove(toWindow: newWindow)
     }
 
     public override var intrinsicContentSize: NSSize {
@@ -152,6 +176,14 @@ public final class SuttoModeControl: NSView {
         return specs[index].accessibilityTitle
     }
 
+    fileprivate func accessibilityHelp(forSegment index: Int) -> String? {
+        guard index >= 0, index < specs.count else { return nil }
+        if let hint = shortcutHintProvider?(index), !hint.isEmpty {
+            return hint
+        }
+        return specs[index].shortcutHint.isEmpty ? nil : specs[index].shortcutHint
+    }
+
     fileprivate func accessibilityScreenFrame(forSegment index: Int) -> NSRect {
         guard index >= 0, index < segmentRects.count, window != nil else { return .zero }
         return NSAccessibility.screenRect(fromView: self, rect: segmentRects[index])
@@ -161,10 +193,17 @@ public final class SuttoModeControl: NSView {
         triggerSelection(index, animated: false)
     }
 
+    public func dismissTooltipImmediately() {
+        tooltipPopover.hide(immediate: true)
+    }
+
     public func setSelectedSegment(_ index: Int, animated: Bool) {
         guard index >= 0, index < specs.count else { return }
         let changed = (index != selectedSegment)
         selectedSegment = index
+        if !animated {
+            tooltipPopover.hide(immediate: true)
+        }
         let shouldAnimate = animated && changed && !SuttoTheme.shouldReduceMotion
         updatePillPosition(animated: shouldAnimate)
         updateSegmentColors(animated: shouldAnimate)
@@ -235,7 +274,7 @@ public final class SuttoModeControl: NSView {
         let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         segmentWidths = specs.map { spec in
             let textSize = (spec.title as NSString).size(withAttributes: [.font: font])
-            return max(62, ceil(horizontalTextPadding * 2 + iconSize + iconTextGap + textSize.width))
+            return max(64, ceil(horizontalTextPadding * 2 + iconSize + iconTextGap + textSize.width))
         }
     }
 
@@ -300,7 +339,7 @@ public final class SuttoModeControl: NSView {
             labelLayers[i].contentsScale = scale
             iconLayers[i].contentsScale = scale
         }
-        cachedIconThemeIsDark = nil
+        cachedIconScale = nil
         updateAppearanceColors()
     }
 
@@ -342,11 +381,13 @@ public final class SuttoModeControl: NSView {
 
     private func updateSegmentColors(animated: Bool) {
         let isDark = effectiveAppearance.isDarkAppearance
-        if cachedIconThemeIsDark == isDark && cachedIconSelectedSegment == selectedSegment {
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        if cachedIconThemeIsDark == isDark && cachedIconSelectedSegment == selectedSegment && cachedIconScale == scale {
             return
         }
         cachedIconThemeIsDark = isDark
         cachedIconSelectedSegment = selectedSegment
+        cachedIconScale = scale
 
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let activeColor = SuttoTheme.primaryInk
@@ -360,30 +401,69 @@ public final class SuttoModeControl: NSView {
                 CATransaction.setDisableActions(true)
             }
 
-            let symbolConfig = NSImage.SymbolConfiguration(pointSize: 11.0, weight: .medium)
+            let inactiveConfig = NSImage.SymbolConfiguration(pointSize: 11.0, weight: .regular)
+            let activeConfig = NSImage.SymbolConfiguration(pointSize: 11.0, weight: .semibold)
+
             for i in 0..<specs.count {
                 let isSelected = (i == selectedSegment)
                 let color = isSelected ? activeColor : inactiveColor
+                let symName = isSelected ? specs[i].activeSymbolName : specs[i].inactiveSymbolName
+                let symConfig = isSelected ? activeConfig : inactiveConfig
+
                 labelLayers[i].foregroundColor = color.cgColor
-                if let img = NSImage(systemSymbolName: specs[i].symbolName, accessibilityDescription: specs[i].accessibilityTitle)?
-                    .withSymbolConfiguration(symbolConfig)
+                if let img = NSImage(systemSymbolName: symName, accessibilityDescription: specs[i].accessibilityTitle)?
+                    .withSymbolConfiguration(symConfig)
                 {
-                    iconLayers[i].contents = tintedCGImage(from: img, color: color)
+                    iconLayers[i].contents = tintedCGImage(from: img, color: color, scale: scale)
                 }
             }
             CATransaction.commit()
         }
     }
 
-    private func tintedCGImage(from image: NSImage, color: NSColor) -> CGImage? {
-        let size = NSSize(width: iconSize, height: iconSize)
-        let rendered = NSImage(size: size, flipped: false) { rect in
-            image.draw(in: rect)
-            color.set()
-            rect.fill(using: .sourceAtop)
-            return true
+    private func tintedCGImage(from image: NSImage, color: NSColor, scale: CGFloat) -> CGImage? {
+        let px = max(16, Int(ceil(iconSize * scale)))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: px,
+            pixelsHigh: px,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return nil
         }
-        return rendered.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        rep.size = NSSize(width: iconSize, height: iconSize)
+        NSGraphicsContext.saveGraphicsState()
+        guard let ctx = NSGraphicsContext(bitmapImageRep: rep) else {
+            NSGraphicsContext.restoreGraphicsState()
+            return nil
+        }
+        NSGraphicsContext.current = ctx
+        ctx.imageInterpolation = .high
+        let drawRect: NSRect
+        if image.size.width > 0 && image.size.height > 0 {
+            let ratio = min(iconSize / image.size.width, iconSize / image.size.height)
+            let fitW = image.size.width * ratio
+            let fitH = image.size.height * ratio
+            drawRect = NSRect(
+                x: (iconSize - fitW) * 0.5,
+                y: (iconSize - fitH) * 0.5,
+                width: fitW,
+                height: fitH
+            )
+        } else {
+            drawRect = NSRect(origin: .zero, size: rep.size)
+        }
+        image.draw(in: drawRect)
+        color.set()
+        drawRect.fill(using: .sourceAtop)
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.cgImage
     }
 
     private func updatePillPosition(animated: Bool) {
@@ -431,6 +511,34 @@ public final class SuttoModeControl: NSView {
         }
     }
 
+    private func updateTooltipForHoveredSegment() {
+        guard let idx = hoveredSegment,
+              idx >= 0, idx < specs.count,
+              idx < segmentRects.count,
+              suppressedTooltipSegment != idx,
+              let win = window,
+              NSApp.isActive,
+              (win.isKeyWindow || win.styleMask.contains(.fullScreen))
+        else {
+            tooltipPopover.hide(immediate: false)
+            return
+        }
+        let spec = specs[idx]
+        let shortcut = shortcutHintProvider?(idx) ?? (spec.shortcutHint.isEmpty ? nil : spec.shortcutHint)
+        tooltipPopover.show(
+            title: spec.title,
+            shortcut: shortcut,
+            anchorRectProvider: { [weak self] in
+                guard let self, idx < self.segmentRects.count, let currentWin = self.window else {
+                    return nil
+                }
+                let rectInWin = self.convert(self.segmentRects[idx], to: nil)
+                return currentWin.convertToScreen(rectInWin)
+            },
+            parentWindow: win
+        )
+    }
+
     private func applyPressScale(segment: Int?, pressed: Bool) {
         guard let idx = segment, idx < segmentContentLayers.count else { return }
         let content = segmentContentLayers[idx]
@@ -452,6 +560,7 @@ public final class SuttoModeControl: NSView {
     }
 
     public override func keyDown(with event: NSEvent) {
+        tooltipPopover.hide(immediate: true)
         switch event.keyCode {
         case 123: // Left arrow
             _ = triggerSelection(max(0, selectedSegment - 1), animated: false)
@@ -467,20 +576,28 @@ public final class SuttoModeControl: NSView {
     public override func mouseMoved(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
         let idx = segmentIndex(at: pt)
+        if idx != suppressedTooltipSegment {
+            suppressedTooltipSegment = nil
+        }
         if idx != hoveredSegment {
             hoveredSegment = idx
             updateHoverIndicator()
+            updateTooltipForHoveredSegment()
         }
     }
 
     public override func mouseExited(with event: NSEvent) {
         hoveredSegment = nil
+        suppressedTooltipSegment = nil
         updateHoverIndicator()
+        tooltipPopover.hide(immediate: false)
     }
 
     public override func mouseDown(with event: NSEvent) {
+        tooltipPopover.hide(immediate: true)
         let pt = convert(event.locationInWindow, from: nil)
         guard let idx = segmentIndex(at: pt) else { return }
+        suppressedTooltipSegment = idx
         pressedSegment = idx
         applyPressScale(segment: idx, pressed: true)
         defer {

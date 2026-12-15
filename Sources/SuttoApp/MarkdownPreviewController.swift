@@ -185,12 +185,14 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let lang = Locale.preferredLanguages.first ?? "en"
         let copyLabel = L10n.tr("preview.copyCode", fallback: "Copy code")
+        let copyHeadingLabel = L10n.tr("preview.copyHeadingLink", fallback: "Copy heading link")
         let shellHTML = PreviewShellHTML.makeShell(
             nonce: nonce,
             isDark: isDark,
             zoomScale: zoomScale,
             languageCode: lang,
-            copyCodeLabel: copyLabel
+            copyCodeLabel: copyLabel,
+            copyHeadingLabel: copyHeadingLabel
         )
         let baseURL = URL(string: "\(PreviewSecurityPolicy.assetScheme)://app/")
         wv.loadHTMLString(shellHTML, baseURL: baseURL)

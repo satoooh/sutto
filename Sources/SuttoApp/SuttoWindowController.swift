@@ -15,10 +15,71 @@ private enum PipelineCommand: Sendable {
 }
 
 private final class SuttoSplitView: NSSplitView {
+    private var isDividerHovered = false
+    private var dividerTrackingArea: NSTrackingArea?
+
     override var dividerThickness: CGFloat { 1.0 }
 
     override var dividerColor: NSColor {
-        SuttoTheme.hairlineSeparator
+        isDividerHovered ? SuttoTheme.accentTint.withAlphaComponent(0.55) : SuttoTheme.hairlineSeparator
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = dividerTrackingArea {
+            removeTrackingArea(existing)
+            dividerTrackingArea = nil
+        }
+        let bothVisible = arrangedSubviews.count == 2
+            && !arrangedSubviews[0].isHidden
+            && !arrangedSubviews[1].isHidden
+        guard bothVisible else {
+            if isDividerHovered {
+                isDividerHovered = false
+                needsDisplay = true
+            }
+            return
+        }
+        let divX = arrangedSubviews[0].frame.maxX
+        let hitRect = NSRect(x: max(0, divX - 4), y: 0, width: 9, height: bounds.height)
+        let area = NSTrackingArea(
+            rect: hitRect,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        dividerTrackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isDividerHovered = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isDividerHovered = false
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let bothVisible = arrangedSubviews.count == 2
+            && !arrangedSubviews[0].isHidden
+            && !arrangedSubviews[1].isHidden
+        if event.clickCount == 2, bothVisible {
+            let pt = convert(event.locationInWindow, from: nil)
+            let divX = arrangedSubviews[0].frame.maxX
+            if abs(pt.x - divX) <= 6 {
+                let half = floor(bounds.width * 0.5)
+                if half > 100 {
+                    setPosition(half, ofDividerAt: 0)
+                    updateTrackingAreas()
+                    return
+                }
+            }
+        }
+        super.mouseDown(with: event)
+        updateTrackingAreas()
     }
 }
 
@@ -132,17 +193,23 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         let modeControl = SuttoModeControl(specs: [
             .init(
                 title: L10n.tr("toolbar.mode.edit", fallback: "Edit"),
-                symbolName: "pencil",
+                inactiveSymbolName: "square.and.pencil",
+                activeSymbolName: "square.and.pencil",
+                shortcutHint: "⌘R",
                 accessibilityTitle: L10n.tr("toolbar.mode.edit", fallback: "Edit")
             ),
             .init(
                 title: L10n.tr("toolbar.mode.split", fallback: "Split"),
-                symbolName: "rectangle.split.2x1",
+                inactiveSymbolName: "rectangle.split.2x1",
+                activeSymbolName: "rectangle.split.2x1.fill",
+                shortcutHint: "⇧⌘R",
                 accessibilityTitle: L10n.tr("toolbar.mode.split", fallback: "Split")
             ),
             .init(
                 title: L10n.tr("toolbar.mode.preview", fallback: "Preview"),
-                symbolName: "book",
+                inactiveSymbolName: "doc.richtext",
+                activeSymbolName: "doc.richtext.fill",
+                shortcutHint: "⌘R",
                 accessibilityTitle: L10n.tr("toolbar.mode.preview", fallback: "Preview")
             )
         ])
@@ -168,6 +235,19 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         splitView.delegate = self
         modeControl.onSelectSegment = { [weak self] index in
             self?.modeSegmentChanged(index) ?? false
+        }
+        modeControl.shortcutHintProvider = { [weak self] index in
+            guard let self else { return nil }
+            switch (self.modeStateMachine.mode, index) {
+            case (.editor, 1), (.preview, 1), (.split, 1):
+                return "⇧⌘R"
+            case (.editor, 2), (.split, 2):
+                return "⌘R"
+            case (.preview, 0):
+                return "⌘R"
+            default:
+                return nil
+            }
         }
 
         let toolbar = NSToolbar(identifier: "SuttoMinimalToolbar")
@@ -319,7 +399,12 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         (document as? NSDocument)?.undoManager
     }
 
+    public func windowDidResignKey(_ notification: Notification) {
+        modeControl.dismissTooltipImmediately()
+    }
+
     public func windowWillClose(_ notification: Notification) {
+        modeControl.dismissTooltipImmediately()
         textView.onEditDelta = nil
         markdownPreview.cleanupOnClose()
         commandContinuation.yield(.deactivate)
@@ -670,7 +755,6 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         let item = NSToolbarItem(itemIdentifier: itemIdentifier)
         item.view = modeControl
         item.label = L10n.tr("toolbar.mode.label", fallback: "View Mode")
-        item.toolTip = L10n.tr("toolbar.mode.tooltip", fallback: "Switch between Edit, Split (⇧⌘R), and Preview (⌘R)")
         return item
     }
 
@@ -688,5 +772,9 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         ofSubviewAt dividerIndex: Int
     ) -> CGFloat {
         min(proposedMaximumPosition, splitView.bounds.width - 220)
+    }
+
+    public func splitViewDidResizeSubviews(_ notification: Notification) {
+        splitView.updateTrackingAreas()
     }
 }

@@ -51,7 +51,6 @@
 "toolbar.mode.split" = "Split";
 "toolbar.mode.preview" = "Preview";
 "toolbar.mode.label" = "View Mode";
-"toolbar.mode.tooltip" = "Switch between Edit, Split (⇧⌘R), and Preview (⌘R)";
 
 /* Document & Save Panel */
 "doc.untitled" = "Untitled";
@@ -71,3 +70,4 @@
 "alert.writeFailed.relocated" = "%@\n\nYour current edits remain in the editor. The original file was moved to:\n%@";
 "alert.writeFailed.intact" = "%@\n\nYour original file and current edits were not modified. You can save to a different location.";
 "preview.copyCode" = "Copy code";
+"preview.copyHeadingLink" = "Copy heading link";

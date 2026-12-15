@@ -349,20 +349,13 @@ enum BenchAndCaptureRunner {
         let showcaseMarkdown = """
         # Sutto（スッと）
 
-        **開いて、すぐ書く。ひと押しで読む。**
-
-        Apple Silicon Mac 向けのネイティブ Markdown・プレーンテキストエディタ。TextKit 2 と MD4C で、最初の一文字からプレビューまで待たせません。
+        **開いて、すぐ書く。ひと押しで読む。** — [GitHub Releases](https://github.com/satoooh/sutto/releases)
 
         > [!TIP]
         > `⌘R` で編集とプレビューを往復、`⇧⌘R` で左右分割に切替。IME 変換や選択範囲、Undo 履歴を保ちます。
 
-        ## モードとアーキテクチャ
-
-        | モード | 操作 | 特徴 |
-        | :--- | :---: | :--- |
-        | 編集 | 起動時 | TextKit 2 ネイティブ、WebView 未生成 |
-        | 分割 | `⇧⌘R` | 差分 DOM パッチ + スクロール追従 |
-        | プレビュー | `⌘R` | 全角約40字の中央カラムで快適に読む |
+        - [x] TextKit 2 ネイティブ編集・UTF-8 BOM / 改行の完全保持
+        - [x] MD4C 差分解析 + ローカルオフライン拡張（Alerts / KaTeX / Mermaid）
 
         ```mermaid
         flowchart LR
@@ -371,11 +364,16 @@ enum BenchAndCaptureRunner {
             C --> D["プレビュー"]
         ```
 
-        60 Hz 環境の入力フレーム予算は $T_{\\text{frame}} = \\frac{1000}{60} \\approx 16.7\\text{ ms}$。
+        60 Hz の入力予算は $T_{\\text{frame}} = \\frac{1000}{60} \\approx 16.7\\text{ ms}$。
 
         $$
         \\Delta t_{\\text{p95}} = \\text{percentile}_{95}\\bigl(t_{\\text{draw}} - t_{\\text{input}}\\bigr) \\le T_{\\text{frame}}
         $$
+
+        ```swift
+        let doc = MarkdownRenderer.render(source, settings: .defaults)
+        let patch = BlockDiffer.diff(old: previous.blocks, new: doc.blocks)
+        ```
         """
 
         Task { @MainActor in

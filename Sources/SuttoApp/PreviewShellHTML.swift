@@ -2,25 +2,29 @@ import Foundation
 import SuttoCore
 
 public enum PreviewShellHTML {
+    private static func jsonStringLiteral(_ value: String, fallback: String) -> String {
+        if let data = try? JSONSerialization.data(withJSONObject: [value]),
+           let arr = String(data: data, encoding: .utf8),
+           arr.count >= 2
+        {
+            return String(arr.dropFirst().dropLast())
+        }
+        return fallback
+    }
+
     public static func makeShell(
         nonce: String,
         isDark: Bool,
         zoomScale: Double,
         languageCode: String = "ja",
-        copyCodeLabel: String = "Copy code"
+        copyCodeLabel: String = "Copy code",
+        copyHeadingLabel: String = "Copy heading link"
     ) -> String {
         let csp = PreviewSecurityPolicy.contentSecurityPolicy(nonce: nonce)
         let theme = isDark ? "dark" : "light"
         let safeLang = languageCode.lowercased().hasPrefix("ja") ? "ja" : "en"
-        let encodedCopyLabel: String
-        if let data = try? JSONSerialization.data(withJSONObject: [copyCodeLabel]),
-           let arr = String(data: data, encoding: .utf8),
-           arr.count >= 2
-        {
-            encodedCopyLabel = String(arr.dropFirst().dropLast())
-        } else {
-            encodedCopyLabel = "\"Copy code\""
-        }
+        let encodedCopyLabel = jsonStringLiteral(copyCodeLabel, fallback: "\"Copy code\"")
+        let encodedCopyHeadingLabel = jsonStringLiteral(copyHeadingLabel, fallback: "\"Copy heading link\"")
         return """
         <!DOCTYPE html>
         <html lang="\(safeLang)" data-theme="\(theme)">
@@ -42,6 +46,7 @@ public enum PreviewShellHTML {
             --quote-border: rgba(15, 23, 42, 0.18);
             --link: #0969da;
             --link-hover-bg: rgba(9, 105, 218, 0.07);
+            --checkbox-tick: #ffffff;
             --alert-note: #0969da;
             --alert-tip: #1a7f37;
             --alert-important: #8250df;
@@ -63,6 +68,7 @@ public enum PreviewShellHTML {
             --quote-border: rgba(255, 255, 255, 0.20);
             --link: #58a6ff;
             --link-hover-bg: rgba(88, 166, 255, 0.11);
+            --checkbox-tick: #111317;
             --alert-note: #58a6ff;
             --alert-tip: #3fb950;
             --alert-important: #a371f7;
@@ -95,6 +101,7 @@ public enum PreviewShellHTML {
         .sutto-block > :last-child { margin-bottom: 0; }
         .sutto-block { margin: 0 0 1.05em 0; }
         h1, h2, h3, h4, h5, h6 {
+            position: relative;
             line-height: 1.32;
             font-weight: 650;
             font-feature-settings: "palt" 1;
@@ -112,6 +119,51 @@ public enum PreviewShellHTML {
         .sutto-anchor-flash {
             background-color: var(--link-hover-bg);
         }
+        .sutto-heading-anchor {
+            position: absolute;
+            left: -26px;
+            top: 0.14em;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 22px;
+            height: 22px;
+            padding: 0;
+            border: none;
+            border-radius: 5px;
+            background: transparent;
+            color: var(--muted);
+            cursor: pointer;
+            opacity: 0;
+            transform: scale(0.95);
+            transition: opacity 150ms var(--ease-out), transform 150ms var(--ease-out), background-color 140ms ease, color 140ms ease;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        @media (hover: hover) and (pointer: fine) {
+            :is(h1, h2, h3, h4, h5, h6):hover > .sutto-heading-anchor,
+            .sutto-heading-anchor:focus-visible {
+                opacity: 0.68;
+                transform: scale(1);
+            }
+            :is(h1, h2, h3, h4, h5, h6):hover > .sutto-heading-anchor:hover,
+            .sutto-heading-anchor:hover {
+                opacity: 1;
+                background: var(--surface-hover);
+                color: var(--fg);
+            }
+        }
+        :is(h1, h2, h3, h4, h5, h6):hover > .sutto-heading-anchor:active,
+        .sutto-heading-anchor:active {
+            transform: scale(0.94);
+            transition: transform 110ms var(--ease-out);
+        }
+        :is(h1, h2, h3, h4, h5, h6) > .sutto-heading-anchor[data-copied="true"],
+        .sutto-heading-anchor[data-copied="true"] {
+            opacity: 1;
+            transform: scale(1);
+            color: var(--alert-tip);
+        }
         p { margin: 0; }
         a {
             color: var(--link);
@@ -122,9 +174,22 @@ public enum PreviewShellHTML {
             border-radius: 3px;
             transition: color 140ms ease, text-decoration-color 140ms var(--ease-out), opacity 120ms ease;
         }
+        .sutto-ext-icon {
+            display: inline-block;
+            width: 0.72em;
+            height: 0.72em;
+            margin-left: 0.16em;
+            vertical-align: 0.04em;
+            opacity: 0.52;
+            transition: transform 150ms var(--ease-out), opacity 150ms ease;
+        }
         @media (hover: hover) and (pointer: fine) {
             a:hover {
                 text-decoration-color: currentColor;
+            }
+            a:hover .sutto-ext-icon {
+                opacity: 0.95;
+                transform: translate(1.2px, -1.2px);
             }
         }
         a:active {
@@ -142,11 +207,14 @@ public enum PreviewShellHTML {
         .sutto-code-wrap {
             position: relative;
         }
+        .sutto-code-wrap.has-lang pre {
+            padding-top: 30px;
+        }
         pre {
             position: relative;
             background: var(--code-bg);
             border: 1px solid var(--border);
-            padding: 13px 16px;
+            padding: 13px 44px 13px 16px;
             border-radius: 9px;
             overflow-x: auto;
             line-height: 1.56;
@@ -157,6 +225,33 @@ public enum PreviewShellHTML {
             border: none;
             padding: 0;
             font-size: 0.85em;
+        }
+        .sutto-code-wrap[data-lang]::before {
+            content: attr(data-lang);
+            position: absolute;
+            top: 9px;
+            right: 12px;
+            z-index: 1;
+            max-width: 140px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, monospace;
+            font-size: 10.5px;
+            font-weight: 550;
+            letter-spacing: 0.05em;
+            text-transform: uppercase;
+            color: var(--muted);
+            opacity: 0.65;
+            pointer-events: none;
+            user-select: none;
+            -webkit-user-select: none;
+            transition: opacity 150ms var(--ease-out), filter 150ms var(--ease-out);
+        }
+        .sutto-code-wrap[data-copied="true"]::before,
+        .sutto-code-wrap:focus-within::before {
+            opacity: 0;
+            filter: blur(1.5px);
         }
         .sutto-copy-btn {
             position: absolute;
@@ -175,17 +270,27 @@ public enum PreviewShellHTML {
             color: var(--muted);
             cursor: pointer;
             opacity: 0;
-            transform: scale(0.96);
-            transition: opacity 150ms var(--ease-out), transform 150ms var(--ease-out), background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+            transform: scale(0.95);
+            filter: blur(1.5px);
+            transition: opacity 150ms var(--ease-out), transform 150ms var(--ease-out), filter 150ms var(--ease-out), background-color 140ms ease, color 140ms ease, border-color 140ms ease;
             user-select: none;
             -webkit-user-select: none;
         }
+        .sutto-copy-btn:focus-visible,
+        .sutto-copy-btn[data-copied="true"] {
+            opacity: 1;
+            transform: scale(1);
+            filter: blur(0px);
+        }
         @media (hover: hover) and (pointer: fine) {
-            .sutto-code-wrap:hover .sutto-copy-btn,
-            .sutto-copy-btn:focus-visible,
-            .sutto-copy-btn[data-copied="true"] {
+            .sutto-code-wrap:hover::before {
+                opacity: 0;
+                filter: blur(1.5px);
+            }
+            .sutto-code-wrap:hover .sutto-copy-btn {
                 opacity: 1;
                 transform: scale(1);
+                filter: blur(0px);
             }
             .sutto-copy-btn:hover {
                 background: var(--surface-hover);
@@ -215,12 +320,14 @@ public enum PreviewShellHTML {
             transform: scale(0.90);
             filter: blur(2px);
         }
-        .sutto-copy-btn[data-copied="true"] .sutto-copy-icon--copy {
+        .sutto-copy-btn[data-copied="true"] .sutto-copy-icon--copy,
+        .sutto-heading-anchor[data-copied="true"] .sutto-copy-icon--copy {
             opacity: 0;
             transform: scale(0.90);
             filter: blur(2px);
         }
-        .sutto-copy-btn[data-copied="true"] .sutto-copy-icon--check {
+        .sutto-copy-btn[data-copied="true"] .sutto-copy-icon--check,
+        .sutto-heading-anchor[data-copied="true"] .sutto-copy-icon--check {
             opacity: 1;
             transform: scale(1);
             filter: blur(0px);
@@ -234,11 +341,35 @@ public enum PreviewShellHTML {
         blockquote > p + p { margin-top: 0.65em; }
         ul, ol { margin: 0; padding-left: 1.55em; }
         li + li { margin-top: 0.28em; }
-        li.task-list-item { list-style: none; margin-left: -1.35em; }
+        li.task-list-item { list-style: none; margin-left: -1.45em; }
         li.task-list-item input[type="checkbox"] {
-            margin-right: 0.48em;
-            vertical-align: -1.5px;
-            accent-color: var(--link);
+            -webkit-appearance: none;
+            appearance: none;
+            position: relative;
+            display: inline-block;
+            width: 0.96em;
+            height: 0.96em;
+            margin: 0 0.52em 0 0;
+            vertical-align: -0.14em;
+            border: 1.4px solid var(--muted);
+            border-radius: 4px;
+            background: var(--bg);
+            opacity: 1;
+        }
+        li.task-list-item input[type="checkbox"]:checked {
+            background: var(--link);
+            border-color: var(--link);
+        }
+        li.task-list-item input[type="checkbox"]:checked::after {
+            content: "";
+            position: absolute;
+            left: 0.28em;
+            top: 0.10em;
+            width: 0.26em;
+            height: 0.50em;
+            border: solid var(--checkbox-tick);
+            border-width: 0 1.7px 1.7px 0;
+            transform: rotate(45deg);
         }
         hr { border: none; border-top: 1px solid var(--border); margin: 1.6em 0; }
         .sutto-table-wrap {
@@ -286,11 +417,15 @@ public enum PreviewShellHTML {
             max-width: 100%;
         }
         .sutto-image-badge {
-            font-size: 0.76em;
-            font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.04em;
-            color: var(--fg);
+            display: inline-flex;
+            align-items: center;
+            color: var(--muted);
+            flex-shrink: 0;
+        }
+        .sutto-image-icon {
+            width: 14px;
+            height: 14px;
+            vertical-align: -2px;
         }
         .sutto-image-alt { color: var(--fg); }
         .sutto-image-src {
@@ -373,12 +508,19 @@ public enum PreviewShellHTML {
         @media (prefers-reduced-motion: reduce) {
             .sutto-copy-btn,
             .sutto-copy-icon,
+            .sutto-code-wrap[data-lang]::before,
+            .sutto-heading-anchor,
+            .sutto-ext-icon,
             h1, h2, h3, h4, h5, h6 {
                 transition-property: opacity, color, background-color, border-color;
             }
             .sutto-copy-btn,
             .sutto-copy-btn:active,
-            .sutto-copy-icon {
+            .sutto-copy-icon,
+            .sutto-code-wrap[data-lang]::before,
+            .sutto-heading-anchor,
+            .sutto-heading-anchor:active,
+            .sutto-ext-icon {
                 transform: none !important;
                 filter: none !important;
             }
@@ -400,8 +542,12 @@ public enum PreviewShellHTML {
             };
 
             const COPY_LABEL = \(encodedCopyLabel);
+            const COPY_HEADING_LABEL = \(encodedCopyHeadingLabel);
             const COPY_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>';
             const CHECK_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.25 8.5 6.5 11.75 12.75 4.5"/></svg>';
+            const LINK_SVG = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.75 9.25 9.25 6.75"/><path d="M9 10.75 7.5 12.25a2.5 2.5 0 0 1-3.54-3.54L5.46 7.21"/><path d="M7 5.25 8.5 3.75a2.5 2.5 0 0 1 3.54 3.54l-1.5 1.5"/></svg>';
+            const EXT_ARROW_SVG = '<svg class="sutto-ext-icon" aria-hidden="true" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 8.5 3.5"/><path d="M4.25 3.5H8.5v4.25"/></svg>';
+            const IMAGE_ICON_SVG = '<svg class="sutto-image-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.75" width="12" height="10.5" rx="2"/><circle cx="5.75" cy="6.25" r="1"/><path d="m2.5 11.25 3.25-3 2.5 2.25 2.25-2 3 2.75"/></svg>';
             const ALERT_ICONS = {
                 'sutto-alert-note': '<svg class="sutto-alert-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.25"/><path d="M8 7.25v3.5"/><circle cx="8" cy="5" r="0.6" fill="currentColor" stroke="none"/></svg>',
                 'sutto-alert-tip': '<svg class="sutto-alert-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 12.25h4M6.75 14h2.5M8 2.25a4 4 0 0 0-2.4 7.2c.5.38.9.95.9 1.55v.25h3V11c0-.6.4-1.17.9-1.55A4 4 0 0 0 8 2.25Z"/></svg>',
@@ -472,6 +618,12 @@ public enum PreviewShellHTML {
                     preEl.parentNode.insertBefore(wrap, preEl);
                     wrap.appendChild(preEl);
 
+                    const langMatch = (codeEl.className || '').match(/\\blanguage-([A-Za-z0-9_+.-]+)/);
+                    if (langMatch && langMatch[1]) {
+                        wrap.classList.add('has-lang');
+                        wrap.dataset.lang = langMatch[1];
+                    }
+
                     const btn = document.createElement('button');
                     btn.type = 'button';
                     btn.className = 'sutto-copy-btn';
@@ -483,13 +635,49 @@ public enum PreviewShellHTML {
                         ev.stopPropagation();
                         post({ type: 'copyText', text: codeEl.textContent || '' });
                         btn.dataset.copied = 'true';
+                        wrap.dataset.copied = 'true';
                         if (resetTimer) clearTimeout(resetTimer);
                         resetTimer = setTimeout(() => {
                             delete btn.dataset.copied;
+                            delete wrap.dataset.copied;
                             resetTimer = null;
                         }, 1400);
                     });
                     wrap.appendChild(btn);
+                });
+
+                el.querySelectorAll('h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]').forEach(hEl => {
+                    if (hEl.querySelector('.sutto-heading-anchor')) return;
+                    const slugId = hEl.getAttribute('id');
+                    if (!slugId) return;
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'sutto-heading-anchor';
+                    btn.setAttribute('aria-label', COPY_HEADING_LABEL);
+                    btn.innerHTML = '<span class="sutto-copy-icon sutto-copy-icon--copy" aria-hidden="true">' + LINK_SVG + '</span><span class="sutto-copy-icon sutto-copy-icon--check" aria-hidden="true">' + CHECK_SVG + '</span>';
+                    let resetTimer = null;
+                    btn.addEventListener('click', function(ev) {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        post({ type: 'copyText', text: '#' + slugId });
+                        btn.dataset.copied = 'true';
+                        if (resetTimer) clearTimeout(resetTimer);
+                        resetTimer = setTimeout(() => {
+                            delete btn.dataset.copied;
+                            resetTimer = null;
+                        }, 1300);
+                    });
+                    hEl.appendChild(btn);
+                });
+
+                el.querySelectorAll('a[href^="http://" i], a[href^="https://" i]').forEach(linkEl => {
+                    if (linkEl.querySelector('.sutto-ext-icon')) return;
+                    linkEl.insertAdjacentHTML('beforeend', EXT_ARROW_SVG);
+                });
+
+                el.querySelectorAll('.sutto-image-badge').forEach(badgeEl => {
+                    if (badgeEl.querySelector('.sutto-image-icon')) return;
+                    badgeEl.innerHTML = IMAGE_ICON_SVG;
                 });
             }
 
@@ -498,7 +686,13 @@ public enum PreviewShellHTML {
                 el.className = 'sutto-block';
                 el.dataset.hash = item.contentHash;
                 el.innerHTML = item.html;
-                if (item.html.indexOf('sutto-alert') !== -1 || item.html.indexOf('<pre') !== -1) {
+                const h = item.html;
+                if (h.indexOf('sutto-alert') !== -1
+                    || h.indexOf('<pre') !== -1
+                    || h.indexOf(' id="') !== -1
+                    || h.toLowerCase().indexOf('href="http') !== -1
+                    || h.indexOf('sutto-image-badge') !== -1)
+                {
                     decorateBlockUI(el);
                 }
                 return el;
