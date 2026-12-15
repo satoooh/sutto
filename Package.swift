@@ -1,0 +1,49 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "Sutto",
+    platforms: [
+        .macOS(.v14)
+    ],
+    products: [
+        .library(name: "SuttoCore", targets: ["SuttoCore"]),
+        .executable(name: "Sutto", targets: ["SuttoApp"]),
+        .executable(name: "SuttoBench", targets: ["SuttoBench"])
+    ],
+    targets: [
+        .target(
+            name: "CMD4C",
+            path: "Sources/CMD4C",
+            sources: [
+                "md4c.c",
+                "entity.c",
+                "sutto_md4c.c"
+            ],
+            publicHeadersPath: "include",
+            cSettings: [
+                .define("MD4C_USE_UTF8")
+            ]
+        ),
+        .target(
+            name: "SuttoCore",
+            dependencies: ["CMD4C"],
+            path: "Sources/SuttoCore"
+        ),
+        .executableTarget(
+            name: "SuttoApp",
+            dependencies: ["SuttoCore"],
+            path: "Sources/SuttoApp"
+        ),
+        .executableTarget(
+            name: "SuttoBench",
+            dependencies: ["SuttoCore"],
+            path: "Sources/SuttoBench"
+        ),
+        .testTarget(
+            name: "SuttoCoreTests",
+            dependencies: ["SuttoCore"],
+            path: "Tests/SuttoCoreTests"
+        )
+    ]
+)

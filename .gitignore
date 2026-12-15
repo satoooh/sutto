@@ -1,0 +1,10 @@
+.build/
+.swiftpm/
+build/
+.audit/
+.DS_Store
+*.xcodeproj
+*.xcworkspace
+*.xcuserstate
+xcuserdata/
+scratch_probe/

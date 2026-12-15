@@ -1,0 +1,440 @@
+import AppKit
+import Darwin
+import SuttoCore
+import UniformTypeIdentifiers
+
+@objc(SuttoDocument)
+@MainActor
+public final class SuttoDocument: NSDocument {
+    public private(set) var documentID: UUID = UUID()
+    public private(set) var textMetadata: TextMetadata = TextMetadata()
+    public private(set) var fileFingerprint: FileFingerprint?
+    public private(set) var documentFormat: DocumentFileFormat = .untitled
+    public private(set) var initialText: String = ""
+
+    private var recoveryTimer: Timer?
+    private var firstPendingRecoveryDate: Date?
+    nonisolated(unsafe) private var undoObservers: [NSObjectProtocol] = []
+    private var pendingSaveAfterIME = false
+    private weak var primaryWindowController: SuttoWindowController?
+    private var saveFormatChoice: SaveFormatChoice = .markdown
+    private weak var activeSavePanel: NSSavePanel?
+
+    public let recoveryStore: RecoveryDraftStore
+
+    public override init() {
+        self.recoveryStore = RecoveryDraftStore(directoryURL: RecoveryDraftStore.defaultDirectoryURL())
+        super.init()
+        self.fileType = "net.daringfireball.markdown"
+        installUndoObservers()
+    }
+
+    public init(recoveryDraft: RecoveryDraft, store: RecoveryDraftStore) {
+        self.recoveryStore = store
+        super.init()
+        self.documentID = recoveryDraft.id
+        self.textMetadata = recoveryDraft.metadata
+        self.fileFingerprint = recoveryDraft.fingerprint
+        self.initialText = recoveryDraft.text
+        if let path = recoveryDraft.originalFilePath {
+            let url = URL(fileURLWithPath: path)
+            self.fileURL = url
+            self.documentFormat = DocumentFileFormat.detect(from: url)
+            self.fileType = Self.documentTypeIdentifier(for: self.documentFormat)
+        } else {
+            self.documentFormat = .untitled
+            self.fileType = "net.daringfireball.markdown"
+        }
+        self.updateChangeCount(.changeDone)
+        installUndoObservers()
+    }
+
+    deinit {
+        for observer in undoObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    private func installUndoObservers() {
+        guard let undoManager else { return }
+        let names: [Notification.Name] = [
+            .NSUndoManagerDidUndoChange,
+            .NSUndoManagerDidRedoChange
+        ]
+        for name in names {
+            let observer = NotificationCenter.default.addObserver(
+                forName: name,
+                object: undoManager,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.syncRecoveryDraftState()
+                }
+            }
+            undoObservers.append(observer)
+        }
+    }
+
+    public override class var autosavesInPlace: Bool {
+        false
+    }
+
+    public override class var preservesVersions: Bool {
+        false
+    }
+
+    public override class func canConcurrentlyReadDocuments(ofType typeName: String) -> Bool {
+        false
+    }
+
+    public var currentText: String {
+        primaryWindowController?.editorText ?? initialText
+    }
+
+    public override func makeWindowControllers() {
+        let controller = SuttoWindowController(document: self)
+        primaryWindowController = controller
+        addWindowController(controller)
+        controller.loadInitialText(initialText)
+    }
+
+    public nonisolated override func read(from url: URL, ofType typeName: String) throws {
+        let resolvedURL = url.resolvingSymlinksInPath()
+        let rawData = try Data(contentsOf: resolvedURL, options: .mappedIfSafe)
+        let values = try? resolvedURL.resourceValues(forKeys: [.contentModificationDateKey])
+        let decoded = try DocumentCodec.decode(rawData)
+        let fingerprint = FileFingerprint.compute(
+            for: rawData,
+            modificationDate: values?.contentModificationDate
+        )
+        let format = DocumentFileFormat.detect(from: url)
+
+        MainActor.assumeIsolated {
+            self.initialText = decoded.text
+            self.textMetadata = decoded.metadata
+            self.fileFingerprint = fingerprint
+            self.documentFormat = format
+            self.saveFormatChoice = format == .plainText ? .plainText : .markdown
+            self.primaryWindowController?.loadInitialText(decoded.text)
+        }
+    }
+
+    public override func revert(toContentsOf url: URL, ofType typeName: String) throws {
+        try super.revert(toContentsOf: url, ofType: typeName)
+        clearRecoveryDraft()
+    }
+
+    public override func defaultDraftName() -> String {
+        "Untitled"
+    }
+
+    public override func prepareSavePanel(_ savePanel: NSSavePanel) -> Bool {
+        activeSavePanel = savePanel
+        if fileURL == nil {
+            saveFormatChoice = .markdown
+            savePanel.nameFieldStringValue = "Untitled.md"
+        } else {
+            saveFormatChoice = documentFormat == .plainText ? .plainText : .markdown
+        }
+
+        applySavePanelFormat(savePanel, choice: saveFormatChoice, preserveUnrecognizedExtension: fileURL != nil)
+
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 36))
+        let label = NSTextField(labelWithString: "Format:")
+        label.frame = NSRect(x: 8, y: 9, width: 60, height: 18)
+        let popup = NSPopUpButton(frame: NSRect(x: 72, y: 5, width: 196, height: 26), pullsDown: false)
+        for choice in SaveFormatChoice.allCases {
+            popup.addItem(withTitle: choice.displayName)
+        }
+        popup.selectItem(at: saveFormatChoice == .markdown ? 0 : 1)
+        popup.target = self
+        popup.action = #selector(saveFormatPopupChanged(_:))
+        accessory.addSubview(label)
+        accessory.addSubview(popup)
+        savePanel.accessoryView = accessory
+        return true
+    }
+
+    @objc private func saveFormatPopupChanged(_ sender: NSPopUpButton) {
+        let choice: SaveFormatChoice = sender.indexOfSelectedItem == 1 ? .plainText : .markdown
+        saveFormatChoice = choice
+        if let panel = activeSavePanel {
+            applySavePanelFormat(panel, choice: choice, preserveUnrecognizedExtension: false)
+        }
+    }
+
+    private func applySavePanelFormat(
+        _ panel: NSSavePanel,
+        choice: SaveFormatChoice,
+        preserveUnrecognizedExtension: Bool
+    ) {
+        let markdownType = UTType(filenameExtension: "md") ?? .plainText
+        panel.allowedContentTypes = choice == .markdown ? [markdownType] : [.plainText]
+        panel.allowsOtherFileTypes = true
+
+        let currentName = panel.nameFieldStringValue
+        if currentName.isEmpty {
+            panel.nameFieldStringValue = "Untitled.\(choice.fileExtension)"
+            return
+        }
+        let ext = (currentName as NSString).pathExtension.lowercased()
+        let knownExtensions: Set<String> = ["md", "markdown", "txt"]
+        if knownExtensions.contains(ext) {
+            let base = (currentName as NSString).deletingPathExtension
+            let effectiveBase = base.isEmpty ? "Untitled" : base
+            panel.nameFieldStringValue = "\(effectiveBase).\(choice.fileExtension)"
+        } else if !preserveUnrecognizedExtension && ext.isEmpty {
+            panel.nameFieldStringValue = "\(currentName).\(choice.fileExtension)"
+        }
+    }
+
+    @IBAction public override func save(_ sender: Any?) {
+        if primaryWindowController?.textView.hasMarkedText() == true {
+            pendingSaveAfterIME = true
+            return
+        }
+        super.save(sender)
+    }
+
+    public func handleIMECompositionEnded() {
+        guard pendingSaveAfterIME else { return }
+        pendingSaveAfterIME = false
+        super.save(nil)
+    }
+
+    public override func save(
+        to url: URL,
+        ofType typeName: String,
+        for saveOperation: NSDocument.SaveOperationType,
+        completionHandler: @escaping (Error?) -> Void
+    ) {
+        let isSaveAs: Bool
+        switch saveOperation {
+        case .saveOperation:
+            isSaveAs = false
+        case .saveAsOperation, .saveToOperation:
+            isSaveAs = true
+        default:
+            completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError))
+            return
+        }
+
+        if primaryWindowController?.textView.hasMarkedText() == true {
+            pendingSaveAfterIME = true
+            completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
+            return
+        }
+
+        let expected = isSaveAs ? nil : fileFingerprint
+        let textToSave = currentText
+
+        do {
+            let outcome = try AtomicFileWriter.save(
+                text: textToSave,
+                metadata: textMetadata,
+                to: url,
+                expectedFingerprint: expected
+            )
+            if saveOperation != .saveToOperation {
+                primaryWindowController?.textView.breakUndoCoalescing()
+                self.fileURL = url
+                self.fileFingerprint = outcome.fingerprint
+                self.fileModificationDate = outcome.fingerprint.modificationDate
+                self.textMetadata = outcome.updatedMetadata
+                self.documentFormat = DocumentFileFormat.detect(from: url)
+                self.fileType = Self.documentTypeIdentifier(for: self.documentFormat)
+                self.initialText = textToSave
+                self.updateChangeCount(.changeCleared)
+                self.clearRecoveryDraft()
+                self.primaryWindowController?.synchronizeWindowTitleWithDocumentName()
+            }
+            completionHandler(nil)
+        } catch let saveError as FileSaveError {
+            switch saveError {
+            case .externalModificationDetected(let diskFingerprint):
+                presentExternalModificationSheet(
+                    attemptedURL: url,
+                    fileMissing: diskFingerprint == nil,
+                    completionHandler: completionHandler
+                )
+            case .writeFailed(let description, let relocatedPath):
+                presentWriteFailureSheet(
+                    description: description,
+                    originalRelocatedPath: relocatedPath,
+                    completionHandler: completionHandler
+                )
+            }
+        } catch {
+            presentWriteFailureSheet(
+                description: error.localizedDescription,
+                originalRelocatedPath: nil,
+                completionHandler: completionHandler
+            )
+        }
+    }
+
+    private func presentExternalModificationSheet(
+        attemptedURL: URL,
+        fileMissing: Bool,
+        completionHandler: @escaping (Error?) -> Void
+    ) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = fileMissing
+            ? "This file was moved or deleted by another application."
+            : "This file was changed by another application."
+        alert.informativeText = fileMissing
+            ? "Choose Save As to write your edits to a file, or Cancel to keep editing."
+            : "Saving now would overwrite changes made outside Sutto. Choose how to proceed."
+
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Save As…")
+        if !fileMissing {
+            let reloadButton = alert.addButton(withTitle: "Discard Changes and Reload")
+            reloadButton.hasDestructiveAction = true
+        }
+
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self else {
+                completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
+                return
+            }
+            switch response {
+            case .alertThirdButtonReturn where !fileMissing:
+                do {
+                    let targetType = self.fileType ?? UTType.plainText.identifier
+                    try self.revert(toContentsOf: attemptedURL, ofType: targetType)
+                    completionHandler(nil)
+                } catch {
+                    completionHandler(error)
+                }
+            case .alertSecondButtonReturn:
+                completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
+                DispatchQueue.main.async {
+                    self.saveAs(nil)
+                }
+            default:
+                completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
+            }
+        }
+
+        if let window = windowForSheet {
+            alert.beginSheetModal(for: window, completionHandler: handleResponse)
+        } else {
+            handleResponse(alert.runModal())
+        }
+    }
+
+    private func presentWriteFailureSheet(
+        description: String,
+        originalRelocatedPath: String?,
+        completionHandler: @escaping (Error?) -> Void
+    ) {
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = "Could not save the file."
+        if let relocated = originalRelocatedPath {
+            alert.informativeText = "\(description)\n\nYour current edits remain in the editor. The original file was moved to:\n\(relocated)"
+        } else {
+            alert.informativeText = "\(description)\n\nYour original file and current edits were not modified. You can save to a different location."
+        }
+        alert.addButton(withTitle: "Save As…")
+        alert.addButton(withTitle: "Cancel")
+
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
+            if response == .alertFirstButtonReturn, let self {
+                DispatchQueue.main.async {
+                    self.saveAs(nil)
+                }
+            }
+        }
+
+        if let window = windowForSheet {
+            alert.beginSheetModal(for: window, completionHandler: handleResponse)
+        } else {
+            handleResponse(alert.runModal())
+        }
+    }
+
+    public func editorTextDidChange() {
+        syncRecoveryDraftState()
+    }
+
+    private func syncRecoveryDraftState() {
+        if !isDocumentEdited || (fileURL == nil && currentText.isEmpty) {
+            clearRecoveryDraft()
+            return
+        }
+        scheduleRecoveryDraftSave()
+    }
+
+    public func scheduleRecoveryDraftSave() {
+        let now = Date()
+        if firstPendingRecoveryDate == nil {
+            firstPendingRecoveryDate = now
+        }
+        let elapsed = now.timeIntervalSince(firstPendingRecoveryDate ?? now)
+        let delay: TimeInterval = elapsed >= 5.0 ? 0.0 : min(1.0, max(0.05, 5.0 - elapsed))
+
+        recoveryTimer?.invalidate()
+        recoveryTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.persistRecoveryDraftIfNeeded()
+            }
+        }
+    }
+
+    public func persistRecoveryDraftIfNeeded() {
+        recoveryTimer?.invalidate()
+        recoveryTimer = nil
+        firstPendingRecoveryDate = nil
+
+        guard isDocumentEdited else {
+            recoveryStore.removeDraft(id: documentID)
+            return
+        }
+        if primaryWindowController?.textView.hasMarkedText() == true {
+            return
+        }
+        let text = currentText
+        if fileURL == nil && text.isEmpty {
+            recoveryStore.removeDraft(id: documentID)
+            return
+        }
+        let draft = RecoveryDraft(
+            id: documentID,
+            originalFilePath: fileURL?.path,
+            text: text,
+            metadata: textMetadata,
+            fingerprint: fileFingerprint,
+            updatedAt: Date()
+        )
+        do {
+            try recoveryStore.saveDraft(draft)
+        } catch {
+            fputs("Sutto recovery save failed: \(error)\n", stderr)
+        }
+    }
+
+    public func clearRecoveryDraft() {
+        recoveryTimer?.invalidate()
+        recoveryTimer = nil
+        firstPendingRecoveryDate = nil
+        recoveryStore.removeDraft(id: documentID)
+    }
+
+    public override func close() {
+        clearRecoveryDraft()
+        super.close()
+    }
+
+    private static func documentTypeIdentifier(for format: DocumentFileFormat) -> String {
+        switch format {
+        case .markdown, .untitled:
+            return "net.daringfireball.markdown"
+        case .plainText:
+            return UTType.plainText.identifier
+        }
+    }
+}
