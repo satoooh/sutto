@@ -2,11 +2,9 @@
 
 <img alt="Sutto App Icon" src="docs/images/sutto-icon.png" width="96">
 
-# Sutto（スッと）
+# Sutto
 
-開いて、すぐ書く。ひと押しで読む。
-
-A native plain text and Markdown editor for Apple Silicon Macs, built with Swift, AppKit, TextKit 2, and MD4C.
+Plain-text and Markdown editor for Apple Silicon Macs.
 
 [![Platform](https://img.shields.io/badge/macOS-14.0%2B%20Apple%20Silicon-000000?style=flat-square&logo=apple&logoColor=white)](https://github.com/satoooh/sutto/releases)
 [![Swift](https://img.shields.io/badge/Swift-6%20%7C%20TextKit%202-F05138?style=flat-square&logo=swift&logoColor=white)](#architecture)
