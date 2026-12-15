@@ -1,5 +1,7 @@
 /* App Menu */
 "menu.app.about" = "About Sutto";
+"menu.app.checkForUpdates" = "Check for Updates…";
+"menu.app.autoCheckUpdates" = "Automatically Check for Updates";
 "menu.app.hide" = "Hide Sutto";
 "menu.app.hideOthers" = "Hide Others";
 "menu.app.showAll" = "Show All";

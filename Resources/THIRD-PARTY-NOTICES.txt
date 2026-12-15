@@ -19,3 +19,8 @@ Sutto bundles the following open-source software:
    Upstream: https://www.npmjs.com/package/mermaid (version 12.4.1)
    Bundled file: Extensions/mermaid/mermaid.min.js (includes bundled runtime dependencies such as d3, DOMPurify, dagre-d3-es, khroma, stylis, chevrotain, langium under their respective MIT/ISC/BSD/Apache-2.0 licenses)
    License file: Extensions/mermaid/LICENSE.txt
+
+4. Sparkle 2.11.0 (MIT License)
+   Upstream: https://github.com/sparkle-project/Sparkle (tag 2.11.0)
+   Bundled framework: Contents/Frameworks/Sparkle.framework
+   License file: Contents/Resources/LICENSE-Sparkle.txt

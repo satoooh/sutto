@@ -1,5 +1,7 @@
 /* App Menu */
 "menu.app.about" = "Sutto について";
+"menu.app.checkForUpdates" = "アップデートを確認…";
+"menu.app.autoCheckUpdates" = "アップデートを自動的に確認";
 "menu.app.hide" = "Sutto を隠す";
 "menu.app.hideOthers" = "ほかを隠す";
 "menu.app.showAll" = "すべてを表示";

@@ -60,6 +60,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     private let captureScreenshotsDir: String?
     private let processStartTimeNs: UInt64
     private let settingsStore = ExtensionSettingsStore()
+    private let updater: SuttoUpdater
 
     public init(
         benchLaunchMode: Bool,
@@ -81,6 +82,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         self.benchE2EGUIMode = benchE2EGUIMode
         self.captureScreenshotsDir = captureScreenshotsDir
         self.processStartTimeNs = processStartTimeNs
+        let isAutomated = benchLaunchMode || benchMemoryMode || benchPreviewMode
+            || benchExtensionsMode || benchToggle50Mode || benchTypingMode
+            || benchE2EGUIMode || (captureScreenshotsDir != nil)
+        self.updater = SuttoUpdater(isAutomatedBenchMode: isAutomated)
         super.init()
     }
 
@@ -161,6 +166,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
                     fflush(stdout)
                     exit(0)
                 }
+            } else {
+                updater.startDeferredIfConfigured()
             }
         }
     }
@@ -191,6 +198,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         sender.reply(toOpenOrPrint: .success)
     }
 
+    @objc private func checkForUpdates(_ sender: Any?) {
+        updater.checkForUpdates(sender)
+    }
+
+    @objc private func toggleAutomaticUpdateChecks(_ sender: Any?) {
+        updater.automaticallyChecksForUpdates.toggle()
+    }
+
     @objc private func toggleGitHubAlertsExtension(_ sender: Any?) {
         var s = settingsStore.load()
         s.githubAlertsEnabled.toggle()
@@ -213,14 +228,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     }
 
     public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        let s = settingsStore.load()
         switch menuItem.action {
+        case #selector(checkForUpdates(_:)):
+            return updater.canCheckForUpdates
+        case #selector(toggleAutomaticUpdateChecks(_:)):
+            menuItem.state = updater.automaticallyChecksForUpdates ? .on : .off
+            return updater.isConfigured && updater.isReady
         case #selector(toggleGitHubAlertsExtension(_:)):
-            menuItem.state = s.githubAlertsEnabled ? .on : .off
+            menuItem.state = settingsStore.load().githubAlertsEnabled ? .on : .off
         case #selector(toggleTeXMathExtension(_:)):
-            menuItem.state = s.texMathEnabled ? .on : .off
+            menuItem.state = settingsStore.load().texMathEnabled ? .on : .off
         case #selector(toggleMermaidExtension(_:)):
-            menuItem.state = s.mermaidEnabled ? .on : .off
+            menuItem.state = settingsStore.load().mermaidEnabled ? .on : .off
         default:
             break
         }
@@ -575,6 +594,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: L10n.tr("menu.app.about", fallback: "About Sutto"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        if updater.isConfigured {
+            let checkUpdatesItem = appMenu.addItem(
+                withTitle: L10n.tr("menu.app.checkForUpdates", fallback: "Check for Updates…"),
+                action: #selector(checkForUpdates(_:)),
+                keyEquivalent: ""
+            )
+            checkUpdatesItem.target = self
+            let autoUpdatesItem = appMenu.addItem(
+                withTitle: L10n.tr("menu.app.autoCheckUpdates", fallback: "Automatically Check for Updates"),
+                action: #selector(toggleAutomaticUpdateChecks(_:)),
+                keyEquivalent: ""
+            )
+            autoUpdatesItem.target = self
+        }
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: L10n.tr("menu.app.hide", fallback: "Hide Sutto"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = appMenu.addItem(withTitle: L10n.tr("menu.app.hideOthers", fallback: "Hide Others"), action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
