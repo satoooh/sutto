@@ -8,7 +8,7 @@ Plain-text and Markdown editor for Apple Silicon Macs.
 
 [![Platform](https://img.shields.io/badge/macOS-14.0%2B%20Apple%20Silicon-000000?style=flat-square&logo=apple&logoColor=white)](https://github.com/satoooh/sutto/releases)
 [![Swift](https://img.shields.io/badge/Swift-6%20%7C%20TextKit%202-F05138?style=flat-square&logo=swift&logoColor=white)](#architecture)
-[![Bundle](https://img.shields.io/badge/Archive-3.34%20MiB%20arm64-0969DA?style=flat-square)](https://github.com/satoooh/sutto/releases)
+[![Bundle](https://img.shields.io/badge/Archive-4.37%20MiB%20arm64-0969DA?style=flat-square)](https://github.com/satoooh/sutto/releases)
 
 <br>
 
@@ -59,12 +59,12 @@ Measured on Apple M5 Max (`arm64`), 120 Hz display, local SSD, Release build (`v
 | Incremental DOM patch (single block, p95) | <= 3 ms | **< 1.00 ms** (p95 0.00 ms) |
 | Split memory (app + 3 WebKit helpers) | <= 150 MiB | **134.0 MiB** |
 | Idle CPU after split render (60 s window) | < 0.50% | **0.23%** |
-| Distribution archive (`Sutto-1.3.0-arm64.zip`) | <= 20 MiB | **3.34 MiB** |
+| Distribution archive (`Sutto-1.4.0-arm64.zip`, with Sparkle 2) | <= 20 MiB | **4.37 MiB** |
 
 Run the full acceptance suite locally:
 
 ```sh
-bash scripts/build-app.sh 1.3.0
+bash scripts/build-app.sh 1.4.0
 bash scripts/bench-v10.sh 60
 ```
 
@@ -74,19 +74,18 @@ bash scripts/bench-v10.sh 60
 
 ### Download from GitHub Releases
 
-Download `Sutto-<version>-arm64.zip` from [Releases](https://github.com/satoooh/sutto/releases), unzip `Sutto.app`, and clear the quarantine attribute (builds are ad-hoc signed):
+Download `Sutto-<version>-arm64.zip` from [Releases](https://github.com/satoooh/sutto/releases) and move `Sutto.app` to `/Applications`. Releases built with `SUPublicEDKey` check for updates over HTTPS using Sparkle 2 with EdDSA signature and signed-feed verification (`SUSendProfileInfo` is disabled, automatic installation is disabled, and automatic checks can be toggled under **Sutto > Automatically Check for Updates**).
 
-```sh
-xattr -d com.apple.quarantine Sutto.app
-open Sutto.app
-```
+If you run an unsigned ad-hoc build from source or an earlier unnotarized archive, macOS Gatekeeper will quarantine the app until cleared.
+
+See [docs/RELEASING.md](docs/RELEASING.md) for Developer ID signing, Apple Notarization, Sparkle EdDSA keys, and Homebrew Tap setup.
 
 ### Build from source
 
 Requires an Apple Silicon Mac (`arm64`), macOS 14.0+, and Xcode / Swift 6.
 
 ```sh
-bash scripts/verify.sh 1.3.0
+bash scripts/verify.sh 1.4.0
 open build/Sutto.app
 ```
 

@@ -8,3 +8,7 @@ build/
 *.xcuserstate
 xcuserdata/
 scratch_probe/
+*.p12
+*.p8
+*.pem
+*private*.key

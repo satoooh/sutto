@@ -11,6 +11,9 @@ let package = Package(
         .executable(name: "Sutto", targets: ["SuttoApp"]),
         .executable(name: "SuttoBench", targets: ["SuttoBench"])
     ],
+    dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0")
+    ],
     targets: [
         .target(
             name: "CMD4C",
@@ -32,7 +35,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "SuttoApp",
-            dependencies: ["SuttoCore"],
+            dependencies: [
+                "SuttoCore",
+                .product(name: "Sparkle", package: "Sparkle")
+            ],
             path: "Sources/SuttoApp"
         ),
         .executableTarget(
