@@ -614,11 +614,7 @@ enum BenchAndCaptureRunner {
             config.rect = webView.bounds
             config.snapshotWidth = NSNumber(value: Double(webView.bounds.width))
             webRectInTheme = webView.convert(webView.bounds, to: themeFrame)
-            webSnapshot = await withCheckedContinuation { cont in
-                webView.takeSnapshot(with: config) { image, _ in
-                    cont.resume(returning: image)
-                }
-            }
+            webSnapshot = try? await webView.takeSnapshot(configuration: config)
             if webSnapshot == nil {
                 return false
             }
