@@ -5,17 +5,25 @@ import SuttoCore
 @MainActor
 public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
     public var onFilesDropped: (([URL]) -> Void)?
+    public var onFileDragHighlightChanged: ((Bool) -> Void)?
     public var onCompositionEnded: (() -> Void)?
     public var onIMEStateChanged: ((Bool) -> Void)?
     public var onEditDelta: ((NSRange, String) -> Void)?
     public var onZoomChanged: ((CGFloat) -> Void)?
 
-    public static let defaultFontSize: CGFloat = 15
+    public static let defaultFontSize: CGFloat = 14.5
     public static let minFontSize: CGFloat = 10
     public static let maxFontSize: CGFloat = 40
 
     public private(set) var currentFontSize: CGFloat = SuttoTextView.defaultFontSize
     public private(set) var didFallbackToTextKit1: Bool = false
+    public var usesCenteredMeasure: Bool = true {
+        didSet {
+            if usesCenteredMeasure != oldValue {
+                updateAdaptiveInsets()
+            }
+        }
+    }
 
     private var lineStartsUTF16: [Int] = [0]
     private var lineIndexDirty: Bool = false
@@ -68,10 +76,10 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         minSize = NSSize(width: 0, height: 0)
 
-        textContainerInset = NSSize(width: 32, height: 24)
-        backgroundColor = .textBackgroundColor
+        textContainerInset = NSSize(width: 32, height: 28)
+        backgroundColor = SuttoTheme.canvasBackground
         drawsBackground = true
-        insertionPointColor = .labelColor
+        insertionPointColor = SuttoTheme.accentTint
 
         textContentStorage?.textStorage?.delegate = self
 
@@ -96,17 +104,38 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
 
     public func editorParagraphStyle(fontSize: CGFloat) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
-        style.lineHeightMultiple = 1.55
-        style.paragraphSpacing = round(fontSize * 0.15)
+        style.lineHeightMultiple = 1.62
+        style.paragraphSpacing = 0
         return style
     }
 
     private func currentTextAttributes() -> [NSAttributedString.Key: Any] {
         [
             .font: editorFont(size: currentFontSize),
-            .foregroundColor: NSColor.textColor,
+            .foregroundColor: SuttoTheme.primaryInk,
             .paragraphStyle: editorParagraphStyle(fontSize: currentFontSize)
         ]
+    }
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateAdaptiveInsets()
+    }
+
+    public func updateAdaptiveInsets() {
+        let availableWidth = enclosingScrollView?.contentSize.width ?? bounds.width
+        guard availableWidth > 80 else { return }
+        let sideInset: CGFloat
+        if usesCenteredMeasure {
+            let maxMeasure = min(availableWidth - 72, max(620, currentFontSize * 46.0))
+            sideInset = max(36, floor((availableWidth - maxMeasure) * 0.5))
+        } else {
+            sideInset = 28
+        }
+        let target = NSSize(width: sideInset, height: 28)
+        if abs(textContainerInset.width - target.width) >= 1 || abs(textContainerInset.height - target.height) >= 1 {
+            textContainerInset = target
+        }
     }
 
     public var zoomScale: Double {
@@ -133,6 +162,7 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
             undoManager?.enableUndoRegistration()
         }
         font = newFont
+        updateAdaptiveInsets()
         onZoomChanged?(clamped)
     }
 
@@ -345,6 +375,7 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
 
     public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         if hasDroppedFiles(sender) {
+            onFileDragHighlightChanged?(true)
             return .copy
         }
         return super.draggingEntered(sender)
@@ -357,7 +388,18 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         return super.draggingUpdated(sender)
     }
 
+    public override func draggingExited(_ sender: NSDraggingInfo?) {
+        onFileDragHighlightChanged?(false)
+        super.draggingExited(sender)
+    }
+
+    public override func draggingEnded(_ sender: NSDraggingInfo) {
+        onFileDragHighlightChanged?(false)
+        super.draggingEnded(sender)
+    }
+
     public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        onFileDragHighlightChanged?(false)
         let urls = extractDroppedFileURLs(sender)
         if !urls.isEmpty {
             onFilesDropped?(urls)

@@ -37,7 +37,7 @@ struct MarkdownRendererTests {
         #expect(doc.hasAlerts == false)
 
         let fullHTML = doc.blocks.map(\.html).joined(separator: "\n")
-        #expect(fullHTML.contains("<h1>Title</h1>"))
+        #expect(fullHTML.contains("<h1 id=\"title\">Title</h1>"))
         #expect(fullHTML.contains("<em>em</em>"))
         #expect(fullHTML.contains("<strong>strong</strong>"))
         #expect(fullHTML.contains("<del>del</del>"))
@@ -156,6 +156,33 @@ struct MarkdownRendererTests {
         #expect(singleTight.blocks[0].srcByteEnd == 3)
         #expect(singleTight.blocks[0].lineStart == 0)
         #expect(singleTight.blocks[0].lineEnd == 0)
+    }
+
+    @Test("Generates collision-free heading anchor IDs for ASCII, Japanese, duplicates, and reserved sutto-root, and permits #fragment links")
+    func headingAnchorsAndFragmentLinks() {
+        let md = """
+        [Jump](#日本語の見出し) [Dup](#foo-2)
+
+        # Foo
+
+        ## Foo 1
+
+        ### Foo
+
+        ## 日本語の見出し
+
+        ## sutto-root
+        """
+        let doc = MarkdownRenderer.render(md)
+        #expect(doc.didFail == false)
+        let html = doc.blocks.map(\.html).joined(separator: "\n")
+        #expect(html.contains("href=\"#日本語の見出し\""))
+        #expect(html.contains("href=\"#foo-2\""))
+        #expect(html.contains("<h1 id=\"foo\">Foo</h1>"))
+        #expect(html.contains("<h2 id=\"foo-1\">Foo 1</h2>"))
+        #expect(html.contains("<h3 id=\"foo-2\">Foo</h3>"))
+        #expect(html.contains("<h2 id=\"日本語の見出し\">日本語の見出し</h2>"))
+        #expect(html.contains("<h2 id=\"sutto-root-1\">sutto-root</h2>"))
     }
 
     @Test("Keeps extensions disabled by default")
@@ -365,11 +392,34 @@ struct PreviewInfrastructureTests {
         #expect(PreviewSecurityPolicy.isAllowedExternalNavigation(URL(string: "http://example.com")!) == true)
         #expect(PreviewSecurityPolicy.isAllowedExternalNavigation(URL(string: "file:///etc/passwd")!) == false)
         #expect(PreviewSecurityPolicy.isAllowedExternalNavigation(URL(string: "javascript:alert(1)")!) == false)
+        #expect(PreviewSecurityPolicy.extractLocalFragment(from: URL(string: "sutto-asset://app/#intro")!) == "intro")
+        #expect(PreviewSecurityPolicy.extractLocalFragment(from: URL(string: "sutto-asset://app/#%E6%97%A5%E6%9C%AC%E8%AA%9E")!) == "日本語")
+        #expect(PreviewSecurityPolicy.extractLocalFragment(from: URL(string: "sutto-asset://app/katex/katex.min.js#foo")!) == nil)
+        #expect(PreviewSecurityPolicy.extractLocalFragment(from: URL(string: "https://example.com/#intro")!) == nil)
 
         let csp = PreviewSecurityPolicy.contentSecurityPolicy(nonce: "abc123")
         #expect(csp.contains("img-src 'none'"))
         #expect(csp.contains("connect-src 'none'"))
         #expect(csp.contains("nonce-abc123"))
+    }
+
+    @Test("MermaidWatchdogPolicy tracks active render tokens and isolates hung block hashes without blocking edited blocks")
+    func mermaidWatchdogPolicy() {
+        var policy = MermaidWatchdogPolicy(renderTimeoutSeconds: 3.5, probeTimeoutSeconds: 0.5)
+        let t1 = policy.beginRender(hash: "hash-a")
+        #expect(policy.isActive(hash: "hash-a", token: t1) == true)
+        #expect(policy.isActive(hash: "hash-a", token: t1 + 1) == false)
+
+        policy.markBlocked(hash: "hash-a")
+        #expect(policy.isBlocked("hash-a") == true)
+        #expect(policy.isBlocked("hash-b") == false)
+        #expect(policy.activeHash == nil)
+        #expect(policy.sortedBlockedHashes == ["hash-a"])
+
+        let t2 = policy.beginRender(hash: "hash-b")
+        #expect(policy.isActive(hash: "hash-b", token: t2) == true)
+        policy.finishRender(hash: "hash-b")
+        #expect(policy.activeHash == nil)
     }
 
     @Test("Retains at most one hidden WebView and evicts after 30 seconds or memory pressure")

@@ -19,7 +19,9 @@ bash "$ROOT_DIR/scripts/bench-v01.sh" 30
 echo "==> [3/5] Standard preview, split update, DOM patch, and settled split memory"
 bash "$ROOT_DIR/scripts/bench-v02.sh" 10
 
-echo "==> [4/5] Live WKWebView extensions (Alerts, KaTeX, Mermaid) & 50x toggle stress test"
+echo "==> [4/5] Typing latency, GUI E2E, live WKWebView extensions, and 50x toggle stress test"
+"$APP_BIN" --bench-typing
+"$APP_BIN" --bench-e2e-gui
 "$APP_BIN" --bench-extensions
 "$APP_BIN" --bench-toggle-50
 

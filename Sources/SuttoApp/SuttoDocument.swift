@@ -125,27 +125,26 @@ public final class SuttoDocument: NSDocument {
     }
 
     public override func defaultDraftName() -> String {
-        "Untitled"
+        L10n.tr("doc.untitled", fallback: "Untitled")
     }
 
     public override func prepareSavePanel(_ savePanel: NSSavePanel) -> Bool {
         activeSavePanel = savePanel
         if fileURL == nil {
             saveFormatChoice = .markdown
-            savePanel.nameFieldStringValue = "Untitled.md"
+            savePanel.nameFieldStringValue = "\(defaultDraftName()).md"
         } else {
             saveFormatChoice = documentFormat == .plainText ? .plainText : .markdown
         }
 
         applySavePanelFormat(savePanel, choice: saveFormatChoice, preserveUnrecognizedExtension: fileURL != nil)
 
-        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 36))
-        let label = NSTextField(labelWithString: "Format:")
-        label.frame = NSRect(x: 8, y: 9, width: 60, height: 18)
-        let popup = NSPopUpButton(frame: NSRect(x: 72, y: 5, width: 196, height: 26), pullsDown: false)
-        for choice in SaveFormatChoice.allCases {
-            popup.addItem(withTitle: choice.displayName)
-        }
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 310, height: 36))
+        let label = NSTextField(labelWithString: L10n.tr("save.format.label", fallback: "Format:"))
+        label.frame = NSRect(x: 8, y: 9, width: 72, height: 18)
+        let popup = NSPopUpButton(frame: NSRect(x: 84, y: 5, width: 214, height: 26), pullsDown: false)
+        popup.addItem(withTitle: L10n.tr("save.format.markdown", fallback: "Markdown (.md)"))
+        popup.addItem(withTitle: L10n.tr("save.format.plainText", fallback: "Plain Text (.txt)"))
         popup.selectItem(at: saveFormatChoice == .markdown ? 0 : 1)
         popup.target = self
         popup.action = #selector(saveFormatPopupChanged(_:))
@@ -174,14 +173,14 @@ public final class SuttoDocument: NSDocument {
 
         let currentName = panel.nameFieldStringValue
         if currentName.isEmpty {
-            panel.nameFieldStringValue = "Untitled.\(choice.fileExtension)"
+            panel.nameFieldStringValue = "\(defaultDraftName()).\(choice.fileExtension)"
             return
         }
         let ext = (currentName as NSString).pathExtension.lowercased()
         let knownExtensions: Set<String> = ["md", "markdown", "txt"]
         if knownExtensions.contains(ext) {
             let base = (currentName as NSString).deletingPathExtension
-            let effectiveBase = base.isEmpty ? "Untitled" : base
+            let effectiveBase = base.isEmpty ? defaultDraftName() : base
             panel.nameFieldStringValue = "\(effectiveBase).\(choice.fileExtension)"
         } else if !preserveUnrecognizedExtension && ext.isEmpty {
             panel.nameFieldStringValue = "\(currentName).\(choice.fileExtension)"
@@ -193,12 +192,31 @@ public final class SuttoDocument: NSDocument {
             pendingSaveAfterIME = true
             return
         }
+        syncFileModificationDateBeforeSave()
         super.save(sender)
+    }
+
+    public override func save(
+        withDelegate delegate: Any?,
+        didSave didSaveSelector: Selector?,
+        contextInfo: UnsafeMutableRawPointer?
+    ) {
+        syncFileModificationDateBeforeSave()
+        super.save(withDelegate: delegate, didSave: didSaveSelector, contextInfo: contextInfo)
+    }
+
+    private func syncFileModificationDateBeforeSave() {
+        guard let url = fileURL, fileFingerprint != nil else { return }
+        let resolvedURL = url.resolvingSymlinksInPath()
+        if let diskMTime = (try? resolvedURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate {
+            self.fileModificationDate = diskMTime
+        }
     }
 
     public func handleIMECompositionEnded() {
         guard pendingSaveAfterIME else { return }
         pendingSaveAfterIME = false
+        syncFileModificationDateBeforeSave()
         super.save(nil)
     }
 
@@ -282,16 +300,16 @@ public final class SuttoDocument: NSDocument {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = fileMissing
-            ? "This file was moved or deleted by another application."
-            : "This file was changed by another application."
+            ? L10n.tr("alert.external.missing.title", fallback: "This file was moved or deleted by another application.")
+            : L10n.tr("alert.external.changed.title", fallback: "This file was changed by another application.")
         alert.informativeText = fileMissing
-            ? "Choose Save As to write your edits to a file, or Cancel to keep editing."
-            : "Saving now would overwrite changes made outside Sutto. Choose how to proceed."
+            ? L10n.tr("alert.external.missing.info", fallback: "Choose Save As to write your edits to a file, or Cancel to keep editing.")
+            : L10n.tr("alert.external.changed.info", fallback: "Saving now would overwrite changes made outside Sutto. Choose how to proceed.")
 
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Save As…")
+        alert.addButton(withTitle: L10n.tr("alert.button.cancel", fallback: "Cancel"))
+        alert.addButton(withTitle: L10n.tr("alert.button.saveAs", fallback: "Save As…"))
         if !fileMissing {
-            let reloadButton = alert.addButton(withTitle: "Discard Changes and Reload")
+            let reloadButton = alert.addButton(withTitle: L10n.tr("alert.button.reload", fallback: "Discard Changes and Reload"))
             reloadButton.hasDestructiveAction = true
         }
 
@@ -333,14 +351,23 @@ public final class SuttoDocument: NSDocument {
     ) {
         let alert = NSAlert()
         alert.alertStyle = .critical
-        alert.messageText = "Could not save the file."
+        alert.messageText = L10n.tr("alert.writeFailed.title", fallback: "Could not save the file.")
         if let relocated = originalRelocatedPath {
-            alert.informativeText = "\(description)\n\nYour current edits remain in the editor. The original file was moved to:\n\(relocated)"
+            alert.informativeText = L10n.format(
+                "alert.writeFailed.relocated",
+                fallback: "%@\n\nYour current edits remain in the editor. The original file was moved to:\n%@",
+                description,
+                relocated
+            )
         } else {
-            alert.informativeText = "\(description)\n\nYour original file and current edits were not modified. You can save to a different location."
+            alert.informativeText = L10n.format(
+                "alert.writeFailed.intact",
+                fallback: "%@\n\nYour original file and current edits were not modified. You can save to a different location.",
+                description
+            )
         }
-        alert.addButton(withTitle: "Save As…")
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: L10n.tr("alert.button.saveAs", fallback: "Save As…"))
+        alert.addButton(withTitle: L10n.tr("alert.button.cancel", fallback: "Cancel"))
 
         let handleResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
@@ -391,7 +418,7 @@ public final class SuttoDocument: NSDocument {
         recoveryTimer = nil
         firstPendingRecoveryDate = nil
 
-        if CommandLine.arguments.contains(where: { $0.hasPrefix("--bench-") }) {
+        if CommandLine.arguments.contains(where: { $0.hasPrefix("--bench-") || $0.hasPrefix("--capture-screenshots=") }) {
             return
         }
 

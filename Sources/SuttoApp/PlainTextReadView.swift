@@ -27,7 +27,7 @@ public final class PlainTextReadView: NSScrollView {
         tv.isHorizontallyResizable = false
         tv.isVerticallyResizable = true
         tv.autoresizingMask = [.width]
-        tv.backgroundColor = .textBackgroundColor
+        tv.backgroundColor = SuttoTheme.canvasBackground
         tv.drawsBackground = true
 
         self.textView = tv
@@ -36,9 +36,10 @@ public final class PlainTextReadView: NSScrollView {
         hasVerticalScroller = true
         hasHorizontalScroller = false
         autohidesScrollers = true
+        scrollerStyle = .overlay
         borderType = .noBorder
         drawsBackground = true
-        backgroundColor = .textBackgroundColor
+        backgroundColor = SuttoTheme.canvasBackground
         documentView = tv
 
         updateInsetsForReadingColumn()
@@ -60,7 +61,7 @@ public final class PlainTextReadView: NSScrollView {
         style.lineHeightMultiple = 1.72
         return [
             .font: font,
-            .foregroundColor: NSColor.textColor,
+            .foregroundColor: SuttoTheme.primaryInk,
             .paragraphStyle: style
         ]
     }

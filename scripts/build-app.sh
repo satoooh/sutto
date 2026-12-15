@@ -53,6 +53,11 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>ja</string>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>Sutto</string>
 	<key>CFBundleExecutable</key>

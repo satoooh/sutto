@@ -1,0 +1,73 @@
+/* App Menu */
+"menu.app.about" = "About Sutto";
+"menu.app.hide" = "Hide Sutto";
+"menu.app.hideOthers" = "Hide Others";
+"menu.app.showAll" = "Show All";
+"menu.app.quit" = "Quit Sutto";
+
+/* File Menu */
+"menu.file" = "File";
+"menu.file.new" = "New";
+"menu.file.open" = "Open…";
+"menu.file.close" = "Close";
+"menu.file.save" = "Save";
+"menu.file.saveAs" = "Save As…";
+"menu.file.revert" = "Revert to Saved";
+
+/* Edit Menu */
+"menu.edit" = "Edit";
+"menu.edit.undo" = "Undo";
+"menu.edit.redo" = "Redo";
+"menu.edit.cut" = "Cut";
+"menu.edit.copy" = "Copy";
+"menu.edit.paste" = "Paste";
+"menu.edit.selectAll" = "Select All";
+"menu.edit.find" = "Find…";
+"menu.edit.findAndReplace" = "Find and Replace…";
+"menu.edit.findNext" = "Find Next";
+"menu.edit.findPrevious" = "Find Previous";
+
+/* View Menu */
+"menu.view" = "View";
+"menu.view.togglePreview" = "Toggle Preview";
+"menu.view.toggleSplit" = "Toggle Split View";
+"menu.view.previewAsMarkdown" = "Preview as Markdown";
+"menu.view.zoomIn" = "Zoom In";
+"menu.view.zoomOut" = "Zoom Out";
+"menu.view.actualSize" = "Actual Size";
+"menu.view.extensions" = "Extensions";
+"menu.view.ext.alerts" = "GitHub Alerts";
+"menu.view.ext.math" = "TeX Math (KaTeX)";
+"menu.view.ext.mermaid" = "Mermaid Diagrams";
+
+/* Window Menu */
+"menu.window" = "Window";
+"menu.window.minimize" = "Minimize";
+"menu.window.zoom" = "Zoom";
+"menu.window.bringAllToFront" = "Bring All to Front";
+
+/* Toolbar */
+"toolbar.mode.edit" = "Edit";
+"toolbar.mode.split" = "Split";
+"toolbar.mode.preview" = "Preview";
+"toolbar.mode.label" = "View Mode";
+"toolbar.mode.tooltip" = "Switch between Edit, Split (⇧⌘R), and Preview (⌘R)";
+
+/* Document & Save Panel */
+"doc.untitled" = "Untitled";
+"save.format.label" = "Format:";
+"save.format.markdown" = "Markdown (.md)";
+"save.format.plainText" = "Plain Text (.txt)";
+
+/* Alerts */
+"alert.external.missing.title" = "This file was moved or deleted by another application.";
+"alert.external.missing.info" = "Choose Save As to write your edits to a file, or Cancel to keep editing.";
+"alert.external.changed.title" = "This file was changed by another application.";
+"alert.external.changed.info" = "Saving now would overwrite changes made outside Sutto. Choose how to proceed.";
+"alert.button.cancel" = "Cancel";
+"alert.button.saveAs" = "Save As…";
+"alert.button.reload" = "Discard Changes and Reload";
+"alert.writeFailed.title" = "Could not save the file.";
+"alert.writeFailed.relocated" = "%@\n\nYour current edits remain in the editor. The original file was moved to:\n%@";
+"alert.writeFailed.intact" = "%@\n\nYour original file and current edits were not modified. You can save to a different location.";
+"preview.copyCode" = "Copy code";
