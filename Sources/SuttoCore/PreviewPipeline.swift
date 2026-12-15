@@ -547,6 +547,7 @@ public actor PreviewPipeline {
             hasMath: localBlock.hasMath,
             hasMermaid: localBlock.hasMermaid,
             hasAlert: localBlock.hasAlert,
+            hasMedia: localBlock.hasMedia,
             html: localBlock.html
         )
 
@@ -569,6 +570,7 @@ public actor PreviewPipeline {
                         hasMath: b.hasMath,
                         hasMermaid: b.hasMermaid,
                         hasAlert: b.hasAlert,
+                        hasMedia: b.hasMedia,
                         html: b.html
                     )
                 }

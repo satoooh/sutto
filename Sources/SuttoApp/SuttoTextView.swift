@@ -2,10 +2,19 @@ import AppKit
 import Darwin
 import SuttoCore
 
+public enum EditorDropIntent: Equatable, Sendable {
+    case openDocuments(Int)
+    case insertImages(Int)
+    case insertVideos(Int)
+    case insertMedia(Int)
+    case insertMediaAndOpenDocuments(mediaCount: Int, docCount: Int)
+}
+
 @MainActor
 public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
     public var onFilesDropped: (([URL]) -> Void)?
-    public var onFileDragHighlightChanged: ((Bool) -> Void)?
+    public var onMediaDropped: (([URL], Int) -> Void)?
+    public var onDropIntentChanged: ((EditorDropIntent?) -> Void)?
     public var onCompositionEnded: (() -> Void)?
     public var onIMEStateChanged: ((Bool) -> Void)?
     public var onEditDelta: ((NSRange, String) -> Void)?
@@ -30,7 +39,11 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
     private var cachedFont: NSFont?
     private var cachedParagraphStyle: NSParagraphStyle?
     private var cachedTextAttributes: [NSAttributedString.Key: Any] = [:]
-    nonisolated(unsafe) private var fallbackObserver: NSObjectProtocol?
+    private let observerBag = ObserverBag()
+    private var preDragSelectedRanges: [NSValue]?
+    private var preDragSelectionAffinity: NSSelectionAffinity = .downstream
+    private var cachedDragClassification: (mediaURLs: [URL], documentURLs: [URL], intent: EditorDropIntent?)?
+    private var lastPublishedDropIntent: EditorDropIntent?
 
     public static func makeTextKit2Editor(frame: NSRect) -> SuttoTextView {
         let contentStorage = NSTextContentStorage()
@@ -47,12 +60,6 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         let textView = SuttoTextView(frame: frame, textContainer: container)
         textView.configureEditorDefaults()
         return textView
-    }
-
-    deinit {
-        if let observer = fallbackObserver {
-            NotificationCenter.default.removeObserver(observer)
-        }
     }
 
     private func configureEditorDefaults() {
@@ -86,10 +93,9 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
 
         textContentStorage?.textStorage?.delegate = self
 
-        fallbackObserver = NotificationCenter.default.addObserver(
+        observerBag.addObserver(
             forName: NSTextView.willSwitchToNSLayoutManagerNotification,
-            object: self,
-            queue: .main
+            object: self
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.didFallbackToTextKit1 = true
@@ -405,42 +411,142 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
     }
 
     public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        if hasDroppedFiles(sender) {
-            onFileDragHighlightChanged?(true)
+        let classified = classifyDroppedFiles(sender)
+        cachedDragClassification = classified
+        if let intent = classified.intent {
+            if preDragSelectedRanges == nil {
+                preDragSelectedRanges = selectedRanges
+                preDragSelectionAffinity = selectionAffinity
+            }
+            publishDropIntent(intent)
+            if !classified.mediaURLs.isEmpty && !hasMarkedText() {
+                updateDropInsertionCaret(for: sender)
+            }
             return .copy
         }
         return super.draggingEntered(sender)
     }
 
     public override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        if hasDroppedFiles(sender) {
+        let classified = cachedDragClassification ?? classifyDroppedFiles(sender)
+        if let intent = classified.intent {
+            publishDropIntent(intent)
+            if !classified.mediaURLs.isEmpty && !hasMarkedText() {
+                updateDropInsertionCaret(for: sender)
+            }
             return .copy
         }
         return super.draggingUpdated(sender)
     }
 
     public override func draggingExited(_ sender: NSDraggingInfo?) {
-        onFileDragHighlightChanged?(false)
+        restoreSelectionIfCancelled()
+        cachedDragClassification = nil
+        publishDropIntent(nil)
         super.draggingExited(sender)
     }
 
     public override func draggingEnded(_ sender: NSDraggingInfo) {
-        onFileDragHighlightChanged?(false)
+        restoreSelectionIfCancelled()
+        cachedDragClassification = nil
+        publishDropIntent(nil)
         super.draggingEnded(sender)
     }
 
     public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        onFileDragHighlightChanged?(false)
-        let urls = extractDroppedFileURLs(sender)
-        if !urls.isEmpty {
-            onFilesDropped?(urls)
+        let classified = cachedDragClassification ?? classifyDroppedFiles(sender)
+        cachedDragClassification = nil
+        preDragSelectedRanges = nil
+        publishDropIntent(nil)
+        if !classified.mediaURLs.isEmpty {
+            let localPoint = convert(sender.draggingLocation, from: nil)
+            let dropIndex = min(characterIndexForInsertion(at: localPoint), (string as NSString).length)
+            onMediaDropped?(classified.mediaURLs, dropIndex)
+            if !classified.documentURLs.isEmpty {
+                onFilesDropped?(classified.documentURLs)
+            }
+            return true
+        }
+        if !classified.documentURLs.isEmpty {
+            onFilesDropped?(classified.documentURLs)
             return true
         }
         return super.performDragOperation(sender)
     }
 
-    private func hasDroppedFiles(_ info: NSDraggingInfo) -> Bool {
-        !extractDroppedFileURLs(info).isEmpty
+    private func publishDropIntent(_ intent: EditorDropIntent?) {
+        guard intent != lastPublishedDropIntent else { return }
+        lastPublishedDropIntent = intent
+        onDropIntentChanged?(intent)
+    }
+
+    private func restoreSelectionIfCancelled() {
+        guard let saved = preDragSelectedRanges else { return }
+        preDragSelectedRanges = nil
+        guard !hasMarkedText() else { return }
+        let maxLen = (string as NSString).length
+        let clamped: [NSValue] = saved.map { val in
+            let r = val.rangeValue
+            let loc = min(r.location, maxLen)
+            let len = min(r.length, maxLen - loc)
+            return NSValue(range: NSRange(location: loc, length: len))
+        }
+        if !clamped.isEmpty {
+            setSelectedRanges(clamped, affinity: preDragSelectionAffinity, stillSelecting: false)
+        }
+    }
+
+    private func updateDropInsertionCaret(for info: NSDraggingInfo) {
+        let localPoint = convert(info.draggingLocation, from: nil)
+        let idx = min(characterIndexForInsertion(at: localPoint), (string as NSString).length)
+        if selectedRange().location != idx || selectedRange().length != 0 {
+            setSelectedRange(NSRange(location: idx, length: 0))
+        }
+    }
+
+    private func classifyDroppedFiles(_ info: NSDraggingInfo) -> (mediaURLs: [URL], documentURLs: [URL], intent: EditorDropIntent?) {
+        let urls = extractDroppedFileURLs(info)
+        guard !urls.isEmpty else { return ([], [], nil) }
+        var images = 0
+        var videos = 0
+        var mediaURLs: [URL] = []
+        var docURLs: [URL] = []
+        for url in urls {
+            switch MediaAttachmentPolicy.classify(url: url) {
+            case .image:
+                images += 1
+                mediaURLs.append(url)
+            case .video:
+                videos += 1
+                mediaURLs.append(url)
+            case .document:
+                docURLs.append(url)
+            case .unsupported:
+                break
+            }
+        }
+        if !mediaURLs.isEmpty && !docURLs.isEmpty {
+            return (
+                mediaURLs,
+                docURLs,
+                .insertMediaAndOpenDocuments(mediaCount: mediaURLs.count, docCount: docURLs.count)
+            )
+        }
+        if !mediaURLs.isEmpty {
+            let intent: EditorDropIntent
+            if images > 0 && videos == 0 {
+                intent = .insertImages(images)
+            } else if videos > 0 && images == 0 {
+                intent = .insertVideos(videos)
+            } else {
+                intent = .insertMedia(mediaURLs.count)
+            }
+            return (mediaURLs, docURLs, intent)
+        }
+        if !docURLs.isEmpty {
+            return ([], docURLs, .openDocuments(docURLs.count))
+        }
+        return ([], [], nil)
     }
 
     private func extractDroppedFileURLs(_ info: NSDraggingInfo) -> [URL] {

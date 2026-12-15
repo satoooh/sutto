@@ -3,6 +3,19 @@ import Darwin
 import SuttoCore
 import UniformTypeIdentifiers
 
+private final class SaveCompletionBox: @unchecked Sendable {
+    let handler: (Error?) -> Void
+    init(_ handler: @escaping (Error?) -> Void) {
+        self.handler = handler
+    }
+}
+
+private struct PendingSaveRequest {
+    let url: URL?
+    let typeName: String?
+    let saveOperation: NSDocument.SaveOperationType?
+}
+
 @objc(SuttoDocument)
 @MainActor
 public final class SuttoDocument: NSDocument {
@@ -18,8 +31,20 @@ public final class SuttoDocument: NSDocument {
     private static let isAutomatedBenchMode: Bool = CommandLine.arguments.contains {
         $0.hasPrefix("--bench-") || $0.hasPrefix("--capture-screenshots=")
     }
-    nonisolated(unsafe) private var undoObservers: [NSObjectProtocol] = []
-    private var pendingSaveAfterIME = false
+    private let observerBag = ObserverBag()
+    private let preferencesStore = AppPreferencesStore()
+    private var autosavePolicy = AutosavePolicy(idleDelaySeconds: 1.5)
+    private var autosaveTask: Task<Void, Never>?
+    private var activeAutosaveWriteTask: Task<Void, Never>?
+    private var activeAutosaveGate: AtomicSaveCancellationGate?
+    private var isAutosaveInFlight = false
+    private var isClosed = false
+    private var hasPendingTextEdit = false
+    private var editRevision: UInt64 = 0
+    public var allowAutosaveInAutomatedTests: Bool = false
+    public var autosaveIdleDelayOverride: TimeInterval?
+
+    private var pendingSaveRequest: PendingSaveRequest?
     private weak var primaryWindowController: SuttoWindowController?
     private var saveFormatChoice: SaveFormatChoice = .markdown
     private weak var activeSavePanel: NSSavePanel?
@@ -30,7 +55,7 @@ public final class SuttoDocument: NSDocument {
         self.recoveryStore = RecoveryDraftStore(directoryURL: RecoveryDraftStore.defaultDirectoryURL())
         super.init()
         self.fileType = "net.daringfireball.markdown"
-        installUndoObservers()
+        installObservers()
     }
 
     public init(recoveryDraft: RecoveryDraft, store: RecoveryDraftStore) {
@@ -50,33 +75,42 @@ public final class SuttoDocument: NSDocument {
             self.fileType = "net.daringfireball.markdown"
         }
         self.updateChangeCount(.changeDone)
-        installUndoObservers()
+        installObservers()
     }
 
-    deinit {
-        for observer in undoObservers {
-            NotificationCenter.default.removeObserver(observer)
-        }
-    }
-
-    private func installUndoObservers() {
-        guard let undoManager else { return }
-        let names: [Notification.Name] = [
-            .NSUndoManagerDidUndoChange,
-            .NSUndoManagerDidRedoChange
-        ]
-        for name in names {
-            let observer = NotificationCenter.default.addObserver(
-                forName: name,
-                object: undoManager,
-                queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.syncRecoveryDraftState()
+    private func installObservers() {
+        if let undoManager {
+            let names: [Notification.Name] = [
+                .NSUndoManagerDidUndoChange,
+                .NSUndoManagerDidRedoChange,
+                .NSUndoManagerDidCloseUndoGroup
+            ]
+            for name in names {
+                observerBag.addObserver(forName: name, object: undoManager) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, !self.isClosed else { return }
+                        if name != .NSUndoManagerDidCloseUndoGroup {
+                            self.editRevision &+= 1
+                            self.cancelPendingAndInFlightAutosave()
+                            self.hasPendingTextEdit = self.isDocumentEdited
+                        }
+                        self.syncRecoveryDraftState()
+                        self.scheduleAutosaveIfNeeded()
+                    }
                 }
             }
-            undoObservers.append(observer)
         }
+        observerBag.addObserver(forName: AppDelegate.appPreferencesDidChangeNotification) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.scheduleAutosaveIfNeeded()
+            }
+        }
+    }
+
+    private func cancelPendingAndInFlightAutosave() {
+        autosaveTask?.cancel()
+        autosaveTask = nil
+        activeAutosaveGate?.cancel()
     }
 
     public override class var autosavesInPlace: Bool {
@@ -114,6 +148,10 @@ public final class SuttoDocument: NSDocument {
         let format = DocumentFileFormat.detect(from: url)
 
         MainActor.assumeIsolated {
+            self.editRevision &+= 1
+            self.hasPendingTextEdit = false
+            self.cancelPendingAndInFlightAutosave()
+            self.autosavePolicy.clearExternalConflictSuspension()
             self.initialText = decoded.text
             self.textMetadata = decoded.metadata
             self.fileFingerprint = fingerprint
@@ -124,6 +162,10 @@ public final class SuttoDocument: NSDocument {
     }
 
     public override func revert(toContentsOf url: URL, ofType typeName: String) throws {
+        editRevision &+= 1
+        hasPendingTextEdit = false
+        cancelPendingAndInFlightAutosave()
+        autosavePolicy.clearExternalConflictSuspension()
         try super.revert(toContentsOf: url, ofType: typeName)
         clearRecoveryDraft()
     }
@@ -192,8 +234,9 @@ public final class SuttoDocument: NSDocument {
     }
 
     @IBAction public override func save(_ sender: Any?) {
+        guard !isClosed else { return }
         if primaryWindowController?.textView.hasMarkedText() == true {
-            pendingSaveAfterIME = true
+            pendingSaveRequest = PendingSaveRequest(url: nil, typeName: nil, saveOperation: nil)
             return
         }
         syncFileModificationDateBeforeSave()
@@ -209,6 +252,44 @@ public final class SuttoDocument: NSDocument {
         super.save(withDelegate: delegate, didSave: didSaveSelector, contextInfo: contextInfo)
     }
 
+    public override func canClose(
+        withDelegate delegate: Any,
+        shouldClose shouldCloseSelector: Selector?,
+        contextInfo: UnsafeMutableRawPointer?
+    ) {
+        if !isClosed,
+           !Self.isAutomatedBenchMode,
+           let targetURL = fileURL,
+           let expected = fileFingerprint,
+           isDocumentEdited,
+           !isAutosaveInFlight,
+           activeAutosaveWriteTask == nil,
+           preferencesStore.load().autosaveEnabled,
+           !autosavePolicy.isSuspendedForExternalConflict,
+           primaryWindowController?.textView.hasMarkedText() != true
+        {
+            cancelPendingAndInFlightAutosave()
+            let textToSave = currentText
+            if let outcome = try? AtomicFileWriter.save(
+                text: textToSave,
+                metadata: textMetadata,
+                to: targetURL,
+                expectedFingerprint: expected
+            ) {
+                self.fileFingerprint = outcome.fingerprint
+                self.fileModificationDate = outcome.fingerprint.modificationDate
+                self.textMetadata = outcome.updatedMetadata
+                self.initialText = textToSave
+                self.hasPendingTextEdit = false
+                self.updateChangeCount(.changeCleared)
+                self.clearRecoveryDraft()
+            } else {
+                self.autosavePolicy.suspendForExternalConflict()
+            }
+        }
+        super.canClose(withDelegate: delegate, shouldClose: shouldCloseSelector, contextInfo: contextInfo)
+    }
+
     private func syncFileModificationDateBeforeSave() {
         guard let url = fileURL, fileFingerprint != nil else { return }
         let resolvedURL = url.resolvingSymlinksInPath()
@@ -218,10 +299,21 @@ public final class SuttoDocument: NSDocument {
     }
 
     public func handleIMECompositionEnded() {
-        guard pendingSaveAfterIME else { return }
-        pendingSaveAfterIME = false
-        syncFileModificationDateBeforeSave()
-        super.save(nil)
+        guard !isClosed else {
+            pendingSaveRequest = nil
+            return
+        }
+        if let pending = pendingSaveRequest {
+            pendingSaveRequest = nil
+            if let url = pending.url, let typeName = pending.typeName, let op = pending.saveOperation {
+                save(to: url, ofType: typeName, for: op) { _ in }
+            } else {
+                syncFileModificationDateBeforeSave()
+                super.save(nil)
+            }
+            return
+        }
+        scheduleAutosaveIfNeeded()
     }
 
     public override func save(
@@ -230,6 +322,11 @@ public final class SuttoDocument: NSDocument {
         for saveOperation: NSDocument.SaveOperationType,
         completionHandler: @escaping (Error?) -> Void
     ) {
+        guard !isClosed else {
+            completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
+            return
+        }
+
         let isSaveAs: Bool
         switch saveOperation {
         case .saveOperation:
@@ -242,13 +339,53 @@ public final class SuttoDocument: NSDocument {
         }
 
         if primaryWindowController?.textView.hasMarkedText() == true {
-            pendingSaveAfterIME = true
+            pendingSaveRequest = PendingSaveRequest(url: url, typeName: typeName, saveOperation: saveOperation)
             completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
             return
         }
 
+        cancelPendingAndInFlightAutosave()
+
+        if let inFlight = activeAutosaveWriteTask {
+            let completionBox = SaveCompletionBox(completionHandler)
+            Task { @MainActor [weak self] in
+                await inFlight.value
+                guard let self, !self.isClosed else {
+                    completionBox.handler(NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
+                    return
+                }
+                if self.primaryWindowController?.textView.hasMarkedText() == true {
+                    self.pendingSaveRequest = PendingSaveRequest(url: url, typeName: typeName, saveOperation: saveOperation)
+                    completionBox.handler(NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
+                    return
+                }
+                self.performExplicitSave(
+                    to: url,
+                    saveOperation: saveOperation,
+                    isSaveAs: isSaveAs,
+                    completionHandler: completionBox.handler
+                )
+            }
+            return
+        }
+
+        performExplicitSave(
+            to: url,
+            saveOperation: saveOperation,
+            isSaveAs: isSaveAs,
+            completionHandler: completionHandler
+        )
+    }
+
+    private func performExplicitSave(
+        to url: URL,
+        saveOperation: NSDocument.SaveOperationType,
+        isSaveAs: Bool,
+        completionHandler: @escaping (Error?) -> Void
+    ) {
         let expected = isSaveAs ? nil : fileFingerprint
         let textToSave = currentText
+        let snapshotRevision = editRevision
 
         do {
             let outcome = try AtomicFileWriter.save(
@@ -259,6 +396,7 @@ public final class SuttoDocument: NSDocument {
             )
             if saveOperation != .saveToOperation {
                 primaryWindowController?.textView.breakUndoCoalescing()
+                self.autosavePolicy.clearExternalConflictSuspension()
                 self.fileURL = url
                 self.fileFingerprint = outcome.fingerprint
                 self.fileModificationDate = outcome.fingerprint.modificationDate
@@ -266,14 +404,19 @@ public final class SuttoDocument: NSDocument {
                 self.documentFormat = DocumentFileFormat.detect(from: url)
                 self.fileType = Self.documentTypeIdentifier(for: self.documentFormat)
                 self.initialText = textToSave
-                self.updateChangeCount(.changeCleared)
-                self.clearRecoveryDraft()
+                if self.editRevision == snapshotRevision {
+                    self.hasPendingTextEdit = false
+                    self.updateChangeCount(.changeCleared)
+                    self.clearRecoveryDraft()
+                }
                 self.primaryWindowController?.documentFormatDidUpdate(self.documentFormat)
                 self.primaryWindowController?.synchronizeWindowTitleWithDocumentName()
             }
             completionHandler(nil)
         } catch let saveError as FileSaveError {
             switch saveError {
+            case .cancelled:
+                completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
             case .externalModificationDetected(let diskFingerprint):
                 presentExternalModificationSheet(
                     attemptedURL: url,
@@ -390,7 +533,132 @@ public final class SuttoDocument: NSDocument {
     }
 
     public func editorTextDidChange() {
+        editRevision &+= 1
+        hasPendingTextEdit = true
         syncRecoveryDraftState()
+        scheduleAutosaveIfNeeded()
+    }
+
+    public var isAutosaveSuspendedForExternalConflict: Bool {
+        autosavePolicy.isSuspendedForExternalConflict
+    }
+
+    public func scheduleAutosaveIfNeeded() {
+        autosaveTask?.cancel()
+        autosaveTask = nil
+
+        // Fast O(1) gates first — never touch full document text on keystrokes
+        guard !isClosed else { return }
+        let eligible = autosavePolicy.shouldScheduleAutosave(
+            autosaveEnabled: preferencesStore.load().autosaveEnabled,
+            hasFileURL: fileURL != nil,
+            hasFileFingerprint: fileFingerprint != nil,
+            isDocumentEdited: isDocumentEdited || hasPendingTextEdit,
+            isComposingIME: primaryWindowController?.textView.hasMarkedText() == true,
+            isSaveInFlight: isAutosaveInFlight,
+            isAutomatedBenchMode: Self.isAutomatedBenchMode && !allowAutosaveInAutomatedTests
+        )
+        guard eligible else { return }
+
+        let delay = max(0.05, autosaveIdleDelayOverride ?? autosavePolicy.idleDelaySeconds)
+        let delayNs = UInt64(delay * 1_000_000_000)
+        autosaveTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: delayNs)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.autosaveTask = nil
+            self.performSilentAutosave()
+        }
+    }
+
+    private func performSilentAutosave() {
+        guard !isClosed else { return }
+        let eligible = autosavePolicy.shouldScheduleAutosave(
+            autosaveEnabled: preferencesStore.load().autosaveEnabled,
+            hasFileURL: fileURL != nil,
+            hasFileFingerprint: fileFingerprint != nil,
+            isDocumentEdited: isDocumentEdited || hasPendingTextEdit,
+            isComposingIME: primaryWindowController?.textView.hasMarkedText() == true,
+            isSaveInFlight: isAutosaveInFlight,
+            isAutomatedBenchMode: Self.isAutomatedBenchMode && !allowAutosaveInAutomatedTests
+        )
+        guard eligible, let targetURL = fileURL, let expectedFingerprint = fileFingerprint else { return }
+
+        let snapshotRevision = editRevision
+        let textToSave = currentText
+        if textToSave == initialText {
+            hasPendingTextEdit = false
+            return
+        }
+        let metadataSnapshot = textMetadata
+        let gate = AtomicSaveCancellationGate()
+        activeAutosaveGate = gate
+        isAutosaveInFlight = true
+
+        let writeTask = Task<Void, Never> { @MainActor [weak self] in
+            let result: Result<FileSaveOutcome, Error> = await Task.detached(priority: .utility) {
+                do {
+                    let outcome = try AtomicFileWriter.save(
+                        text: textToSave,
+                        metadata: metadataSnapshot,
+                        to: targetURL,
+                        expectedFingerprint: expectedFingerprint,
+                        cancellationGate: gate
+                    )
+                    return .success(outcome)
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+
+            guard let self else { return }
+            self.isAutosaveInFlight = false
+            self.activeAutosaveWriteTask = nil
+            if self.activeAutosaveGate === gate {
+                self.activeAutosaveGate = nil
+            }
+
+            switch result {
+            case .failure(let error):
+                if let saveError = error as? FileSaveError, case .cancelled = saveError {
+                    return
+                }
+                guard !self.isClosed else { return }
+                self.autosavePolicy.suspendForExternalConflict()
+                if let saveError = error as? FileSaveError, case .externalModificationDetected = saveError {
+                    return
+                }
+                fputs("Sutto autosave failed: \(error)\n", stderr)
+            case .success(let outcome):
+                self.fileFingerprint = outcome.fingerprint
+                self.fileModificationDate = outcome.fingerprint.modificationDate
+                self.textMetadata = outcome.updatedMetadata
+                self.initialText = textToSave
+                guard !self.isClosed, !self.windowControllers.isEmpty, self.fileURL == targetURL else { return }
+
+                if self.editRevision == snapshotRevision {
+                    self.hasPendingTextEdit = false
+                    if self.primaryWindowController?.textView.hasMarkedText() != true {
+                        self.primaryWindowController?.textView.breakUndoCoalescing()
+                    }
+                    self.updateChangeCount(.changeCleared)
+                    self.clearRecoveryDraft()
+                } else {
+                    let divergesFromDisk = (self.currentText != textToSave)
+                    self.hasPendingTextEdit = divergesFromDisk
+                    if divergesFromDisk && !self.isDocumentEdited {
+                        self.updateChangeCount(.changeDone)
+                    }
+                    if divergesFromDisk {
+                        self.scheduleAutosaveIfNeeded()
+                    }
+                }
+            }
+        }
+        activeAutosaveWriteTask = writeTask
     }
 
     private var isEditorTextEmpty: Bool {
@@ -501,6 +769,10 @@ public final class SuttoDocument: NSDocument {
     }
 
     public override func close() {
+        isClosed = true
+        pendingSaveRequest = nil
+        cancelPendingAndInFlightAutosave()
+        observerBag.invalidateAll()
         clearRecoveryDraft()
         super.close()
     }

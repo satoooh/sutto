@@ -20,6 +20,10 @@ public enum PreviewSecurityPolicy {
             let filename = String(path.dropFirst("/katex/fonts/".count))
             return !filename.contains("/") && !filename.isEmpty
         }
+        if path.hasPrefix("/doc-media/") {
+            let token = String(path.dropFirst("/doc-media/".count))
+            return !token.isEmpty && token.count <= 64 && token.allSatisfy { $0.isHexDigit }
+        }
         return false
     }
 
@@ -41,15 +45,35 @@ public enum PreviewSecurityPolicy {
         return decoded.isEmpty ? nil : decoded
     }
 
-    public static func contentSecurityPolicy(nonce: String) -> String {
-        [
+    public static func contentSecurityPolicy(
+        nonce: String,
+        allowLocalMedia: Bool = false,
+        allowRemoteMedia: Bool = false
+    ) -> String {
+        let imgSrc: String
+        let mediaSrc: String
+        switch (allowLocalMedia, allowRemoteMedia) {
+        case (false, false):
+            imgSrc = "'none'"
+            mediaSrc = "'none'"
+        case (true, false):
+            imgSrc = "\(assetScheme):"
+            mediaSrc = "\(assetScheme):"
+        case (false, true):
+            imgSrc = "https:"
+            mediaSrc = "https:"
+        case (true, true):
+            imgSrc = "\(assetScheme): https:"
+            mediaSrc = "\(assetScheme): https:"
+        }
+        return [
             "default-src 'none'",
             "style-src 'unsafe-inline' \(assetScheme):",
             "script-src 'nonce-\(nonce)' \(assetScheme):",
             "font-src \(assetScheme):",
-            "img-src 'none'",
+            "img-src \(imgSrc)",
             "connect-src 'none'",
-            "media-src 'none'",
+            "media-src \(mediaSrc)",
             "object-src 'none'",
             "frame-src 'none'",
             "base-uri 'none'",

@@ -108,9 +108,9 @@ GitHub Actions が 2 段階ジョブで実行されます。
 
 ## 3. ユーザーのインストールと自動更新
 
-- **GitHub Releases**: ダウンロードして解凍・起動すると、Apple 公証済みのため Gatekeeper で正規配布物として検証されます。起動後は Sparkle 2 が `https://github.com/satoooh/sutto/releases/latest/download/appcast.xml`（EdDSA 署名＋Bundle ID 検証必須）を定期確認し、新バージョンがあれば通知して手動承認後に更新します。
+- **GitHub Releases**: ダウンロードして解凍・起動すると、Apple 公証済みのため Gatekeeper で正規配布物として検証されます。起動後は Sparkle 2 が `https://github.com/satoooh/sutto/releases/latest/download/appcast.xml`（EdDSA 署名＋Bundle ID 検証必須）を定期確認し、既定でバックグラウンドダウンロードと次回終了時の自動更新を行います。
 - **Homebrew（Tap 作成後）**:
   ```sh
   brew install --cask satoooh/tap/sutto
   ```
-- **オフライン / 手動更新のみにしたい場合**: メニューの **Sutto > アップデートを自動的に確認** のチェックを外します。
+- **完全オフライン / 手動更新のみにしたい場合**: **Sutto > 設定… (`⌘,`)** から「アップデートを自動的に確認」「アップデートを自動的にダウンロードしてインストール」、および「リモートの HTTPS 画像・動画を表示」をオフにします。

@@ -1,5 +1,6 @@
 /* App Menu */
 "menu.app.about" = "About Sutto";
+"menu.app.settings" = "Settings…";
 "menu.app.checkForUpdates" = "Check for Updates…";
 "menu.app.autoCheckUpdates" = "Automatically Check for Updates";
 "menu.app.hide" = "Hide Sutto";
@@ -73,3 +74,33 @@
 "alert.writeFailed.intact" = "%@\n\nYour original file and current edits were not modified. You can save to a different location.";
 "preview.copyCode" = "Copy code";
 "preview.copyHeadingLink" = "Copy heading link";
+
+/* Settings */
+"settings.window.title" = "Settings";
+"settings.section.appearance" = "Appearance";
+"settings.appearance.label" = "Appearance";
+"settings.appearance.system" = "System";
+"settings.appearance.light" = "Light";
+"settings.appearance.dark" = "Dark";
+"settings.section.editing" = "Editing & Saving";
+"settings.autosave.title" = "Automatically save changes to saved files";
+"settings.autosave.caption" = "Untitled documents aren’t saved to a file until you press ⌘S (a local recovery draft protects unsaved text).";
+"settings.section.preview" = "Preview";
+"settings.preview.remoteMedia" = "Load remote HTTPS images and videos";
+"settings.preview.remoteMediaCaption" = "Local media in the document folder or dropped during this session renders locally when available.";
+"settings.section.updates" = "Software Updates";
+"settings.updates.autoCheck" = "Automatically check for updates";
+"settings.updates.autoDownload" = "Automatically download and install updates";
+"settings.updates.checkNow" = "Check Now…";
+"settings.updates.unconfigured" = "Automatic updates are enabled in signed release builds.";
+"settings.updates.version" = "Version %@";
+
+/* Drag & Drop Intent */
+"drop.openFile" = "Open File";
+"drop.openFiles" = "Open %d Files";
+"drop.insertImage" = "Insert Image";
+"drop.insertImages" = "Insert %d Images";
+"drop.attachVideo" = "Attach Video";
+"drop.attachVideos" = "Attach %d Videos";
+"drop.insertMedia" = "Insert %d Media Items";
+"drop.insertMediaAndOpenFiles" = "Insert %d Media, Open %d Files";

@@ -4,12 +4,14 @@ public struct BlockPatchItem: Sendable, Equatable, Codable {
     public let contentHash: String
     public let hasMath: Bool
     public let hasMermaid: Bool
+    public let hasMedia: Bool
     public let html: String
 
     public init(block: RenderedBlock) {
         self.contentHash = String(block.contentHash, radix: 16)
         self.hasMath = block.hasMath
         self.hasMermaid = block.hasMermaid
+        self.hasMedia = block.hasMedia
         self.html = block.html
     }
 }
