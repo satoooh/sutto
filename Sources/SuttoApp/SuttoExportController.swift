@@ -160,6 +160,8 @@ private final class OffscreenRichExportSession {
     func renderAndWait(
         rendered: RenderedDocument,
         settings: ExtensionSettings,
+        presentation: PreviewPresentation = .document,
+        mindMapTreeJSON: String? = nil,
         timeoutSeconds: Double = 8.0
     ) async -> WKWebView? {
         previewController.ensureWebViewCreated(
@@ -197,7 +199,15 @@ private final class OffscreenRichExportSession {
             return nil
         }
 
-        // Wait until bundled KaTeX / Mermaid finish rendering (or return nil at timeout so caller falls back cleanly).
+        if presentation == .mindmap {
+            await withCheckedContinuation { cont in
+                previewController.setMindMapMode(active: true, treeJSON: mindMapTreeJSON) {
+                    cont.resume()
+                }
+            }
+        }
+
+        // Wait until bundled KaTeX / Mermaid / Markmap finish rendering (or return nil at timeout so caller falls back cleanly).
         let settled = await SuttoExportController.waitForExtensionsIdle(
             in: wv,
             expectedGeneration: 1,
@@ -349,7 +359,9 @@ final class SuttoExportController: NSObject {
         livePreviewWebView: WKWebView?,
         livePreviewGeneration: UInt64? = nil,
         documentDirectory: URL?,
-        allowedDroppedURLs: Set<URL>
+        allowedDroppedURLs: Set<URL>,
+        previewPresentation: PreviewPresentation = .document,
+        documentTitle: String = "Mind Map"
     ) {
         let printInfo = Self.defaultPrintInfo()
         if !isMarkdown {
@@ -364,6 +376,11 @@ final class SuttoExportController: NSObject {
         let rendered = MarkdownRenderer.render(markdown, settings: settings)
         let needsRichExtensions = (settings.texMathEnabled && rendered.hasMath)
             || (settings.mermaidEnabled && rendered.hasMermaid)
+            || (settings.markmapEnabled && rendered.hasMarkmap)
+            || previewPresentation == .mindmap
+        let mindMapTreeJSON: String? = previewPresentation == .mindmap
+            ? MarkmapParser.encodeJSON(MarkmapParser.parse(markdown, fallbackTitle: documentTitle))
+            : nil
 
         if let wv = livePreviewWebView {
             if !needsRichExtensions {
@@ -382,10 +399,21 @@ final class SuttoExportController: NSObject {
                        deadline: Date().addingTimeInterval(4.0)
                    )
                 {
+                    await MarkdownPreviewController.prepareForPrint(in: wv)
+                    if previewPresentation == .mindmap,
+                       let bounds = await MarkdownPreviewController.getMindMapBounds(in: wv),
+                       bounds.width > bounds.height * 1.15
+                    {
+                        printInfo.orientation = .landscape
+                    }
                     let op = wv.printOperation(with: printInfo)
                     op.showsPrintPanel = true
                     op.showsProgressPanel = true
-                    self.runModalPrintOperation(op, in: window, keepAlive: nil) { _ in }
+                    self.runModalPrintOperation(op, in: window, keepAlive: nil) { _ in
+                        Task { @MainActor in
+                            await MarkdownPreviewController.restoreAfterPrint(in: wv)
+                        }
+                    }
                     return
                 }
                 self.printDocumentOffscreen(
@@ -396,7 +424,9 @@ final class SuttoExportController: NSObject {
                     needsRichExtensions: needsRichExtensions,
                     printInfo: printInfo,
                     documentDirectory: documentDirectory,
-                    allowedDroppedURLs: allowedDroppedURLs
+                    allowedDroppedURLs: allowedDroppedURLs,
+                    previewPresentation: previewPresentation,
+                    mindMapTreeJSON: mindMapTreeJSON
                 )
             }
             return
@@ -410,7 +440,9 @@ final class SuttoExportController: NSObject {
             needsRichExtensions: needsRichExtensions,
             printInfo: printInfo,
             documentDirectory: documentDirectory,
-            allowedDroppedURLs: allowedDroppedURLs
+            allowedDroppedURLs: allowedDroppedURLs,
+            previewPresentation: previewPresentation,
+            mindMapTreeJSON: mindMapTreeJSON
         )
     }
 
@@ -422,7 +454,9 @@ final class SuttoExportController: NSObject {
         needsRichExtensions: Bool,
         printInfo: NSPrintInfo,
         documentDirectory: URL?,
-        allowedDroppedURLs: Set<URL>
+        allowedDroppedURLs: Set<URL>,
+        previewPresentation: PreviewPresentation = .document,
+        mindMapTreeJSON: String? = nil
     ) {
         if needsRichExtensions && MarkdownPreviewController.hasBundledExtensionsDirectory() {
             Task { @MainActor [weak self, weak window] in
@@ -431,7 +465,19 @@ final class SuttoExportController: NSObject {
                     documentDirectory: documentDirectory,
                     allowedDroppedURLs: allowedDroppedURLs
                 )
-                if let wv = await session.renderAndWait(rendered: rendered, settings: settings) {
+                if let wv = await session.renderAndWait(
+                    rendered: rendered,
+                    settings: settings,
+                    presentation: previewPresentation,
+                    mindMapTreeJSON: mindMapTreeJSON
+                ) {
+                    await MarkdownPreviewController.prepareForPrint(in: wv)
+                    if previewPresentation == .mindmap,
+                       let bounds = await MarkdownPreviewController.getMindMapBounds(in: wv),
+                       bounds.width > bounds.height * 1.15
+                    {
+                        printInfo.orientation = .landscape
+                    }
                     let op = wv.printOperation(with: printInfo)
                     op.showsPrintPanel = true
                     op.showsProgressPanel = true
@@ -498,6 +544,34 @@ final class SuttoExportController: NSObject {
         let livePreviewGeneration: UInt64?
         let documentDirectory: URL?
         let allowedDroppedURLs: Set<URL>
+        let previewPresentation: PreviewPresentation
+        let documentTitle: String
+
+        init(
+            title: String,
+            markdown: String,
+            isMarkdown: Bool,
+            fontSize: CGFloat,
+            settings: ExtensionSettings,
+            livePreviewWebView: WKWebView?,
+            livePreviewGeneration: UInt64?,
+            documentDirectory: URL?,
+            allowedDroppedURLs: Set<URL>,
+            previewPresentation: PreviewPresentation = .document,
+            documentTitle: String = "Mind Map"
+        ) {
+            self.title = title
+            self.markdown = markdown
+            self.isMarkdown = isMarkdown
+            self.fontSize = fontSize
+            self.settings = settings
+            self.livePreviewWebView = livePreviewWebView
+            self.livePreviewGeneration = livePreviewGeneration
+            self.documentDirectory = documentDirectory
+            self.allowedDroppedURLs = allowedDroppedURLs
+            self.previewPresentation = previewPresentation
+            self.documentTitle = documentTitle
+        }
     }
 
     func exportPDF(
@@ -568,6 +642,11 @@ final class SuttoExportController: NSObject {
         let rendered = MarkdownRenderer.render(snapshot.markdown, settings: snapshot.settings)
         let needsRichExtensions = (snapshot.settings.texMathEnabled && rendered.hasMath)
             || (snapshot.settings.mermaidEnabled && rendered.hasMermaid)
+            || (snapshot.settings.markmapEnabled && rendered.hasMarkmap)
+            || snapshot.previewPresentation == .mindmap
+        let mindMapTreeJSON: String? = snapshot.previewPresentation == .mindmap
+            ? MarkmapParser.encodeJSON(MarkmapParser.parse(snapshot.markdown, fallbackTitle: snapshot.documentTitle))
+            : nil
 
         if let liveWV = snapshot.livePreviewWebView, let liveWin = liveWV.window {
             let ready: Bool
@@ -580,7 +659,13 @@ final class SuttoExportController: NSObject {
             } else {
                 ready = true
             }
-            if ready, let pdf = await printWebViewToPaginatedPDF(webView: liveWV, hostWindow: liveWin, printInfo: printInfo) {
+            if ready, let pdf = await printWebViewToPaginatedPDF(
+                webView: liveWV,
+                hostWindow: liveWin,
+                printInfo: printInfo,
+                preparePrint: needsRichExtensions,
+                isMindMap: snapshot.previewPresentation == .mindmap
+            ) {
                 return pdf
             }
         }
@@ -589,12 +674,19 @@ final class SuttoExportController: NSObject {
                 documentDirectory: snapshot.documentDirectory,
                 allowedDroppedURLs: snapshot.allowedDroppedURLs
             )
-            let richWV = await richSession.renderAndWait(rendered: rendered, settings: snapshot.settings)
+            let richWV = await richSession.renderAndWait(
+                rendered: rendered,
+                settings: snapshot.settings,
+                presentation: snapshot.previewPresentation,
+                mindMapTreeJSON: mindMapTreeJSON
+            )
             if let wv = richWV,
                let pdf = await printWebViewToPaginatedPDF(
                    webView: wv,
                    hostWindow: richSession.hostWindow,
-                   printInfo: printInfo
+                   printInfo: printInfo,
+                   preparePrint: true,
+                   isMindMap: snapshot.previewPresentation == .mindmap
                )
             {
                 richSession.teardown()
@@ -617,14 +709,18 @@ final class SuttoExportController: NSObject {
         return await printWebViewToPaginatedPDF(
             webView: session.webView,
             hostWindow: session.hostWindow,
-            printInfo: printInfo
+            printInfo: printInfo,
+            preparePrint: false,
+            isMindMap: false
         )
     }
 
     private func printWebViewToPaginatedPDF(
         webView: WKWebView,
         hostWindow: NSWindow,
-        printInfo baseInfo: NSPrintInfo
+        printInfo baseInfo: NSPrintInfo,
+        preparePrint: Bool = false,
+        isMindMap: Bool = false
     ) async -> Data? {
         let tempDir = FileManager.default.temporaryDirectory
         let tempPDF = tempDir.appendingPathComponent("sutto-pdf-\(UUID().uuidString).pdf")
@@ -636,6 +732,16 @@ final class SuttoExportController: NSObject {
         saveInfo.horizontalPagination = .fit
         saveInfo.verticalPagination = .automatic
 
+        if preparePrint {
+            await MarkdownPreviewController.prepareForPrint(in: webView)
+        }
+        if isMindMap,
+           let bounds = await MarkdownPreviewController.getMindMapBounds(in: webView),
+           bounds.width > bounds.height * 1.15
+        {
+            saveInfo.orientation = .landscape
+        }
+
         let op = webView.printOperation(with: saveInfo)
         op.showsPrintPanel = false
         op.showsProgressPanel = false
@@ -644,6 +750,9 @@ final class SuttoExportController: NSObject {
             self.runModalPrintOperation(op, in: hostWindow, keepAlive: nil) { ok in
                 cont.resume(returning: ok)
             }
+        }
+        if preparePrint {
+            await MarkdownPreviewController.restoreAfterPrint(in: webView)
         }
         guard succeeded,
               let data = try? Data(contentsOf: tempPDF),

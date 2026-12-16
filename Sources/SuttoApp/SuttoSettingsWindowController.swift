@@ -66,6 +66,7 @@ final class SuttoSettingsWindowController: NSWindowController, NSToolbarDelegate
     private let alertsSwitch = SettingsSwitchRow.makeSwitch()
     private let mathSwitch = SettingsSwitchRow.makeSwitch()
     private let mermaidSwitch = SettingsSwitchRow.makeSwitch()
+    private let markmapSwitch = SettingsSwitchRow.makeSwitch()
 
     // Controls — System
     private let autoCheckUpdatesSwitch = SettingsSwitchRow.makeSwitch()
@@ -87,6 +88,7 @@ final class SuttoSettingsWindowController: NSWindowController, NSToolbarDelegate
     var mathSwitchForTesting: NSSwitch { mathSwitch }
     var alertsSwitchForTesting: NSSwitch { alertsSwitch }
     var mermaidSwitchForTesting: NSSwitch { mermaidSwitch }
+    var markmapSwitchForTesting: NSSwitch { markmapSwitch }
     var remoteMediaSwitchForTesting: NSSwitch { remoteMediaSwitch }
     var syntaxHighlightSwitchForTesting: NSSwitch { syntaxHighlightSwitch }
     var autosaveSwitchForTesting: NSSwitch { autosaveSwitch }
@@ -259,6 +261,7 @@ final class SuttoSettingsWindowController: NSWindowController, NSToolbarDelegate
                 items.append(("switch.alerts", alertsSwitch))
                 items.append(("switch.math", mathSwitch))
                 items.append(("switch.mermaid", mermaidSwitch))
+                items.append(("switch.markmap", markmapSwitch))
             }
             return items
         case .system:
@@ -472,6 +475,8 @@ final class SuttoSettingsWindowController: NSWindowController, NSToolbarDelegate
             mathSwitch.action = #selector(extensionToggled(_:))
             mermaidSwitch.target = self
             mermaidSwitch.action = #selector(extensionToggled(_:))
+            markmapSwitch.target = self
+            markmapSwitch.action = #selector(extensionToggled(_:))
 
             let alertsRow = SettingsSwitchRow(
                 icon: SettingsIconBadge(symbolName: "exclamationmark.bubble.fill", tint: .systemBlue),
@@ -491,9 +496,15 @@ final class SuttoSettingsWindowController: NSWindowController, NSToolbarDelegate
                 subtitle: L10n.tr("settings.preview.mermaid.subtitle", fallback: "Render fenced mermaid code blocks as SVG diagrams offline."),
                 toggleSwitch: mermaidSwitch
             )
+            let markmapRow = SettingsSwitchRow(
+                icon: SettingsIconBadge(symbolName: "flowchart", tint: .systemIndigo),
+                title: L10n.tr("menu.view.ext.markmap", fallback: "Markmap Mind Maps"),
+                subtitle: L10n.tr("settings.preview.markmap.subtitle", fallback: "Render markmap blocks and full documents as interactive mind maps."),
+                toggleSwitch: markmapSwitch
+            )
 
             let extCard = SettingsCardView(
-                rows: [alertsRow, mathRow, mermaidRow],
+                rows: [alertsRow, mathRow, mermaidRow, markmapRow],
                 dividerLeadingInset: 50
             )
             sections.append(
@@ -647,6 +658,7 @@ final class SuttoSettingsWindowController: NSWindowController, NSToolbarDelegate
         alertsSwitch.state = ext.githubAlertsEnabled ? .on : .off
         mathSwitch.state = ext.texMathEnabled ? .on : .off
         mermaidSwitch.state = ext.mermaidEnabled ? .on : .off
+        markmapSwitch.state = ext.markmapEnabled ? .on : .off
 
         let configured = updater?.isConfigured ?? false
         let ready = updater?.isReady ?? false
@@ -742,7 +754,8 @@ final class SuttoSettingsWindowController: NSWindowController, NSToolbarDelegate
         let updated = ExtensionSettings(
             githubAlertsEnabled: alertsSwitch.state == .on,
             texMathEnabled: mathSwitch.state == .on,
-            mermaidEnabled: mermaidSwitch.state == .on
+            mermaidEnabled: mermaidSwitch.state == .on,
+            markmapEnabled: markmapSwitch.state == .on
         )
         extensionStore.save(updated)
         NotificationCenter.default.post(name: AppDelegate.extensionSettingsDidChangeNotification, object: nil)

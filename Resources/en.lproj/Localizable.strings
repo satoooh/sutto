@@ -201,4 +201,14 @@
 "preview.frontmatter.title" = "Frontmatter";
 "preview.frontmatter.oneProperty" = "1 property";
 "preview.frontmatter.manyProperties" = "%d properties";
+"menu.view.mindMap" = "Mind Map View";
+"menu.view.ext.markmap" = "Markmap Mind Maps";
+"toolbar.mindMap.tooltip" = "Mind Map View";
+"settings.preview.markmap.subtitle" = "Render markmap blocks and full documents as interactive mind maps.";
+"markmap.hud.fit" = "Fit to view";
+"markmap.hud.zoomIn" = "Zoom in";
+"markmap.hud.zoomOut" = "Zoom out";
+"markmap.hud.expandAll" = "Expand all";
+"markmap.hud.collapseAll" = "Collapse all";
+"markmap.hud.toggleLayout" = "Switch layout";
 "help.sampleDocument.body" = "# Sutto Sample\n\nPress `⌘R` to read this document, or `⇧⌘R` for split view.\n\n## Try These Shortcuts\n\n- `⌘R` — Toggle Edit and Preview\n- `⇧⌘R` — Toggle Split View\n- `⇧⌘O` — Jump to Heading\n- `⌘L` — Go to Line\n- `⇧⌘I` — Document Statistics\n\n## Checklist\n\n- [x] Opens directly to a blank page\n- [ ] Click this box in Preview to toggle the Markdown source\n\n## Code\n\n```swift\nstruct Note {\n    let title: String\n    let body: String\n}\n```\n\n| Format | Shortcut |\n| --- | --- |\n| Bold | `⌘B` |\n| Italic | `⌘I` |\n| Inline Code | `⌘E` |\n| Link | `⌘K` |\n\n> Enable **GitHub Alerts**, **TeX Math**, or **Mermaid** in `Settings…` (`⌘,`) → Preview.";
