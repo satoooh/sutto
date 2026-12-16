@@ -98,7 +98,6 @@ public final class SuttoModeControl: NSView {
     private let pillLayer = CALayer()
     private var segmentContentLayers: [CALayer] = []
     private var iconLayers: [CALayer] = []
-    private var labelLayers: [CATextLayer] = []
     private var trackingArea: NSTrackingArea?
     private var accessibilityItems: [ModeSegmentAccessibilityElement] = []
     private let tooltipPopover = SuttoTooltipPopover()
@@ -106,14 +105,14 @@ public final class SuttoModeControl: NSView {
     private var cachedIconThemeIsDark: Bool?
     private var cachedIconSelectedSegment: Int?
     private var cachedIconScale: CGFloat?
+    private var isWritingQuiet = false
+    private var isPointerInside = false
 
     private let trackPadding: CGFloat = 2.0
     private let segmentGap: CGFloat = 2.0
     private let preferredHeight: CGFloat = 26.0
-    private let horizontalTextPadding: CGFloat = 10.0
-    private let iconSize: CGFloat = 12.0
-    private let iconTextGap: CGFloat = 4.0
-    private let labelFontSize: CGFloat = 12.0
+    private let compactSegmentWidth: CGFloat = 28.0
+    private let iconSize: CGFloat = 13.0
 
     public init(specs: [SegmentSpec]) {
         self.specs = specs
@@ -227,6 +226,50 @@ public final class SuttoModeControl: NSView {
         tooltipPopover.hide(immediate: true)
     }
 
+    /// Gently fades the compact mode pill while actively writing in Edit mode so attention
+    /// stays on the prose; hovering, focusing, or switching modes restores full opacity.
+    public func setWritingQuietMode(_ quiet: Bool, animated: Bool) {
+        guard isWritingQuiet != quiet else { return }
+        isWritingQuiet = quiet
+        applyQuietOpacity(animated: animated)
+    }
+
+    private func applyQuietOpacity(animated: Bool) {
+        let shouldDim = isWritingQuiet && !isPointerInside && (window?.firstResponder !== self)
+        let dimAlpha: CGFloat = SuttoTheme.shouldIncreaseContrast ? 0.55 : 0.24
+        let target: CGFloat = shouldDim ? dimAlpha : 1.0
+        if animated && !SuttoTheme.shouldReduceMotion {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = shouldDim ? 0.42 : 0.14
+                ctx.timingFunction = SuttoTheme.easeOutTimingFunction
+                self.animator().alphaValue = target
+            }
+        } else {
+            alphaValue = target
+        }
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok {
+            applyQuietOpacity(animated: true)
+        }
+        return ok
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok {
+            applyQuietOpacity(animated: true)
+        }
+        return ok
+    }
+
+    public override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
     public func setSelectedSegment(_ index: Int, animated: Bool) {
         guard index >= 0, index < specs.count else { return }
         let previousSegment = selectedSegment
@@ -278,10 +321,9 @@ public final class SuttoModeControl: NSView {
         pillLayer.shadowOffset = CGSize(width: 0, height: -0.75)
         root.addSublayer(pillLayer)
 
-        let font = NSFont.systemFont(ofSize: labelFontSize, weight: .medium)
         let scale = NSScreen.main?.backingScaleFactor ?? 2.0
 
-        for spec in specs {
+        for _ in specs {
             let content = CALayer()
             content.anchorPoint = CGPoint(x: 0.5, y: 0.5)
 
@@ -290,34 +332,19 @@ public final class SuttoModeControl: NSView {
             iconLayer.contentsScale = scale
             content.addSublayer(iconLayer)
 
-            let textLayer = CATextLayer()
-            textLayer.string = spec.title
-            textLayer.font = font
-            textLayer.fontSize = labelFontSize
-            textLayer.alignmentMode = .left
-            textLayer.contentsScale = scale
-            textLayer.isWrapped = false
-            content.addSublayer(textLayer)
-
             root.addSublayer(content)
             segmentContentLayers.append(content)
             iconLayers.append(iconLayer)
-            labelLayers.append(textLayer)
         }
     }
 
     private func computeIntrinsicSegmentWidths() {
-        let font = NSFont.systemFont(ofSize: labelFontSize, weight: .medium)
-        segmentWidths = specs.map { spec in
-            let textSize = (spec.title as NSString).size(withAttributes: [.font: font])
-            return max(64, ceil(horizontalTextPadding * 2 + iconSize + iconTextGap + textSize.width))
-        }
+        segmentWidths = specs.map { _ in compactSegmentWidth }
     }
 
     private func layoutLayers(for size: NSSize, animated: Bool) {
         let effectiveH = max(20.0, size.height > 0 ? size.height : preferredHeight)
         let segH = max(16.0, effectiveH - trackPadding * 2)
-        let font = NSFont.systemFont(ofSize: labelFontSize, weight: .medium)
 
         var rects: [NSRect] = []
         var cursorX = trackPadding
@@ -342,22 +369,11 @@ public final class SuttoModeControl: NSView {
             content.bounds = CGRect(origin: .zero, size: rect.size)
             content.position = CGPoint(x: rect.midX, y: rect.midY)
 
-            let textSize = (specs[i].title as NSString).size(withAttributes: [.font: font])
-            let groupW = iconSize + iconTextGap + ceil(textSize.width)
-            let startX = floor((rect.width - groupW) * 0.5)
-
             iconLayers[i].frame = CGRect(
-                x: startX,
+                x: floor((rect.width - iconSize) * 0.5),
                 y: floor((rect.height - iconSize) * 0.5),
                 width: iconSize,
                 height: iconSize
-            )
-            let textH = ceil(textSize.height)
-            labelLayers[i].frame = CGRect(
-                x: startX + iconSize + iconTextGap,
-                y: floor((rect.height - textH) * 0.5) - 0.5,
-                width: ceil(textSize.width) + 2,
-                height: textH
             )
         }
         CATransaction.commit()
@@ -374,8 +390,7 @@ public final class SuttoModeControl: NSView {
     public override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
-        for i in 0..<labelLayers.count {
-            labelLayers[i].contentsScale = scale
+        for i in 0..<iconLayers.count {
             iconLayers[i].contentsScale = scale
         }
         cachedIconScale = nil
@@ -406,6 +421,7 @@ public final class SuttoModeControl: NSView {
     public func refreshAccessibilityTheme() {
         cachedIconThemeIsDark = nil
         updateAppearanceColors()
+        applyQuietOpacity(animated: false)
     }
 
     private func updateAppearanceColors() {
@@ -446,8 +462,8 @@ public final class SuttoModeControl: NSView {
                 CATransaction.setDisableActions(true)
             }
 
-            let inactiveConfig = NSImage.SymbolConfiguration(pointSize: 12.0, weight: .regular)
-            let activeConfig = NSImage.SymbolConfiguration(pointSize: 12.0, weight: .semibold)
+            let inactiveConfig = NSImage.SymbolConfiguration(pointSize: 13.0, weight: .regular)
+            let activeConfig = NSImage.SymbolConfiguration(pointSize: 13.0, weight: .semibold)
 
             for i in 0..<specs.count {
                 let isSelected = (i == selectedSegment)
@@ -455,7 +471,6 @@ public final class SuttoModeControl: NSView {
                 let symName = isSelected ? specs[i].activeSymbolName : specs[i].inactiveSymbolName
                 let symConfig = isSelected ? activeConfig : inactiveConfig
 
-                labelLayers[i].foregroundColor = color.cgColor
                 if let img = NSImage(systemSymbolName: symName, accessibilityDescription: specs[i].accessibilityTitle)?
                     .withSymbolConfiguration(symConfig)
                 {
@@ -651,7 +666,17 @@ public final class SuttoModeControl: NSView {
         }
     }
 
+    public override func mouseEntered(with event: NSEvent) {
+        isPointerInside = true
+        applyQuietOpacity(animated: true)
+        mouseMoved(with: event)
+    }
+
     public override func mouseMoved(with event: NSEvent) {
+        if !isPointerInside {
+            isPointerInside = true
+            applyQuietOpacity(animated: true)
+        }
         let pt = convert(event.locationInWindow, from: nil)
         let idx = segmentIndex(at: pt)
         if idx != suppressedTooltipSegment {
@@ -665,10 +690,12 @@ public final class SuttoModeControl: NSView {
     }
 
     public override func mouseExited(with event: NSEvent) {
+        isPointerInside = false
         hoveredSegment = nil
         suppressedTooltipSegment = nil
         updateHoverIndicator()
         tooltipPopover.hide(immediate: false)
+        applyQuietOpacity(animated: true)
     }
 
     public override func mouseDown(with event: NSEvent) {

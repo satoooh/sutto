@@ -65,6 +65,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     private let updater: SuttoUpdater
     private let observerBag = ObserverBag()
     private var settingsWindowController: SuttoSettingsWindowController?
+    var settingsWindowControllerForTesting: SuttoSettingsWindowController? { settingsWindowController }
 
     public init(
         benchLaunchMode: Bool,

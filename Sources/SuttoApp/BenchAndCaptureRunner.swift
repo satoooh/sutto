@@ -107,10 +107,12 @@ enum BenchAndCaptureRunner {
 
     static func runGUIEndToEndVerification(document doc: SuttoDocument, windowController wc: SuttoWindowController) {
         let suiteName = "sutto.e2e.gui.\(UUID().uuidString)"
-        if let benchDefaults = UserDefaults(suiteName: suiteName) {
-            ExtensionSettingsStore.activeDefaults = benchDefaults
-            AppPreferencesStore.activeDefaults = benchDefaults
+        guard let benchDefaults = UserDefaults(suiteName: suiteName) else {
+            fputs("SUTTO_E2E_GUI_ERROR: failed to create isolated UserDefaults suite\n", stderr)
+            exit(1)
         }
+        ExtensionSettingsStore.activeDefaults = benchDefaults
+        AppPreferencesStore.activeDefaults = benchDefaults
         let e2ePrefsStore = AppPreferencesStore()
         e2ePrefsStore.save(AppPreferences(
             appearance: .system,
@@ -832,6 +834,10 @@ enum BenchAndCaptureRunner {
             }
             let clipboardImagePasteOK = pastedRefOK && pastedImgRenderedOK
 
+            // 19. Settings window UI audit + compact icon-only mode control & quiet typing mode
+            let settingsUIValidOK = await verifySettingsWindowUI(documentWindowController: wc)
+            let quietCompactModeOK = verifyCompactModeControlAndQuietTyping(documentWindowController: wc)
+
             let pass = imePreviewOK
                 && imeSaveOK
                 && imeSplitNoLeakOK
@@ -853,16 +859,23 @@ enum BenchAndCaptureRunner {
                 && pdfExportOK
                 && previewFindOK
                 && clipboardImagePasteOK
-            print("SUTTO_E2E_GUI ime_preview=\(imePreviewOK) ime_save=\(imeSaveOK) ime_split_no_leak=\(imeSplitNoLeakOK) ime_plain_no_leak=\(imePlainSplitNoLeakOK) first_load_zoom=\(firstLoadZoomOK) external_single_sheet=\(externalSingleSheetOK) top_scroll_y=\(String(format: "%.1f", initialPreviewScrollY ?? -1)) fragment_scroll=\(fragmentScrollOK) scroll_y=\(String(format: "%.1f", scrollY)) watchdog_recovery=\(watchdogRecoveryOK) headings_survived=\(headingsSurvived) a11y=\(a11yOK) height26=\(height26OK) kbd_focus=\(keyboardModeFocusOK) autosave=\(autosaveOK) appearance=\(appearanceSwitchOK) media_dnd_csp=\(mediaDropAndCSPOK) syntax_smart=\(syntaxAndSmartOK) task_code_hl=\(taskAndCodeHLOK) auto_reload=\(autoReloadOK) export_copy=\(exportCopyOK) pdf_export=\(pdfExportOK) preview_find=\(previewFindOK) clip_image_paste=\(clipboardImagePasteOK) verdict=\(pass ? "PASS" : "FAIL")")
+                && settingsUIValidOK
+                && quietCompactModeOK
+            print("SUTTO_E2E_GUI ime_preview=\(imePreviewOK) ime_save=\(imeSaveOK) ime_split_no_leak=\(imeSplitNoLeakOK) ime_plain_no_leak=\(imePlainSplitNoLeakOK) first_load_zoom=\(firstLoadZoomOK) external_single_sheet=\(externalSingleSheetOK) top_scroll_y=\(String(format: "%.1f", initialPreviewScrollY ?? -1)) fragment_scroll=\(fragmentScrollOK) scroll_y=\(String(format: "%.1f", scrollY)) watchdog_recovery=\(watchdogRecoveryOK) headings_survived=\(headingsSurvived) a11y=\(a11yOK) height26=\(height26OK) kbd_focus=\(keyboardModeFocusOK) autosave=\(autosaveOK) appearance=\(appearanceSwitchOK) media_dnd_csp=\(mediaDropAndCSPOK) syntax_smart=\(syntaxAndSmartOK) task_code_hl=\(taskAndCodeHLOK) auto_reload=\(autoReloadOK) export_copy=\(exportCopyOK) pdf_export=\(pdfExportOK) preview_find=\(previewFindOK) clip_image_paste=\(clipboardImagePasteOK) settings_ui=\(settingsUIValidOK) compact_quiet_mode=\(quietCompactModeOK) verdict=\(pass ? "PASS" : "FAIL")")
             cleanupAndExit(pass ? 0 : 1)
         }
     }
 
     static func runScreenshotCapture(outputDirectory: String, document doc: SuttoDocument, windowController wc: SuttoWindowController) {
         let suiteName = "sutto.screenshots.\(UUID().uuidString)"
-        if let benchDefaults = UserDefaults(suiteName: suiteName) {
-            ExtensionSettingsStore.activeDefaults = benchDefaults
+        guard let benchDefaults = UserDefaults(suiteName: suiteName) else {
+            fputs("SUTTO_SCREENSHOTS_ERROR: failed to create isolated UserDefaults suite\n", stderr)
+            exit(1)
         }
+        ExtensionSettingsStore.activeDefaults = benchDefaults
+        AppPreferencesStore.activeDefaults = benchDefaults
+        AppPreferencesStore().save(AppPreferences.defaults)
+        NotificationCenter.default.post(name: AppDelegate.appPreferencesDidChangeNotification, object: nil)
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("sutto-shots-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
 
@@ -988,8 +1001,42 @@ enum BenchAndCaptureRunner {
                 previewLightOK = false
             }
 
-            let allOK = splitLightOK && splitDarkOK && previewLightOK
-            print("SUTTO_SCREENSHOTS split_light=\(splitLightOK) split_dark=\(splitDarkOK) preview_light=\(previewLightOK) out=\(outURL.path)")
+            // Capture redesigned Settings window across tabs in Light and Dark
+            var settingsShotsOK = false
+            if let appDelegate = NSApp.delegate as? AppDelegate {
+                appDelegate.openSettings(nil)
+                if let settingsWC = appDelegate.settingsWindowControllerForTesting,
+                   let sWin = settingsWC.window
+                {
+                    sWin.appearance = NSAppearance(named: .aqua)
+                    settingsWC.selectTab(.general, animated: false)
+                    sWin.displayIfNeeded()
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    let sGenLight = await captureWindowPNG(window: sWin, webView: nil, to: outURL.appendingPathComponent("sutto-settings-light.png"))
+
+                    sWin.appearance = NSAppearance(named: .darkAqua)
+                    settingsWC.selectTab(.general, animated: false)
+                    sWin.displayIfNeeded()
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    let sGenDark = await captureWindowPNG(window: sWin, webView: nil, to: outURL.appendingPathComponent("sutto-settings-dark.png"))
+
+                    settingsWC.selectTab(.preview, animated: false)
+                    sWin.displayIfNeeded()
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    let sPrevDark = await captureWindowPNG(window: sWin, webView: nil, to: outURL.appendingPathComponent("sutto-settings-preview-dark.png"))
+
+                    settingsWC.selectTab(.system, animated: false)
+                    sWin.displayIfNeeded()
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    let sSysDark = await captureWindowPNG(window: sWin, webView: nil, to: outURL.appendingPathComponent("sutto-settings-system-dark.png"))
+
+                    sWin.close()
+                    settingsShotsOK = sGenLight && sGenDark && sPrevDark && sSysDark
+                }
+            }
+
+            let allOK = splitLightOK && splitDarkOK && previewLightOK && settingsShotsOK
+            print("SUTTO_SCREENSHOTS split_light=\(splitLightOK) split_dark=\(splitDarkOK) preview_light=\(previewLightOK) settings=\(settingsShotsOK) out=\(outURL.path)")
             cleanupAndExit(allOK ? 0 : 1)
         }
     }
@@ -1097,21 +1144,21 @@ enum BenchAndCaptureRunner {
                 height: webRectInTheme.height
             )
             webSnapshot.draw(in: destWebRect, from: .zero, operation: .sourceOver, fraction: 1.0)
-        }
-        // Re-composite floating titlebar/toolbar siblings above full-size WKWebView snapshot
-        for subview in themeFrame.subviews where subview !== window.contentView && !subview.isHidden {
-            let subRect = subview.frame
-            guard subRect.width > 0, subRect.height > 0,
-                  let subRep = subview.bitmapImageRepForCachingDisplay(in: subview.bounds)
-            else { continue }
-            subview.cacheDisplay(in: subview.bounds, to: subRep)
-            let destSub = NSRect(
-                x: pad + subRect.origin.x,
-                y: pad + subRect.origin.y,
-                width: subRect.width,
-                height: subRect.height
-            )
-            subRep.draw(in: destSub, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+            // Re-composite floating titlebar/toolbar siblings above full-size WKWebView snapshot
+            for subview in themeFrame.subviews where subview !== window.contentView && !subview.isHidden {
+                let subRect = subview.frame
+                guard subRect.width > 0, subRect.height > 0,
+                      let subRep = subview.bitmapImageRepForCachingDisplay(in: subview.bounds)
+                else { continue }
+                subview.cacheDisplay(in: subview.bounds, to: subRep)
+                let destSub = NSRect(
+                    x: pad + subRect.origin.x,
+                    y: pad + subRect.origin.y,
+                    width: subRect.width,
+                    height: subRect.height
+                )
+                subRep.draw(in: destSub, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+            }
         }
         NSGraphicsContext.restoreGraphicsState()
 
@@ -1227,5 +1274,294 @@ enum BenchAndCaptureRunner {
         guard !sorted.isEmpty else { return 0 }
         let idx = min(sorted.count - 1, max(0, Int(ceil(p * Double(sorted.count))) - 1))
         return sorted[idx]
+    }
+
+    private static func verifySettingsWindowUI(documentWindowController wc: SuttoWindowController) async -> Bool {
+        guard let appDelegate = NSApp.delegate as? AppDelegate else {
+            fputs("SUTTO_SETTINGS_E2E_FAIL: AppDelegate unavailable\n", stderr)
+            return false
+        }
+        appDelegate.openSettings(nil)
+        guard let settingsWC = appDelegate.settingsWindowControllerForTesting,
+              let sWin = settingsWC.window,
+              let contentView = sWin.contentView
+        else {
+            fputs("SUTTO_SETTINGS_E2E_FAIL: settings window failed to open\n", stderr)
+            return false
+        }
+        defer { sWin.close() }
+
+        // 1. Audit geometry, ancestor non-collapse, hitTest, and non-overlap across every tab
+        for tab in SuttoSettingsWindowController.SettingsTab.allCases {
+            settingsWC.selectTab(tab, animated: false)
+            sWin.layoutIfNeeded()
+            sWin.displayIfNeeded()
+
+            let controls = settingsWC.interactiveControlsForTesting()
+            if controls.isEmpty {
+                fputs("SUTTO_SETTINGS_E2E_FAIL: tab \(tab.rawValue) has no interactive controls\n", stderr)
+                return false
+            }
+
+            var rectsInContent: [(String, NSRect)] = []
+            for (name, control) in controls {
+                let bounds = control.bounds
+                if bounds.width < 20 || bounds.height < 16 {
+                    fputs("SUTTO_SETTINGS_E2E_FAIL: \(tab.rawValue).\(name) too small bounds=\(bounds)\n", stderr)
+                    return false
+                }
+
+                // Walk every ancestor up to contentView and verify non-zero frame + containment
+                var ancestor = control.superview
+                while let current = ancestor {
+                    if current.bounds.width <= 0 || current.bounds.height <= 0 {
+                        fputs("SUTTO_SETTINGS_E2E_FAIL: \(tab.rawValue).\(name) has collapsed ancestor \(type(of: current)) bounds=\(current.bounds)\n", stderr)
+                        return false
+                    }
+                    let rectInAncestor = control.convert(bounds, to: current)
+                    if !current.bounds.insetBy(dx: -1.5, dy: -1.5).contains(rectInAncestor) {
+                        fputs("SUTTO_SETTINGS_E2E_FAIL: \(tab.rawValue).\(name) overflows ancestor \(type(of: current)) ancestorBounds=\(current.bounds) rect=\(rectInAncestor)\n", stderr)
+                        return false
+                    }
+                    if current === contentView { break }
+                    ancestor = current.superview
+                }
+
+                let rectInContent = control.convert(bounds, to: contentView)
+                if !contentView.bounds.insetBy(dx: -1.0, dy: -1.0).contains(rectInContent) {
+                    fputs("SUTTO_SETTINGS_E2E_FAIL: \(tab.rawValue).\(name) clipped outside contentView=\(contentView.bounds) rect=\(rectInContent)\n", stderr)
+                    return false
+                }
+                rectsInContent.append((name, rectInContent))
+
+                // Real coordinate hitTest (catches 0-height parents & overlays that AXPress masks)
+                let probePoints: [NSPoint] = [
+                    NSPoint(x: rectInContent.midX, y: rectInContent.midY),
+                    NSPoint(x: rectInContent.minX + rectInContent.width * 0.25, y: rectInContent.midY),
+                    NSPoint(x: rectInContent.minX + rectInContent.width * 0.75, y: rectInContent.midY)
+                ]
+                for pt in probePoints {
+                    // Only assert hitTest on enabled controls (disabled Update controls in unsigned builds may reject clicks)
+                    if let nsControl = control as? NSControl, !nsControl.isEnabled { continue }
+                    guard let hit = contentView.hitTest(pt),
+                          hit === control || hit.isDescendant(of: control)
+                    else {
+                        let actual = String(describing: contentView.hitTest(pt))
+                        fputs("SUTTO_SETTINGS_E2E_FAIL: \(tab.rawValue).\(name) hitTest(\(pt)) missed control; got \(actual)\n", stderr)
+                        return false
+                    }
+                }
+            }
+
+            // Assert no two interactive controls overlap on the same tab
+            for i in 0..<rectsInContent.count {
+                for j in (i + 1)..<rectsInContent.count {
+                    let inter = rectsInContent[i].1.intersection(rectsInContent[j].1)
+                    if !inter.isNull && inter.width > 1.0 && inter.height > 1.0 {
+                        fputs("SUTTO_SETTINGS_E2E_FAIL: \(tab.rawValue) overlap between \(rectsInContent[i].0) and \(rectsInContent[j].0): \(inter)\n", stderr)
+                        return false
+                    }
+                }
+            }
+
+            // Assert managed description/status labels are not squished into narrow columns
+            // (scoped strictly to tagged body/status labels so short section headers or buttons never false-fail in en/ja)
+            var labelStack: [NSView] = [contentView]
+            while let cur = labelStack.popLast() {
+                if let tf = cur as? NSTextField,
+                   !tf.isHidden,
+                   (tf.identifier == SuttoSettingsWindowController.bodyLabelIdentifier
+                    || tf.identifier == SuttoSettingsWindowController.statusLabelIdentifier)
+                {
+                    if tf.bounds.width < 240 || tf.bounds.height < 12 {
+                        fputs("SUTTO_SETTINGS_E2E_FAIL: \(tab.rawValue) managed label squished bounds=\(tf.bounds) text='\(tf.stringValue)'\n", stderr)
+                        return false
+                    }
+                }
+                labelStack.append(contentsOf: cur.subviews)
+            }
+        }
+
+        // 1b. Verify CLI install button is enabled, rapid pointer->Cmd+1 tab switch never clips rows,
+        // Caps Lock Cmd+1..3 works, and screen-bottom clamping keeps all controls on screen.
+        settingsWC.selectTab(.system, animated: false)
+        sWin.layoutIfNeeded()
+        if !settingsWC.installCLIButtonForTesting.isEnabled {
+            fputs("SUTTO_SETTINGS_E2E_FAIL: CLI install button unexpectedly disabled\n", stderr)
+            return false
+        }
+        if let visible = (sWin.screen ?? NSScreen.main)?.visibleFrame {
+            var bottomFrame = sWin.frame
+            bottomFrame.origin.y = visible.minY
+            sWin.setFrame(bottomFrame, display: false)
+            // Switch from short System tab to tall General tab with animated=true then rapid CapsLock+Cmd+1
+            settingsWC.selectTab(.preview, animated: true)
+            if let capsCmd1 = NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.command, .capsLock],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: sWin.windowNumber,
+                context: nil,
+                characters: "1",
+                charactersIgnoringModifiers: "1",
+                isARepeat: false,
+                keyCode: 18
+            ) {
+                _ = sWin.performKeyEquivalent(with: capsCmd1)
+            }
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            sWin.layoutIfNeeded()
+            if settingsWC.selectedTab != .general {
+                fputs("SUTTO_SETTINGS_E2E_FAIL: CapsLock+Cmd+1 failed to select General tab\n", stderr)
+                return false
+            }
+            if sWin.frame.minY < visible.minY - 1.0 {
+                fputs("SUTTO_SETTINGS_E2E_FAIL: screen-bottom clamp failed frame=\(sWin.frame) visible=\(visible)\n", stderr)
+                return false
+            }
+            let autoReloadRect = settingsWC.autoReloadSwitchForTesting.convert(settingsWC.autoReloadSwitchForTesting.bounds, to: contentView)
+            if !contentView.bounds.insetBy(dx: -1.0, dy: -1.0).contains(autoReloadRect) {
+                fputs("SUTTO_SETTINGS_E2E_FAIL: rapid tab switch clipped autoReload switch rect=\(autoReloadRect) content=\(contentView.bounds)\n", stderr)
+                return false
+            }
+        }
+
+        // 2. Verify live Theme card click transitions (Dark -> Light -> System), AX selection & WebView sync
+        let prefsStore = AppPreferencesStore()
+        let extStore = ExtensionSettingsStore()
+        settingsWC.selectTab(.general, animated: false)
+        sWin.layoutIfNeeded()
+
+        guard let darkCard = settingsWC.themeCardsForTesting[.dark],
+              let lightCard = settingsWC.themeCardsForTesting[.light],
+              let systemCard = settingsWC.themeCardsForTesting[.system]
+        else {
+            fputs("SUTTO_SETTINGS_E2E_FAIL: missing theme cards\n", stderr)
+            return false
+        }
+
+        darkCard.performClick(nil)
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        let darkSelectedAX = (settingsWC.appearancePickerForTesting.accessibilitySelectedChildren() as? [NSObject])?.first === darkCard
+        let darkWebOK = await evalJSBool(
+            webView: wc.markdownPreview.webView,
+            script: "document.documentElement.getAttribute('data-theme') === 'dark'"
+        ) ?? false
+        let darkPrefOK = darkSelectedAX
+            && prefsStore.load().appearance == .dark
+            && NSApp.appearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            && darkWebOK
+        if !darkPrefOK {
+            fputs("SUTTO_SETTINGS_E2E_FAIL: Dark theme card click failed to apply ax=\(darkSelectedAX)\n", stderr)
+            return false
+        }
+
+        let lightA11yOK = lightCard.accessibilityPerformPress()
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        let lightSelectedAX = (settingsWC.appearancePickerForTesting.accessibilitySelectedChildren() as? [NSObject])?.first === lightCard
+        let lightWebOK = await evalJSBool(
+            webView: wc.markdownPreview.webView,
+            script: "document.documentElement.getAttribute('data-theme') === 'light'"
+        ) ?? false
+        let lightPrefOK = lightA11yOK
+            && lightSelectedAX
+            && prefsStore.load().appearance == .light
+            && NSApp.appearance?.bestMatch(from: [.darkAqua, .aqua]) == .aqua
+            && lightWebOK
+        if !lightPrefOK {
+            fputs("SUTTO_SETTINGS_E2E_FAIL: Light theme card press failed to apply ax=\(lightSelectedAX)\n", stderr)
+            return false
+        }
+
+        systemCard.performClick(nil)
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        if prefsStore.load().appearance != .system || NSApp.appearance != nil {
+            fputs("SUTTO_SETTINGS_E2E_FAIL: System theme card click failed to reset\n", stderr)
+            return false
+        }
+
+        // 3. Verify Editing switches on General tab
+        let origSyntax = prefsStore.load().syntaxHighlightingEnabled
+        settingsWC.syntaxHighlightSwitchForTesting.performClick(nil)
+        let syntaxToggledOK = prefsStore.load().syntaxHighlightingEnabled == !origSyntax
+        settingsWC.syntaxHighlightSwitchForTesting.performClick(nil)
+        let syntaxRestoredOK = prefsStore.load().syntaxHighlightingEnabled == origSyntax
+
+        let origAutosave = prefsStore.load().autosaveEnabled
+        settingsWC.autosaveSwitchForTesting.performClick(nil)
+        let autosaveToggledOK = prefsStore.load().autosaveEnabled == !origAutosave
+        settingsWC.autosaveSwitchForTesting.performClick(nil)
+
+        let origAutoReload = prefsStore.load().autoReloadCleanFilesEnabled
+        settingsWC.autoReloadSwitchForTesting.performClick(nil)
+        let autoReloadToggledOK = prefsStore.load().autoReloadCleanFilesEnabled == !origAutoReload
+        settingsWC.autoReloadSwitchForTesting.performClick(nil)
+
+        if !(syntaxToggledOK && syntaxRestoredOK && autosaveToggledOK && autoReloadToggledOK) {
+            fputs("SUTTO_SETTINGS_E2E_FAIL: General switches failed persistence check\n", stderr)
+            return false
+        }
+
+        // 4. Verify Preview switches (Remote Media + KaTeX / Alerts / Mermaid)
+        settingsWC.selectTab(.preview, animated: false)
+        sWin.layoutIfNeeded()
+
+        let origRemote = prefsStore.load().loadRemoteMediaEnabled
+        settingsWC.remoteMediaSwitchForTesting.performClick(nil)
+        let remoteToggledOK = prefsStore.load().loadRemoteMediaEnabled == !origRemote
+        settingsWC.remoteMediaSwitchForTesting.performClick(nil)
+        if !remoteToggledOK {
+            fputs("SUTTO_SETTINGS_E2E_FAIL: Remote media switch failed\n", stderr)
+            return false
+        }
+
+        if MarkdownPreviewController.hasBundledExtensionsDirectory() {
+            let origExt = extStore.load()
+            settingsWC.mathSwitchForTesting.performClick(nil)
+            let mathOK = extStore.load().texMathEnabled == !origExt.texMathEnabled
+            settingsWC.alertsSwitchForTesting.performClick(nil)
+            let alertsOK = extStore.load().githubAlertsEnabled == !origExt.githubAlertsEnabled
+            settingsWC.mermaidSwitchForTesting.performClick(nil)
+            let mermaidOK = extStore.load().mermaidEnabled == !origExt.mermaidEnabled
+            // Restore and verify full equality
+            settingsWC.mathSwitchForTesting.performClick(nil)
+            settingsWC.alertsSwitchForTesting.performClick(nil)
+            settingsWC.mermaidSwitchForTesting.performClick(nil)
+            let restoredOK = extStore.load() == origExt
+            if !(mathOK && alertsOK && mermaidOK && restoredOK) {
+                fputs("SUTTO_SETTINGS_E2E_FAIL: Extension switches failed math=\(mathOK) alerts=\(alertsOK) mermaid=\(mermaidOK) restored=\(restoredOK)\n", stderr)
+                return false
+            }
+        }
+
+        return true
+    }
+
+    private static func verifyCompactModeControlAndQuietTyping(documentWindowController wc: SuttoWindowController) -> Bool {
+        guard let modeControl = wc.window?.toolbar?.items.compactMap({ $0.view as? SuttoModeControl }).first else {
+            fputs("SUTTO_MODE_E2E_FAIL: SuttoModeControl not found in toolbar\n", stderr)
+            return false
+        }
+        // Only the single compact icon-only switcher should sit beside flexibleSpace in the titlebar
+        let toolbarItemCount = wc.window?.toolbar?.items.count ?? 0
+        if toolbarItemCount != 2 {
+            fputs("SUTTO_MODE_E2E_FAIL: expected 2 toolbar items (flexibleSpace + modeControl), got \(toolbarItemCount)\n", stderr)
+            return false
+        }
+        if modeControl.bounds.width > 100 || modeControl.bounds.width < 72 || abs(modeControl.bounds.height - 26.0) > 1.0 {
+            fputs("SUTTO_MODE_E2E_FAIL: compact modeControl unexpected bounds=\(modeControl.bounds)\n", stderr)
+            return false
+        }
+        // Verify quiet typing fade engages in Edit mode and restores cleanly
+        modeControl.setWritingQuietMode(true, animated: false)
+        let dimmedOK = modeControl.alphaValue <= 0.6
+        modeControl.setWritingQuietMode(false, animated: false)
+        let restoredOK = abs(modeControl.alphaValue - 1.0) < 0.01
+        if !(dimmedOK && restoredOK) {
+            fputs("SUTTO_MODE_E2E_FAIL: quiet typing opacity failed dimmed=\(dimmedOK) restored=\(restoredOK)\n", stderr)
+            return false
+        }
+        return true
     }
 }
