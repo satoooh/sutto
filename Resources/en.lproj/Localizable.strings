@@ -120,3 +120,23 @@
 "settings.cli.reinstall" = "Reinstall";
 "settings.cli.installedAt" = "Installed at %@";
 "settings.cli.notInstalled" = "Open files or piped stdin from Terminal via ‘sutto’.";
+
+/* Export, Print, Preview Find, and Document Statistics */
+"menu.file.exportPDF" = "Export as PDF…";
+"menu.file.print" = "Print…";
+"menu.edit.copyRichText" = "Copy as Rich Text";
+"menu.edit.copyHTML" = "Copy as HTML";
+"menu.view.documentStats" = "Document Statistics";
+"find.preview.placeholder" = "Find in Preview…";
+"find.preview.close" = "Close Find";
+"stats.pill.summary" = "%ld chars · %ld words · %ld lines · %ld min read";
+"status.copiedRichText" = "Copied as Rich Text";
+"status.copiedHTML" = "Copied as HTML";
+"status.exportedPDF" = "Exported PDF";
+"alert.exportFailed.title" = "Could not prepare document for printing.";
+"alert.exportPDFFailed.title" = "Could not export PDF.";
+"error.clipboardImage.empty" = "Clipboard image data is empty.";
+"error.clipboardImage.tooLarge" = "Clipboard image exceeds the 25 MiB safety limit (%d bytes).";
+"error.clipboardImage.dirFailed" = "Could not create image folder at %@.";
+"error.clipboardImage.symlink" = "Refused to write pasted image through a symbolic link at %@.";
+"error.clipboardImage.writeFailed" = "Could not save pasted image (POSIX error %d).";

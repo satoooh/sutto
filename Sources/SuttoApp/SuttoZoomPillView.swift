@@ -49,7 +49,10 @@ final class SuttoZoomPillView: NSView {
 
     func showZoomScale(_ scale: Double) {
         let pct = Int((scale * 100.0).rounded())
-        let label = "\(pct)%"
+        showMessage("\(pct)%", durationSeconds: 0.78)
+    }
+
+    func showMessage(_ label: String, durationSeconds: Double = 1.6, announceForVoiceOver: Bool = true) {
         dismissTask?.cancel()
         dismissTask = nil
         token &+= 1
@@ -59,7 +62,8 @@ final class SuttoZoomPillView: NSView {
         let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
         let font = NSFont.monospacedDigitSystemFont(ofSize: 12.0, weight: .medium)
         let textSize = (label as NSString).size(withAttributes: [.font: font])
-        let pillW = max(64.0, ceil(textSize.width) + 24.0)
+        let maxAllowedW = max(64.0, bounds.width - 12.0)
+        let pillW = min(maxAllowedW, max(64.0, ceil(textSize.width) + 28.0))
         let pillH: CGFloat = 28.0
         let textH = ceil(textSize.height)
 
@@ -72,10 +76,11 @@ final class SuttoZoomPillView: NSView {
         pillLayer.cornerRadius = pillH * 0.5
         textLayer.contentsScale = backing
         textLayer.string = label
+        textLayer.truncationMode = .end
         textLayer.frame = CGRect(
-            x: 0,
+            x: 10,
             y: floor((pillH - textH) * 0.5) - 0.5,
-            width: pillW,
+            width: max(20, pillW - 20),
             height: textH
         )
         pillLayer.opacity = 1.0
@@ -103,7 +108,7 @@ final class SuttoZoomPillView: NSView {
             }
         }
 
-        if let target = window ?? NSApp.mainWindow {
+        if announceForVoiceOver, let target = window ?? NSApp.mainWindow {
             NSAccessibility.post(
                 element: target,
                 notification: .announcementRequested,
@@ -114,9 +119,10 @@ final class SuttoZoomPillView: NSView {
             )
         }
 
+        let sleepNs = UInt64(max(0.3, durationSeconds) * 1_000_000_000.0)
         dismissTask = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(nanoseconds: 780_000_000)
+                try await Task.sleep(nanoseconds: sleepNs)
             } catch {
                 return
             }

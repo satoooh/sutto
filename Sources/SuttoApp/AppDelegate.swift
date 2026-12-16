@@ -713,6 +713,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         let saveAsItem = fileMenu.addItem(withTitle: L10n.tr("menu.file.saveAs", fallback: "Save As…"), action: #selector(NSDocument.saveAs(_:)), keyEquivalent: "S")
         saveAsItem.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(withTitle: L10n.tr("menu.file.revert", fallback: "Revert to Saved"), action: #selector(NSDocument.revertToSaved(_:)), keyEquivalent: "")
+        fileMenu.addItem(.separator())
+        let exportPDFItem = fileMenu.addItem(withTitle: L10n.tr("menu.file.exportPDF", fallback: "Export as PDF…"), action: #selector(SuttoWindowController.exportAsPDF(_:)), keyEquivalent: "E")
+        exportPDFItem.keyEquivalentModifierMask = [.command, .shift]
+        exportPDFItem.image = Self.menuSymbol("arrow.down.doc")
+        let printItem = fileMenu.addItem(withTitle: L10n.tr("menu.file.print", fallback: "Print…"), action: #selector(SuttoWindowController.printDocument(_:)), keyEquivalent: "p")
+        printItem.image = Self.menuSymbol("printer")
         fileMenuItem.submenu = fileMenu
         mainMenu.addItem(fileMenuItem)
 
@@ -724,6 +730,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: L10n.tr("menu.edit.cut", fallback: "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         editMenu.addItem(withTitle: L10n.tr("menu.edit.copy", fallback: "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        let copyRichItem = editMenu.addItem(withTitle: L10n.tr("menu.edit.copyRichText", fallback: "Copy as Rich Text"), action: #selector(SuttoWindowController.copyAsRichText(_:)), keyEquivalent: "c")
+        copyRichItem.keyEquivalentModifierMask = [.command, .option]
+        let copyHTMLItem = editMenu.addItem(withTitle: L10n.tr("menu.edit.copyHTML", fallback: "Copy as HTML"), action: #selector(SuttoWindowController.copyAsHTML(_:)), keyEquivalent: "C")
+        copyHTMLItem.keyEquivalentModifierMask = [.command, .option, .shift]
         editMenu.addItem(withTitle: L10n.tr("menu.edit.paste", fallback: "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(withTitle: L10n.tr("menu.edit.selectAll", fallback: "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenu.addItem(.separator())
@@ -738,14 +748,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         linkItem.image = Self.menuSymbol("link")
         editMenu.addItem(.separator())
 
-        let findItem = editMenu.addItem(withTitle: L10n.tr("menu.edit.find", fallback: "Find…"), action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "f")
+        let findItem = editMenu.addItem(withTitle: L10n.tr("menu.edit.find", fallback: "Find…"), action: #selector(SuttoWindowController.performSuttoFindAction(_:)), keyEquivalent: "f")
         findItem.tag = Int(NSTextFinder.Action.showFindInterface.rawValue)
-        let replaceItem = editMenu.addItem(withTitle: L10n.tr("menu.edit.findAndReplace", fallback: "Find and Replace…"), action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "f")
+        let replaceItem = editMenu.addItem(withTitle: L10n.tr("menu.edit.findAndReplace", fallback: "Find and Replace…"), action: #selector(SuttoWindowController.performSuttoFindAction(_:)), keyEquivalent: "f")
         replaceItem.keyEquivalentModifierMask = [.command, .option]
         replaceItem.tag = Int(NSTextFinder.Action.showReplaceInterface.rawValue)
-        let findNext = editMenu.addItem(withTitle: L10n.tr("menu.edit.findNext", fallback: "Find Next"), action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "g")
+        let findNext = editMenu.addItem(withTitle: L10n.tr("menu.edit.findNext", fallback: "Find Next"), action: #selector(SuttoWindowController.performSuttoFindAction(_:)), keyEquivalent: "g")
         findNext.tag = Int(NSTextFinder.Action.nextMatch.rawValue)
-        let findPrev = editMenu.addItem(withTitle: L10n.tr("menu.edit.findPrevious", fallback: "Find Previous"), action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "G")
+        let findPrev = editMenu.addItem(withTitle: L10n.tr("menu.edit.findPrevious", fallback: "Find Previous"), action: #selector(SuttoWindowController.performSuttoFindAction(_:)), keyEquivalent: "G")
         findPrev.keyEquivalentModifierMask = [.command, .shift]
         findPrev.tag = Int(NSTextFinder.Action.previousMatch.rawValue)
         editMenuItem.submenu = editMenu
@@ -763,6 +773,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         let outlineItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.quickOutline", fallback: "Jump to Heading…"), action: #selector(SuttoWindowController.showQuickOutline(_:)), keyEquivalent: "O")
         outlineItem.keyEquivalentModifierMask = [.command, .shift]
         outlineItem.image = Self.menuSymbol("list.bullet.indent")
+        let statsItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.documentStats", fallback: "Document Statistics"), action: #selector(SuttoWindowController.showDocumentStats(_:)), keyEquivalent: "I")
+        statsItem.keyEquivalentModifierMask = [.command, .shift]
+        statsItem.image = Self.menuSymbol("textformat.123")
         viewMenu.addItem(.separator())
         let zoomInItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.zoomIn", fallback: "Zoom In"), action: #selector(SuttoWindowController.zoomIn(_:)), keyEquivalent: "+")
         zoomInItem.image = Self.menuSymbol("plus.magnifyingglass")

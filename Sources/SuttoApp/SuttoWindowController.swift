@@ -282,8 +282,10 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     private let modeControl: SuttoModeControl
     private let meltingHeaderView: SuttoMeltingHeaderView
     private let zoomPillView: SuttoZoomPillView
+    private let previewFindBar: SuttoPreviewFindBar
     private let outlineOverlayView: SuttoOutlineOverlayView
     private let dropOverlayView: DropHighlightOverlayView
+    private let exportController = SuttoExportController()
     private var previewScrollOffsetY: CGFloat = 0
 
     private let pipeline: PreviewPipeline
@@ -360,9 +362,13 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         let meltingHeaderView = SuttoMeltingHeaderView(frame: NSRect(x: 0, y: contentRect.height - 40, width: contentRect.width, height: 40))
         rootContainer.addSubview(meltingHeaderView)
 
-        let zoomPillView = SuttoZoomPillView(frame: NSRect(x: (contentRect.width - 100) * 0.5, y: contentRect.height - 84, width: 100, height: 36))
+        let zoomPillView = SuttoZoomPillView(frame: NSRect(x: (contentRect.width - 440) * 0.5, y: contentRect.height - 84, width: 440, height: 36))
         zoomPillView.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin]
         rootContainer.addSubview(zoomPillView)
+
+        let previewFindBar = SuttoPreviewFindBar(frame: NSRect(x: contentRect.width - 328, y: contentRect.height - 82, width: 312, height: 36))
+        previewFindBar.autoresizingMask = [.minXMargin, .minYMargin]
+        rootContainer.addSubview(previewFindBar)
 
         let outlineOverlayView = SuttoOutlineOverlayView(frame: contentRect)
         rootContainer.addSubview(outlineOverlayView)
@@ -406,6 +412,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         self.modeControl = modeControl
         self.meltingHeaderView = meltingHeaderView
         self.zoomPillView = zoomPillView
+        self.previewFindBar = previewFindBar
         self.outlineOverlayView = outlineOverlayView
         self.dropOverlayView = dropOverlayView
         self.markdownPreview = MarkdownPreviewController(documentID: document.documentID)
@@ -482,6 +489,9 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         textView.onMediaDropped = { [weak self] urls, dropIndex in
             self?.handleMediaDropped(urls, insertionIndex: dropIndex)
         }
+        textView.onClipboardImagePasted = { [weak self] pngData, replacementRange in
+            self?.handleClipboardImagePasted(pngData, replacementRange: replacementRange)
+        }
         textView.onFilesDropped = { urls in
             for url in urls {
                 NSDocumentController.shared.openDocument(
@@ -517,6 +527,9 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         markdownPreview.onJumpToBlock = { [weak self] generation, blockIndex in
             self?.jumpFromPreviewToBlock(generation: generation, blockIndex: blockIndex)
         }
+        markdownPreview.onFindCountUpdated = { [weak self] cur, total in
+            self?.previewFindBar.updateMatchCount(current: cur, total: total)
+        }
 
         outlineOverlayView.onSelectHeading = { [weak self] heading in
             self?.jumpToOutlineHeading(heading)
@@ -526,6 +539,29 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             if self.modeStateMachine.mode.showsEditor {
                 self.window?.makeFirstResponder(self.textView)
             }
+        }
+
+        previewFindBar.onQueryChanged = { [weak self] query in
+            guard let self else { return }
+            self.markdownPreview.findInPreview(query: query) { [weak self] cur, total in
+                self?.previewFindBar.updateMatchCount(current: cur, total: total)
+            }
+        }
+        previewFindBar.onFindNext = { [weak self] in
+            guard let self else { return }
+            self.markdownPreview.stepFindInPreview(delta: 1) { [weak self] cur, total in
+                self?.previewFindBar.updateMatchCount(current: cur, total: total)
+            }
+        }
+        previewFindBar.onFindPrevious = { [weak self] in
+            guard let self else { return }
+            self.markdownPreview.stepFindInPreview(delta: -1) { [weak self] cur, total in
+                self?.previewFindBar.updateMatchCount(current: cur, total: total)
+            }
+        }
+        previewFindBar.onDismiss = { [weak self] in
+            self?.markdownPreview.clearFindInPreview()
+            self?.updateHeaderChromeGeometry()
         }
 
         commandConsumerTask = Task { [weak self] in
@@ -682,6 +718,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     public func windowWillClose(_ notification: Notification) {
         modeControl.dismissTooltipImmediately()
         zoomPillView.hideImmediately()
+        previewFindBar.dismiss(notify: false)
         outlineOverlayView.dismiss(notify: false)
         textView.onEditDelta = nil
         allowedDroppedMediaURLs.removeAll()
@@ -826,6 +863,94 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
     }
 
+    public func handleClipboardImagePasted(_ pngData: Data, replacementRange: NSRange? = nil) {
+        let docURL = (document as? SuttoDocument)?.fileURL
+        do {
+            let result = try ClipboardImagePolicy.savePNGData(pngData, forDocumentURL: docURL)
+            let canonical = result.savedURL.resolvingSymlinksInPath().standardizedFileURL
+            allowedDroppedMediaURLs.insert(canonical)
+            syncPreviewMediaContext()
+
+            let currentNS = textView.string as NSString
+            let rawRange = replacementRange ?? textView.selectedRange()
+            let safeLoc = max(0, min(rawRange.location, currentNS.length))
+            let safeLen = max(0, min(rawRange.length, currentNS.length - safeLoc))
+            let targetRange = NSRange(location: safeLoc, length: safeLen)
+            let targetEnd = safeLoc + safeLen
+
+            var wrapped = result.markdownSnippet
+            if safeLoc > 0 && currentNS.character(at: safeLoc - 1) != 0x0A {
+                wrapped = "\n" + wrapped
+            }
+            if targetEnd < currentNS.length && currentNS.character(at: targetEnd) != 0x0A {
+                wrapped += "\n"
+            }
+            textView.breakUndoCoalescing()
+            textView.insertText(wrapped, replacementRange: targetRange)
+            textView.breakUndoCoalescing()
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+        } catch {
+            NSApp.presentError(error)
+        }
+    }
+
+    public func applyMigratedUntitledImages(updatedText: String, migratedURLs: [URL]) {
+        for url in migratedURLs {
+            allowedDroppedMediaURLs.insert(url.resolvingSymlinksInPath().standardizedFileURL)
+        }
+        let savedOrigin = editorScrollView.contentView.bounds.origin
+        let priorRanges = textView.selectedRanges
+        let priorAffinity = textView.selectionAffinity
+
+        isProgrammaticEditorLoad = true
+        textView.setPlainStringPreservingAttributes(updatedText)
+        let maxLen = (textView.string as NSString).length
+        let clamped: [NSValue] = priorRanges.map { val in
+            let r = val.rangeValue
+            let loc = min(r.location, maxLen)
+            let len = min(r.length, maxLen - loc)
+            return NSValue(range: NSRange(location: loc, length: len))
+        }
+        if !clamped.isEmpty {
+            textView.setSelectedRanges(clamped, affinity: priorAffinity, stillSelecting: false)
+        }
+        editorScrollView.contentView.scroll(to: savedOrigin)
+        editorScrollView.reflectScrolledClipView(editorScrollView.contentView)
+        isProgrammaticEditorLoad = false
+
+        documentGeneration &+= 1
+        syncPreviewMediaContext()
+        if modeStateMachine.mode.showsPreview {
+            refreshActivePreview(forceFullRefresh: true)
+        }
+    }
+
+    private func makeExportSnapshot() -> SuttoExportController.ExportSnapshot {
+        let doc = document as? SuttoDocument
+        let title = doc?.displayName ?? L10n.tr("doc.untitled", fallback: "Untitled")
+        let isMarkdown = (previewInterpretation == .markdown)
+        // Use the live WKWebView ONLY when preview is actively showing the exact current generation & settings
+        let canUseLivePreview = modeStateMachine.mode.showsPreview
+            && isMarkdown
+            && markdownPreview.isWebViewReady
+            && markdownPreview.lastAppliedGeneration == documentGeneration
+            && markdownPreview.lastAppliedSettings == currentSettings
+        return SuttoExportController.ExportSnapshot(
+            title: title,
+            markdown: editorText,
+            isMarkdown: isMarkdown,
+            fontSize: textView.currentFontSize,
+            settings: currentSettings,
+            livePreviewWebView: canUseLivePreview ? markdownPreview.webView : nil,
+            documentDirectory: doc?.fileURL?.deletingLastPathComponent(),
+            allowedDroppedURLs: allowedDroppedMediaURLs
+        )
+    }
+
+    public func generateExportPDFDataForTesting() async -> Data? {
+        await exportController.generatePDFData(snapshot: makeExportSnapshot())
+    }
+
     public override func showWindow(_ sender: Any?) {
         super.showWindow(sender)
         window?.makeFirstResponder(textView)
@@ -856,6 +981,11 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     @IBAction public func togglePreviewAsMarkdown(_ sender: Any?) {
         userOverrodePreviewInterpretation = true
         previewInterpretation = (previewInterpretation == .markdown) ? .plainText : .markdown
+        if previewInterpretation == .plainText {
+            previewFindBar.dismiss(notify: false)
+            markdownPreview.clearFindInPreview()
+            updateHeaderChromeGeometry()
+        }
         syncEditorMarkdownBehavior()
         if modeStateMachine.mode.showsPreview {
             refreshActivePreview(forceFullRefresh: true)
@@ -997,6 +1127,162 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         zoomPillView.showZoomScale(textView.zoomScale)
     }
 
+    @IBAction public func showDocumentStats(_ sender: Any?) {
+        let stats = DocumentStats.compute(for: editorText)
+        let summary = L10n.format(
+            "stats.pill.summary",
+            fallback: "%ld chars · %ld words · %ld lines · %ld min read",
+            stats.charactersExcludingNewlines,
+            stats.words,
+            stats.lines,
+            stats.estimatedReadingMinutes
+        )
+        zoomPillView.showMessage(summary, durationSeconds: 4.0)
+    }
+
+    @IBAction public func copyAsRichText(_ sender: Any?) {
+        copyAsRichText(to: .general)
+    }
+
+    public func copyAsRichText(to pasteboard: NSPasteboard) {
+        let source = activeMarkdownExportSelectionOrFull()
+        exportController.copyAsRichText(markdown: source, settings: currentSettings, pasteboard: pasteboard)
+        zoomPillView.showMessage(L10n.tr("status.copiedRichText", fallback: "Copied as Rich Text"), durationSeconds: 1.5)
+    }
+
+    @IBAction public func copyAsHTML(_ sender: Any?) {
+        copyAsHTML(to: .general)
+    }
+
+    public func copyAsHTML(to pasteboard: NSPasteboard) {
+        let source = activeMarkdownExportSelectionOrFull()
+        exportController.copyAsHTML(markdown: source, settings: currentSettings, pasteboard: pasteboard)
+        zoomPillView.showMessage(L10n.tr("status.copiedHTML", fallback: "Copied as HTML"), durationSeconds: 1.5)
+    }
+
+    @IBAction public func exportAsPDF(_ sender: Any?) {
+        guard let window else { return }
+        let doc = document as? SuttoDocument
+        let rawName = doc?.fileURL?.deletingPathExtension().lastPathComponent
+            ?? doc?.defaultDraftName()
+            ?? L10n.tr("doc.untitled", fallback: "Untitled")
+        exportController.exportPDF(
+            window: window,
+            suggestedBaseName: rawName,
+            snapshotProvider: { [weak self] in
+                guard let self else {
+                    return SuttoExportController.ExportSnapshot(
+                        title: rawName,
+                        markdown: "",
+                        isMarkdown: true,
+                        fontSize: SuttoTextView.defaultFontSize,
+                        settings: .defaults,
+                        livePreviewWebView: nil,
+                        documentDirectory: nil,
+                        allowedDroppedURLs: []
+                    )
+                }
+                return self.makeExportSnapshot()
+            }
+        ) { [weak self] ok in
+            if ok {
+                self?.zoomPillView.showMessage(L10n.tr("status.exportedPDF", fallback: "Exported PDF"), durationSeconds: 1.8)
+            }
+        }
+    }
+
+    @IBAction public func printDocument(_ sender: Any?) {
+        guard let window else { return }
+        let snap = makeExportSnapshot()
+        exportController.printDocument(
+            window: window,
+            markdown: snap.markdown,
+            title: snap.title,
+            isMarkdown: snap.isMarkdown,
+            fontSize: snap.fontSize,
+            settings: snap.settings,
+            livePreviewWebView: snap.livePreviewWebView,
+            documentDirectory: snap.documentDirectory,
+            allowedDroppedURLs: snap.allowedDroppedURLs
+        )
+    }
+
+    @IBAction public func performSuttoFindAction(_ sender: Any?) {
+        let rawTag = (sender as? NSMenuItem)?.tag ?? Int(NSTextFinder.Action.showFindInterface.rawValue)
+        let action = NSTextFinder.Action(rawValue: rawTag) ?? .showFindInterface
+
+        let isMarkdownPreviewTarget: Bool = {
+            guard modeStateMachine.mode.showsPreview, previewInterpretation == .markdown else { return false }
+            if modeStateMachine.mode == .preview { return true }
+            // In Split mode, route strictly by actual focus so editor Cmd+F is never hijacked
+            if let responderView = window?.firstResponder as? NSView {
+                if responderView === previewFindBar || responderView.isDescendant(of: previewFindBar) {
+                    return true
+                }
+                if let wv = markdownPreview.webView,
+                   responderView === wv || responderView.isDescendant(of: wv)
+                {
+                    return true
+                }
+            }
+            return false
+        }()
+
+        if isMarkdownPreviewTarget && action != .showReplaceInterface {
+            switch action {
+            case .showFindInterface:
+                previewFindBar.present()
+                updateHeaderChromeGeometry()
+            case .nextMatch:
+                if previewFindBar.isHidden {
+                    previewFindBar.present()
+                    updateHeaderChromeGeometry()
+                } else {
+                    markdownPreview.stepFindInPreview(delta: 1) { [weak self] cur, total in
+                        self?.previewFindBar.updateMatchCount(current: cur, total: total)
+                    }
+                }
+            case .previousMatch:
+                if previewFindBar.isHidden {
+                    previewFindBar.present()
+                    updateHeaderChromeGeometry()
+                } else {
+                    markdownPreview.stepFindInPreview(delta: -1) { [weak self] cur, total in
+                        self?.previewFindBar.updateMatchCount(current: cur, total: total)
+                    }
+                }
+            default:
+                previewFindBar.present()
+                updateHeaderChromeGeometry()
+            }
+            return
+        }
+
+        if modeStateMachine.mode == .preview,
+           previewInterpretation == .plainText,
+           let plainTV = plainTextReadView?.textView
+        {
+            plainTV.performFindPanelAction(sender)
+            return
+        }
+
+        textView.performFindPanelAction(sender)
+    }
+
+    private func activeMarkdownExportSelectionOrFull() -> String {
+        if modeStateMachine.mode.showsEditor,
+           let fr = window?.firstResponder as? NSView,
+           fr === textView || fr.isDescendant(of: textView)
+        {
+            let sel = textView.selectedRange()
+            let ns = editorText as NSString
+            if sel.length > 0 && sel.location + sel.length <= ns.length {
+                return ns.substring(with: sel)
+            }
+        }
+        return editorText
+    }
+
     public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(togglePreviewAsMarkdown(_:)) {
             menuItem.state = (previewInterpretation == .markdown) ? .on : .off
@@ -1004,6 +1290,15 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         }
         if menuItem.action == #selector(showQuickOutline(_:)) {
             return previewInterpretation == .markdown
+        }
+        if menuItem.action == #selector(copyAsRichText(_:)) || menuItem.action == #selector(copyAsHTML(_:)) {
+            return previewInterpretation == .markdown
+        }
+        if menuItem.action == #selector(performSuttoFindAction(_:)) {
+            if menuItem.tag == Int(NSTextFinder.Action.showReplaceInterface.rawValue) {
+                return modeStateMachine.mode.showsEditor
+            }
+            return true
         }
         return true
     }
@@ -1029,7 +1324,13 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         guard let root = window?.contentView else { return }
         let titleH = currentTitlebarHeight
         meltingHeaderView.frame = NSRect(x: 0, y: root.bounds.height - titleH, width: root.bounds.width, height: titleH)
-        zoomPillView.frame = NSRect(x: floor((root.bounds.width - 112) * 0.5), y: root.bounds.height - titleH - 48, width: 112, height: 36)
+        let findBarW: CGFloat = min(312, max(220, root.bounds.width - 32))
+        previewFindBar.frame = NSRect(x: root.bounds.width - findBarW - 16, y: root.bounds.height - titleH - 44, width: findBarW, height: 36)
+        let pillContainerW = min(max(160, root.bounds.width - 32), 460)
+        // Drop pill cleanly below the top-right find bar when both could overlap horizontally
+        let pillWouldOverlapFindBar = !previewFindBar.isHidden && (root.bounds.width - pillContainerW) * 0.5 + pillContainerW > previewFindBar.frame.minX - 8
+        let pillY = root.bounds.height - titleH - (pillWouldOverlapFindBar ? 92 : 48)
+        zoomPillView.frame = NSRect(x: floor((root.bounds.width - pillContainerW) * 0.5), y: pillY, width: pillContainerW, height: 36)
         let desiredInsets = NSEdgeInsets(top: titleH, left: 0, bottom: 0, right: 0)
         if abs(editorScrollView.contentInsets.top - titleH) >= 0.5 {
             let wasAtTop = editorScrollView.contentView.bounds.origin.y <= -editorScrollView.contentInsets.top + 1.0
@@ -1075,6 +1376,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         }
         dropOverlayView.updateAppearanceColors()
         outlineOverlayView.updateAppearanceColors()
+        previewFindBar.updateAppearanceColors()
         meltingHeaderView.updateAppearanceColors()
         modeControl.refreshAccessibilityTheme()
         splitView.refreshDividerColors()
@@ -1115,6 +1417,8 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
 
         switch mode {
         case .editor:
+            previewFindBar.dismiss(notify: false)
+            markdownPreview.clearFindInPreview()
             editorScrollView.isHidden = false
             previewHostView.isHidden = true
             textView.usesCenteredMeasure = true

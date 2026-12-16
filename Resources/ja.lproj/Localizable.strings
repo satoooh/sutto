@@ -120,3 +120,23 @@
 "settings.cli.reinstall" = "再インストール";
 "settings.cli.installedAt" = "%@ にインストール済み";
 "settings.cli.notInstalled" = "ターミナルから ‘sutto’ でファイルや標準入力を開けます。";
+
+/* Export, Print, Preview Find, and Document Statistics */
+"menu.file.exportPDF" = "PDF として書き出す…";
+"menu.file.print" = "プリント…";
+"menu.edit.copyRichText" = "リッチテキストとしてコピー";
+"menu.edit.copyHTML" = "HTML としてコピー";
+"menu.view.documentStats" = "文書の統計を表示";
+"find.preview.placeholder" = "プレビュー内を検索…";
+"find.preview.close" = "検索を閉じる";
+"stats.pill.summary" = "%ld 文字 · %ld 語 · %ld 行 · 約 %ld 分";
+"status.copiedRichText" = "リッチテキストをコピーしました";
+"status.copiedHTML" = "HTML をコピーしました";
+"status.exportedPDF" = "PDF を書き出しました";
+"alert.exportFailed.title" = "プリント用に文書を準備できませんでした。";
+"alert.exportPDFFailed.title" = "PDF を書き出せませんでした。";
+"error.clipboardImage.empty" = "クリップボードの画像データが空です。";
+"error.clipboardImage.tooLarge" = "クリップボードの画像が 25 MiB の上限を超えています（%d バイト）。";
+"error.clipboardImage.dirFailed" = "画像保存フォルダを作成できませんでした: %@";
+"error.clipboardImage.symlink" = "シンボリックリンク経由での画像保存は拒否されました: %@";
+"error.clipboardImage.writeFailed" = "貼り付けた画像を保存できませんでした（POSIX エラー %d）。";

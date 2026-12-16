@@ -1,6 +1,8 @@
 import AppKit
 import Darwin
+import ImageIO
 import SuttoCore
+import UniformTypeIdentifiers
 
 public enum EditorDropIntent: Equatable, Sendable {
     case openDocuments(Int)
@@ -14,6 +16,7 @@ public enum EditorDropIntent: Equatable, Sendable {
 public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
     public var onFilesDropped: (([URL]) -> Void)?
     public var onMediaDropped: (([URL], Int) -> Void)?
+    public var onClipboardImagePasted: ((Data, NSRange) -> Void)?
     public var onDropIntentChanged: ((EditorDropIntent?) -> Void)?
     public var onCompositionEnded: (() -> Void)?
     public var onIMEStateChanged: ((Bool) -> Void)?
@@ -656,31 +659,150 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         }
     }
 
+    public override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)) || item.action == #selector(pasteAsPlainText(_:)) {
+            if isEditable && isSmartMarkdownEditingEnabled && !hasMarkedText() {
+                if Self.pasteboardHasPasteableMedia(NSPasteboard.general) {
+                    return true
+                }
+            }
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
     public override func paste(_ sender: Any?) {
         pasteAsPlainText(sender)
     }
 
     public override func pasteAsPlainText(_ sender: Any?) {
-        guard let raw = NSPasteboard.general.string(forType: .string) else {
-            return
-        }
-        if isSmartMarkdownEditingEnabled, !hasMarkedText(), selectedRange().length > 0 {
-            let ns = string as NSString
-            let sel = selectedRange()
-            let inFence = currentFenceIndex(for: ns).isInsideCodeFence(atUTF16Offset: sel.location)
-            if let linkEdit = SmartMarkdownEditor.linkifySelection(
-                in: ns,
-                selectedRange: sel,
-                urlString: raw,
-                requireValidURL: true,
-                isInsideCodeFence: inFence
-            ) {
-                applySmartEdit(linkEdit)
-                return
+        pasteFromPasteboard(NSPasteboard.general)
+    }
+
+    public func pasteFromPasteboard(_ pb: NSPasteboard) {
+        let rawString = pb.string(forType: .string)
+
+        // Check Finder-copied media file URLs before plain text when `.string` is absent or only lists the filenames
+        if isSmartMarkdownEditingEnabled, !hasMarkedText(),
+           let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
+        {
+            let mediaURLs = urls.filter { url in
+                guard url.isFileURL, !url.hasDirectoryPath else { return false }
+                let cat = MediaAttachmentPolicy.classify(url: url)
+                return cat == .image || cat == .video
+            }
+            if !mediaURLs.isEmpty {
+                let isFilenameOnlyString: Bool
+                if let s = rawString {
+                    let trimmedLines = s
+                        .components(separatedBy: .newlines)
+                        .map { $0.trimmingCharacters(in: .whitespaces) }
+                        .filter { !$0.isEmpty }
+                    let expectedNames = Set(mediaURLs.map { $0.lastPathComponent })
+                    let expectedPaths = Set(mediaURLs.map { $0.path })
+                    isFilenameOnlyString = !trimmedLines.isEmpty && trimmedLines.allSatisfy {
+                        expectedNames.contains($0) || expectedPaths.contains($0)
+                    }
+                } else {
+                    isFilenameOnlyString = true
+                }
+                if isFilenameOnlyString {
+                    onMediaDropped?(mediaURLs, selectedRange().location)
+                    return
+                }
             }
         }
-        let normalized = DocumentCodec.normalizeToLF(raw)
-        insertText(normalized, replacementRange: selectedRange())
+
+        if let raw = rawString {
+            if isSmartMarkdownEditingEnabled, !hasMarkedText(), selectedRange().length > 0 {
+                let ns = string as NSString
+                let sel = selectedRange()
+                let inFence = currentFenceIndex(for: ns).isInsideCodeFence(atUTF16Offset: sel.location)
+                if let linkEdit = SmartMarkdownEditor.linkifySelection(
+                    in: ns,
+                    selectedRange: sel,
+                    urlString: raw,
+                    requireValidURL: true,
+                    isInsideCodeFence: inFence
+                ) {
+                    applySmartEdit(linkEdit)
+                    return
+                }
+            }
+            let normalized = DocumentCodec.normalizeToLF(raw)
+            insertText(normalized, replacementRange: selectedRange())
+            return
+        }
+
+        // Clipboard image paste (screenshots / Copy Image) into Markdown when no plain text is present
+        guard isSmartMarkdownEditingEnabled, !hasMarkedText() else { return }
+        if let pngData = Self.extractSafeClipboardPNGData(from: pb) {
+            onClipboardImagePasted?(pngData, selectedRange())
+        }
+    }
+
+    private static let maxClipboardImageDimension = 12_000
+
+    private static func pasteboardHasPasteableMedia(_ pb: NSPasteboard) -> Bool {
+        if let types = pb.types, types.contains(.png) || types.contains(.tiff) {
+            return true
+        }
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
+            return urls.contains { url in
+                guard url.isFileURL, !url.hasDirectoryPath else { return false }
+                let cat = MediaAttachmentPolicy.classify(url: url)
+                return cat == .image || cat == .video
+            }
+        }
+        return false
+    }
+
+    /// Validates image dimensions via ImageIO BEFORE decoding full pixels and always normalizes
+    /// the output into genuine PNG bytes (even if a TIFF payload was mislabeled as `.png`).
+    private static func extractSafeClipboardPNGData(from pb: NSPasteboard) -> Data? {
+        let candidates: [(NSPasteboard.PasteboardType, Int)] = [
+            (.png, ClipboardImagePolicy.maxImageBytes),
+            (.tiff, ClipboardImagePolicy.maxImageBytes * 4)
+        ]
+        for (pbType, maxInputBytes) in candidates {
+            guard let raw = pb.data(forType: pbType),
+                  !raw.isEmpty,
+                  raw.count <= maxInputBytes,
+                  let source = CGImageSourceCreateWithData(raw as CFData, nil),
+                  CGImageSourceGetCount(source) > 0,
+                  let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let width = props[kCGImagePropertyPixelWidth] as? Int,
+                  let height = props[kCGImagePropertyPixelHeight] as? Int,
+                  width > 0, height > 0,
+                  width <= maxClipboardImageDimension,
+                  height <= maxClipboardImageDimension
+            else {
+                continue
+            }
+
+            // If input is genuinely PNG and already within size cap, preserve bytes directly
+            if let sourceType = CGImageSourceGetType(source) as String?,
+               sourceType == UTType.png.identifier,
+               raw.count <= ClipboardImagePolicy.maxImageBytes
+            {
+                return raw
+            }
+
+            // Otherwise transcode cleanly to genuine PNG via ImageIO
+            guard let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else { continue }
+            let outData = NSMutableData()
+            guard let dest = CGImageDestinationCreateWithData(outData, UTType.png.identifier as CFString, 1, nil) else {
+                continue
+            }
+            CGImageDestinationAddImage(dest, cgImage, nil)
+            guard CGImageDestinationFinalize(dest),
+                  outData.length > 0,
+                  outData.length <= ClipboardImagePolicy.maxImageBytes
+            else {
+                continue
+            }
+            return outData as Data
+        }
+        return nil
     }
 
     public override func unmarkText() {

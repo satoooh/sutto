@@ -635,6 +635,36 @@ public enum PreviewShellHTML {
                 filter: none !important;
             }
         }
+        ::highlight(sutto-find) {
+            background-color: rgba(255, 204, 0, 0.36);
+            color: inherit;
+        }
+        ::highlight(sutto-find-current) {
+            background-color: rgba(255, 149, 0, 0.72);
+            color: #1d1d1f;
+        }
+        @media print {
+            :root, :root[data-theme="dark"] {
+                --bg: #ffffff !important;
+                --surface: #f5f5f7 !important;
+                --surface-hover: #f5f5f7 !important;
+                --fg: #1d1d1f !important;
+                --muted: #555558 !important;
+                --border: rgba(0, 0, 0, 0.14) !important;
+                --border-strong: rgba(0, 0, 0, 0.24) !important;
+                --code-bg: #f5f5f7 !important;
+                --quote-border: rgba(0, 0, 0, 0.24) !important;
+                --link: #0055aa !important;
+            }
+            html, body { background: #ffffff !important; color: #1d1d1f !important; }
+            #sutto-root { max-width: none; padding: 0; }
+            .sutto-copy-btn, .sutto-heading-anchor { display: none !important; }
+            h1, h2, h3, h4, h5, h6 { break-after: avoid; page-break-after: avoid; }
+            pre, blockquote, table, .sutto-alert, .sutto-mermaid-block, .sutto-media-figure, figure {
+                break-inside: avoid;
+                page-break-inside: avoid;
+            }
+        }
         </style>
         </head>
         <body>
@@ -1299,6 +1329,149 @@ public enum PreviewShellHTML {
                 }
             }
 
+            let activeFindQuery = '';
+            let findRanges = [];
+            let activeFindIndex = -1;
+            let ownedFallbackRange = null;
+
+            function escapeFindRegExp(s) {
+                return s.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
+            }
+
+            function clearFindHighlights() {
+                if (typeof CSS !== 'undefined' && CSS.highlights) {
+                    CSS.highlights.delete('sutto-find');
+                    CSS.highlights.delete('sutto-find-current');
+                }
+                if (ownedFallbackRange) {
+                    const sel = window.getSelection();
+                    if (sel && sel.rangeCount === 1) {
+                        const cur = sel.getRangeAt(0);
+                        if (cur.startContainer === ownedFallbackRange.startContainer
+                            && cur.startOffset === ownedFallbackRange.startOffset
+                            && cur.endContainer === ownedFallbackRange.endContainer
+                            && cur.endOffset === ownedFallbackRange.endOffset)
+                        {
+                            sel.removeAllRanges();
+                        }
+                    }
+                    ownedFallbackRange = null;
+                }
+                findRanges = [];
+                activeFindIndex = -1;
+            }
+
+            function paintFindHighlights(scrollToCurrent) {
+                const total = findRanges.length;
+                if (total === 0) {
+                    clearFindHighlights();
+                    return { current: 0, total: 0 };
+                }
+                if (activeFindIndex < 0 || activeFindIndex >= total) {
+                    activeFindIndex = 0;
+                }
+                const currentRange = findRanges[activeFindIndex];
+                if (typeof CSS !== 'undefined' && CSS.highlights && typeof Highlight !== 'undefined') {
+                    const others = new Highlight();
+                    for (let i = 0; i < total; i++) {
+                        if (i !== activeFindIndex) others.add(findRanges[i]);
+                    }
+                    const active = new Highlight(currentRange);
+                    CSS.highlights.set('sutto-find', others);
+                    CSS.highlights.set('sutto-find-current', active);
+                } else {
+                    const sel = window.getSelection();
+                    if (sel) {
+                        sel.removeAllRanges();
+                        sel.addRange(currentRange);
+                        ownedFallbackRange = currentRange;
+                    }
+                }
+                if (scrollToCurrent) {
+                    const rect = currentRange.getBoundingClientRect();
+                    if (rect && (rect.top < headerInset + 16 || rect.bottom > window.innerHeight - 24)) {
+                        const targetY = Math.max(0, window.scrollY + rect.top - Math.max(headerInset + 40, window.innerHeight * 0.35));
+                        if (Math.abs(window.scrollY - targetY) >= 1) {
+                            isProgrammaticScroll = true;
+                            window.scrollTo({ top: targetY, behavior: 'instant' });
+                        }
+                    }
+                }
+                return { current: activeFindIndex + 1, total: total };
+            }
+
+            function locateTextOffset(segments, offset) {
+                let lo = 0, hi = segments.length - 1;
+                while (lo <= hi) {
+                    const mid = (lo + hi) >> 1;
+                    const seg = segments[mid];
+                    if (offset < seg.start) {
+                        hi = mid - 1;
+                    } else if (offset > seg.end) {
+                        lo = mid + 1;
+                    } else {
+                        return { node: seg.node, offset: offset - seg.start };
+                    }
+                }
+                return null;
+            }
+
+            function recomputeFind(query, scrollToCurrent) {
+                activeFindQuery = String(query || '');
+                clearFindHighlights();
+                if (!activeFindQuery) {
+                    return { current: 0, total: 0 };
+                }
+                let regex;
+                try {
+                    regex = new RegExp(escapeFindRegExp(activeFindQuery), 'giu');
+                } catch (_) {
+                    return { current: 0, total: 0 };
+                }
+                const MAX_MATCHES = 5000;
+                const blocks = root.children;
+                for (let b = 0; b < blocks.length && findRanges.length < MAX_MATCHES; b++) {
+                    const block = blocks[b];
+                    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT, {
+                        acceptNode: function(node) {
+                            if (!node.nodeValue || !node.parentElement) return NodeFilter.FILTER_REJECT;
+                            if (node.parentElement.closest('button, script, style, annotation, .katex-mathml')) return NodeFilter.FILTER_REJECT;
+                            return NodeFilter.FILTER_ACCEPT;
+                        }
+                    });
+                    const segments = [];
+                    let concat = '';
+                    let node;
+                    while ((node = walker.nextNode())) {
+                        const val = node.nodeValue;
+                        const start = concat.length;
+                        concat += val;
+                        segments.push({ node: node, start: start, end: concat.length });
+                    }
+                    if (!concat) continue;
+                    regex.lastIndex = 0;
+                    let m;
+                    while ((m = regex.exec(concat)) !== null && findRanges.length < MAX_MATCHES) {
+                        if (m[0].length === 0) {
+                            regex.lastIndex += 1;
+                            continue;
+                        }
+                        const startLoc = locateTextOffset(segments, m.index);
+                        const endLoc = locateTextOffset(segments, m.index + m[0].length);
+                        if (startLoc && endLoc) {
+                            try {
+                                const r = document.createRange();
+                                r.setStart(startLoc.node, startLoc.offset);
+                                r.setEnd(endLoc.node, endLoc.offset);
+                                findRanges.push(r);
+                            } catch (_) {}
+                        }
+                    }
+                }
+                activeFindIndex = findRanges.length > 0 ? 0 : -1;
+                return paintFindHighlights(scrollToCurrent);
+            }
+
             window.__sutto = {
                 applyPatch: function(payload) {
                     const t0 = performance.now();
@@ -1364,6 +1537,17 @@ public enum PreviewShellHTML {
                             mermaidEnabled: !!payload.mermaidEnabled
                         });
                     }
+                    if (activeFindQuery) {
+                        try {
+                            const prevIdx = activeFindIndex;
+                            let counts = recomputeFind(activeFindQuery, false);
+                            if (findRanges.length > 0 && prevIdx >= 0) {
+                                activeFindIndex = Math.min(prevIdx, findRanges.length - 1);
+                                counts = paintFindHighlights(false);
+                            }
+                            post({ type: 'findCountUpdated', current: counts.current, total: counts.total });
+                        } catch (_) {}
+                    }
 
                     return {
                         skipped: false,
@@ -1421,6 +1605,21 @@ public enum PreviewShellHTML {
                     if (cb) {
                         cb.checked = !!checked;
                     }
+                },
+                find: function(query) {
+                    return recomputeFind(query, true);
+                },
+                findStep: function(delta) {
+                    if (!activeFindQuery || findRanges.length === 0) {
+                        return { current: 0, total: 0 };
+                    }
+                    activeFindIndex = (activeFindIndex + delta + findRanges.length) % findRanges.length;
+                    return paintFindHighlights(true);
+                },
+                clearFind: function() {
+                    activeFindQuery = '';
+                    clearFindHighlights();
+                    return { current: 0, total: 0 };
                 },
                 getTopVisibleBlockIndex: function() {
                     return findTopVisibleBlockIndex();

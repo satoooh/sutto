@@ -1,0 +1,96 @@
+#!/bin/sh
+# SUTTO_CLI_LAUNCHER
+set -eu
+
+resolve_self() {
+  target="$1"
+  depth=0
+  while [ -L "$target" ] && [ "$depth" -lt 20 ]; do
+    dir="$(CDPATH= cd -- "$(dirname -- "$target")" && pwd -P)"
+    link="$(/usr/bin/readlink "$target")"
+    case "$link" in
+      /*) target="$link" ;;
+      *) target="$dir/$link" ;;
+    esac
+    depth=$((depth + 1))
+  done
+  dir="$(CDPATH= cd -- "$(dirname -- "$target")" && pwd -P)"
+  printf '%s/%s\n' "$dir" "$(basename -- "$target")"
+}
+
+SELF_PATH="$(resolve_self "$0")"
+CANDIDATE_APP="$(dirname -- "$(dirname -- "$(dirname -- "$SELF_PATH")")")"
+if [ -d "$CANDIDATE_APP/Contents/MacOS" ] && [ -x "$CANDIDATE_APP/Contents/MacOS/Sutto" ]; then
+  APP_PATH="$CANDIDATE_APP"
+else
+  APP_PATH="/Applications/Sutto.app"
+fi
+
+if [ ! -d "$APP_PATH" ]; then
+  echo "sutto: Sutto.app not found at $APP_PATH" >&2
+  exit 1
+fi
+
+case "${1:-}" in
+  -h|--help)
+    echo "Usage: sutto [file ...] | command | sutto"
+    echo "  sutto              Open a blank window"
+    echo "  sutto README.md    Open a file in Sutto"
+    echo "  cat file | sutto   Open piped UTF-8 text in a new window (up to 10 MiB)"
+    exit 0
+    ;;
+  -v|--version)
+    /usr/bin/defaults read "$APP_PATH/Contents/Info.plist" CFBundleShortVersionString 2>/dev/null || echo "Sutto"
+    exit 0
+    ;;
+esac
+
+if [ "$#" -eq 0 ] && [ ! -t 0 ] || [ "$#" -eq 1 ] && [ "${1:-}" = "-" ]; then
+  umask 077
+  STAGE_DIR="$HOME/Library/Caches/io.github.satoooh.Sutto/cli-stdin"
+  if [ -L "$STAGE_DIR" ]; then
+    echo "sutto: refusing to use symlinked staging directory" >&2
+    exit 1
+  fi
+  /bin/mkdir -p "$STAGE_DIR"
+  if [ -L "$STAGE_DIR" ] || [ ! -d "$STAGE_DIR" ]; then
+    echo "sutto: invalid staging directory" >&2
+    exit 1
+  fi
+  /bin/chmod 700 "$STAGE_DIR"
+  TMP_FILE="$(/usr/bin/mktemp "$STAGE_DIR/stdin-$$-XXXXXXXX")"
+  /bin/chmod 600 "$TMP_FILE"
+  if ! /usr/bin/head -c 10485761 > "$TMP_FILE"; then
+    /bin/rm -f "$TMP_FILE"
+    exit 1
+  fi
+  BYTE_COUNT="$(/usr/bin/wc -c < "$TMP_FILE" | /usr/bin/tr -d '[:space:]')"
+  if [ "$BYTE_COUNT" -gt 10485760 ]; then
+    /bin/rm -f "$TMP_FILE"
+    echo "sutto: piped input exceeds 10 MiB limit" >&2
+    exit 1
+  fi
+  if ! /usr/bin/open -a "$APP_PATH" -- "$TMP_FILE"; then
+    /bin/rm -f "$TMP_FILE"
+    exit 1
+  fi
+  exit 0
+fi
+
+if [ "$#" -eq 0 ]; then
+  exec /usr/bin/open -a "$APP_PATH"
+fi
+
+for arg in "$@"; do
+  case "$arg" in
+    -*)
+      set -- "$@" "./$arg"
+      ;;
+    *)
+      set -- "$@" "$arg"
+      ;;
+  esac
+  shift
+done
+
+exec /usr/bin/open -a "$APP_PATH" -- "$@"

@@ -9,6 +9,7 @@ let package = Package(
     products: [
         .library(name: "SuttoCore", targets: ["SuttoCore"]),
         .executable(name: "Sutto", targets: ["SuttoApp"]),
+        .executable(name: "SuttoQuickLook", targets: ["SuttoQuickLook"]),
         .executable(name: "SuttoBench", targets: ["SuttoBench"])
     ],
     dependencies: [
@@ -40,6 +41,18 @@ let package = Package(
                 .product(name: "Sparkle", package: "Sparkle")
             ],
             path: "Sources/SuttoApp"
+        ),
+        .executableTarget(
+            name: "SuttoQuickLook",
+            dependencies: ["SuttoCore"],
+            path: "Sources/SuttoQuickLook",
+            swiftSettings: [
+                .unsafeFlags(["-application-extension"])
+            ],
+            linkerSettings: [
+                .linkedFramework("QuickLookUI"),
+                .unsafeFlags(["-Xlinker", "-e", "-Xlinker", "_NSExtensionMain"])
+            ]
         ),
         .executableTarget(
             name: "SuttoBench",
