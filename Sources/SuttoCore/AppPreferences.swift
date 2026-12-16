@@ -16,7 +16,7 @@ public struct AppPreferences: Equatable, Sendable {
     public static let defaults = AppPreferences(
         appearance: .system,
         autosaveEnabled: true,
-        loadRemoteMediaEnabled: true,
+        loadRemoteMediaEnabled: false,
         syntaxHighlightingEnabled: true,
         autoReloadCleanFilesEnabled: true
     )
@@ -24,7 +24,7 @@ public struct AppPreferences: Equatable, Sendable {
     public init(
         appearance: AppearancePreference = .system,
         autosaveEnabled: Bool = true,
-        loadRemoteMediaEnabled: Bool = true,
+        loadRemoteMediaEnabled: Bool = false,
         syntaxHighlightingEnabled: Bool = true,
         autoReloadCleanFilesEnabled: Bool = true
     ) {

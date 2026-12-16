@@ -156,3 +156,21 @@
 
 /* Outline Empty State (v1.7.1) */
 "outline.noMatches" = "No matching headings";
+
+/* v1.8.0 Go to Line, Per-Document Remote Media, Help Menu */
+"menu.view.goToLine" = "Go to Line…";
+"menu.help" = "Help";
+"menu.help.sampleDocument" = "Open Sample Document";
+"menu.help.quickLookGuide" = "Quick Look Setup Guide…";
+"menu.help.copyDiagnostics" = "Copy Diagnostic Info";
+"gotoline.placeholder" = "Go to line (1–%d)…";
+"preview.allowRemoteMediaOnce" = "Load remote media";
+"status.copiedDiagnostics" = "Copied Diagnostic Info";
+"help.quickLook.title" = "Enable Markdown Quick Look in Finder";
+"help.quickLook.info" = "macOS keeps newly installed Quick Look extensions off until you enable them.\n\n1. Open System Settings → General → Login Items & Extensions.\n2. Click the info button (i) next to Quick Look.\n3. Turn on Sutto.\n\nThen select any .md file in Finder and press Space.";
+"help.quickLook.infoSonoma" = "macOS keeps newly installed Quick Look extensions off until you enable them.\n\n1. Open System Settings → Privacy & Security → Extensions → Quick Look.\n2. Turn on Sutto.\n\nThen select any .md file in Finder and press Space.";
+"help.quickLook.openSettings" = "Open System Settings";
+"help.quickLook.ok" = "OK";
+"error.stdin.binary" = "Piped input contains binary (NUL) bytes. Sutto opens UTF-8 plain text only.";
+"error.stdin.invalidUTF8" = "Piped input is not valid UTF-8 (invalid byte sequence at offset %d).";
+"help.sampleDocument.body" = "# Sutto Sample\n\nPress `⌘R` to read this document, or `⇧⌘R` for split view.\n\n## Try These Shortcuts\n\n- `⌘R` — Toggle Edit and Preview\n- `⇧⌘R` — Toggle Split View\n- `⇧⌘O` — Jump to Heading\n- `⌘L` — Go to Line\n- `⇧⌘I` — Document Statistics\n\n## Checklist\n\n- [x] Opens directly to a blank page\n- [ ] Click this box in Preview to toggle the Markdown source\n\n## Code\n\n```swift\nstruct Note {\n    let title: String\n    let body: String\n}\n```\n\n| Format | Shortcut |\n| --- | --- |\n| Bold | `⌘B` |\n| Italic | `⌘I` |\n| Inline Code | `⌘E` |\n| Link | `⌘K` |\n\n> Enable **GitHub Alerts**, **TeX Math**, or **Mermaid** in `Settings…` (`⌘,`) → Preview.";

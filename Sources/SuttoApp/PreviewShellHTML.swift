@@ -21,8 +21,9 @@ public enum PreviewShellHTML {
         languageCode: String = "ja",
         copyCodeLabel: String = "Copy code",
         copyHeadingLabel: String = "Copy heading link",
+        allowRemoteMediaLabel: String = "Load remote media",
         allowLocalMedia: Bool = true,
-        allowRemoteMedia: Bool = true
+        allowRemoteMedia: Bool = false
     ) -> String {
         let csp = PreviewSecurityPolicy.contentSecurityPolicy(
             nonce: nonce,
@@ -37,12 +38,14 @@ public enum PreviewShellHTML {
         let safeLang = languageCode.lowercased().hasPrefix("ja") ? "ja" : "en"
         let encodedCopyLabel = jsonStringLiteral(copyCodeLabel, fallback: "\"Copy code\"")
         let encodedCopyHeadingLabel = jsonStringLiteral(copyHeadingLabel, fallback: "\"Copy heading link\"")
+        let encodedAllowRemoteLabel = jsonStringLiteral(allowRemoteMediaLabel, fallback: "\"Load remote media\"")
         return """
         <!DOCTYPE html>
         <html lang="\(safeLang)" data-theme="\(theme)">
         <head>
         <meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="\(csp)">
+        <meta name="referrer" content="no-referrer">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <title>Sutto Preview</title>
         <style>
@@ -482,7 +485,8 @@ public enum PreviewShellHTML {
         }
         .sutto-image-placeholder {
             display: inline-flex;
-            align-items: baseline;
+            align-items: center;
+            flex-wrap: wrap;
             gap: 6px;
             padding: 4px 8px;
             border: 1px dashed var(--border-strong);
@@ -491,6 +495,34 @@ public enum PreviewShellHTML {
             font-size: 0.867em;
             color: var(--muted);
             max-width: 100%;
+        }
+        .sutto-remote-allow-btn {
+            appearance: none;
+            -webkit-appearance: none;
+            border: 1px solid var(--border-strong);
+            border-radius: 5px;
+            background: var(--bg);
+            color: var(--fg);
+            font: inherit;
+            font-size: 0.9em;
+            font-weight: 500;
+            padding: 2px 8px;
+            cursor: pointer;
+            margin-left: 4px;
+            transition: background-color 120ms ease, border-color 120ms ease;
+        }
+        .sutto-remote-allow-btn:hover {
+            border-color: var(--accent);
+            color: var(--accent);
+        }
+        .sutto-relative-md-link {
+            color: var(--link);
+            text-decoration: none;
+            cursor: pointer;
+        }
+        .sutto-relative-md-link:hover {
+            text-decoration: underline;
+            text-underline-offset: 2px;
         }
         .sutto-image-badge {
             display: inline-flex;
@@ -684,6 +716,7 @@ public enum PreviewShellHTML {
 
             const COPY_LABEL = \(encodedCopyLabel);
             const COPY_HEADING_LABEL = \(encodedCopyHeadingLabel);
+            const ALLOW_REMOTE_LABEL = \(encodedAllowRemoteLabel);
             const COPY_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>';
             const CHECK_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.25 8.5 6.5 11.75 12.75 4.5"/></svg>';
             const LINK_SVG = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.75 9.25 9.25 6.75"/><path d="M9 10.75 7.5 12.25a2.5 2.5 0 0 1-3.54-3.54L5.46 7.21"/><path d="M7 5.25 8.5 3.75a2.5 2.5 0 0 1 3.54 3.54l-1.5 1.5"/></svg>';
@@ -936,7 +969,23 @@ public enum PreviewShellHTML {
                 container.querySelectorAll('.sutto-image-placeholder[data-media-src]').forEach(ph => {
                     const rawSrc = ph.dataset.mediaSrc;
                     const entry = rawSrc && mediaMap[rawSrc];
-                    if (!entry || !entry.url) return;
+                    if (!entry) return;
+                    if (entry.kind === 'blocked-remote') {
+                        if (!ph.querySelector('.sutto-remote-allow-btn')) {
+                            const btn = document.createElement('button');
+                            btn.type = 'button';
+                            btn.className = 'sutto-remote-allow-btn';
+                            btn.textContent = ALLOW_REMOTE_LABEL;
+                            btn.addEventListener('click', function(ev) {
+                                ev.preventDefault();
+                                ev.stopPropagation();
+                                post({ type: 'allowRemoteMediaOnce' });
+                            });
+                            ph.appendChild(btn);
+                        }
+                        return;
+                    }
+                    if (!entry.url) return;
 
                     const altEl = ph.querySelector('.sutto-image-alt');
                     const altText = altEl ? (altEl.textContent || '') : '';
@@ -1009,7 +1058,27 @@ public enum PreviewShellHTML {
                 container.querySelectorAll('.sutto-disabled-link[data-local-href]').forEach(span => {
                     const rawHref = span.dataset.localHref;
                     const entry = rawHref && mediaMap[rawHref];
-                    if (!entry || entry.kind !== 'video' || !entry.url) return;
+                    if (!entry || !entry.url) return;
+
+                    if (entry.kind === 'markdown') {
+                        const a = document.createElement('a');
+                        a.className = 'sutto-relative-md-link';
+                        a.href = '#';
+                        a.dataset.relativeMd = rawHref;
+                        while (span.firstChild) {
+                            a.appendChild(span.firstChild);
+                        }
+                        a.addEventListener('click', function(ev) {
+                            ev.preventDefault();
+                            post({ type: 'openRelativeMarkdown', href: rawHref });
+                        });
+                        if (span.parentNode) {
+                            span.parentNode.replaceChild(a, span);
+                        }
+                        return;
+                    }
+
+                    if (entry.kind !== 'video') return;
 
                     const labelText = span.textContent || rawHref;
                     const fallbackClone = span.cloneNode(true);

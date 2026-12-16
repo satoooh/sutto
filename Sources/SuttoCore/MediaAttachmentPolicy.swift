@@ -278,6 +278,174 @@ public enum MediaAttachmentPolicy {
         )
     }
 
+    public struct AuthorizedDirectoryPin: Equatable, Sendable {
+        public let canonicalURL: URL
+        public let deviceID: dev_t
+        public let inode: ino_t
+
+        public init(canonicalURL: URL, deviceID: dev_t, inode: ino_t) {
+            self.canonicalURL = canonicalURL
+            self.deviceID = deviceID
+            self.inode = inode
+        }
+    }
+
+    public static func pinDirectory(_ directoryURL: URL) -> AuthorizedDirectoryPin? {
+        let canonical = directoryURL.resolvingSymlinksInPath().standardizedFileURL
+        let fd = Darwin.open(canonical.path, O_RDONLY | O_DIRECTORY)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFDIR
+        else { return nil }
+        return AuthorizedDirectoryPin(canonicalURL: canonical, deviceID: st.st_dev, inode: st.st_ino)
+    }
+
+    public struct ResolvedRelativeMarkdownLink: Equatable, Sendable {
+        public let fileURL: URL
+        public let fragment: String?
+        public let deviceID: dev_t
+        public let inode: ino_t
+
+        public init(fileURL: URL, fragment: String?, deviceID: dev_t = 0, inode: ino_t = 0) {
+            self.fileURL = fileURL
+            self.fragment = fragment
+            self.deviceID = deviceID
+            self.inode = inode
+        }
+
+        /// Re-verifies that `fileURL` still resolves to the exact authorized regular file identity.
+        public func verifyCurrentFileIdentity() -> Bool {
+            let fd = Darwin.open(fileURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+            guard fd >= 0 else { return false }
+            defer { Darwin.close(fd) }
+            var st = stat()
+            guard Darwin.fstat(fd, &st) == 0,
+                  (st.st_mode & S_IFMT) == S_IFREG
+            else { return false }
+            if inode != 0 {
+                return st.st_dev == deviceID && st.st_ino == inode
+            }
+            return true
+        }
+    }
+
+    /// Resolves a relative Markdown link (e.g. `docs/guide.md#intro`) strictly within `documentDirectory`.
+    /// Rejects URI schemes, absolute paths, `..` escapes, symlinks pointing outside `documentDirectory`,
+    /// retargeted/swapped directories when `directoryPin` is provided, non-regular files, and non-Markdown file types.
+    public static func resolveAuthorizedRelativeMarkdownLink(
+        rawHref: String,
+        documentDirectory: URL?,
+        directoryPin: AuthorizedDirectoryPin? = nil
+    ) -> ResolvedRelativeMarkdownLink? {
+        guard let docDir = documentDirectory else { return nil }
+        let trimmed = rawHref.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("\0"), !trimmed.contains("\\") else { return nil }
+
+        let pathPart: String
+        let fragmentPart: String?
+        if let hashIdx = trimmed.firstIndex(of: "#") {
+            pathPart = String(trimmed[..<hashIdx])
+            let rawFrag = String(trimmed[trimmed.index(after: hashIdx)...])
+            let decodedFrag = rawFrag.removingPercentEncoding ?? rawFrag
+            fragmentPart = decodedFrag.isEmpty ? nil : decodedFrag
+        } else {
+            pathPart = trimmed
+            fragmentPart = nil
+        }
+
+        // Ignore empty path (same-document #fragment) or query strings / URI schemes / absolute paths
+        guard !pathPart.isEmpty, !pathPart.hasPrefix("/"), !pathPart.contains("?") else { return nil }
+        if let colon = pathPart.firstIndex(of: ":") {
+            let beforeColon = pathPart[..<colon]
+            if !beforeColon.contains("/") {
+                return nil
+            }
+        }
+
+        let decodedPath = pathPart.removingPercentEncoding ?? pathPart
+        guard !decodedPath.isEmpty,
+              !decodedPath.hasPrefix("/"),
+              !decodedPath.contains("\0"),
+              !decodedPath.contains("\\")
+        else { return nil }
+
+        let segments = decodedPath.split(separator: "/", omittingEmptySubsequences: false)
+        if segments.contains("..") {
+            return nil
+        }
+
+        // Verify the authorized root directory via live descriptor + pinned identity (prevents directory-to-symlink swap)
+        let dirFD = Darwin.open(docDir.path, O_RDONLY | O_DIRECTORY)
+        guard dirFD >= 0 else { return nil }
+        defer { Darwin.close(dirFD) }
+
+        var dirStat = stat()
+        guard Darwin.fstat(dirFD, &dirStat) == 0,
+              (dirStat.st_mode & S_IFMT) == S_IFDIR
+        else { return nil }
+
+        if let pin = directoryPin {
+            guard dirStat.st_dev == pin.deviceID && dirStat.st_ino == pin.inode else {
+                return nil
+            }
+        }
+
+        var pathBuf = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard Darwin.fcntl(dirFD, F_GETPATH, &pathBuf) == 0 else { return nil }
+        let canonicalDirPath = pathBuf.withUnsafeBufferPointer { ptr -> String in
+            let cstr = ptr.baseAddress!
+            return String(cString: cstr)
+        }
+        let canonicalDir = URL(fileURLWithPath: canonicalDirPath, isDirectory: true).standardizedFileURL
+
+        let candidate = canonicalDir.appendingPathComponent(decodedPath)
+        let canonicalTarget = candidate.resolvingSymlinksInPath().standardizedFileURL
+
+        let docComps = canonicalDir.pathComponents
+        let targetComps = canonicalTarget.pathComponents
+        guard targetComps.count > docComps.count,
+              Array(targetComps.prefix(docComps.count)) == docComps
+        else {
+            return nil
+        }
+
+        guard DocumentFileFormat.detect(from: canonicalTarget) == .markdown else {
+            return nil
+        }
+
+        let targetFD = Darwin.open(canonicalTarget.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard targetFD >= 0 else { return nil }
+        defer { Darwin.close(targetFD) }
+
+        var targetStat = stat()
+        guard Darwin.fstat(targetFD, &targetStat) == 0,
+              (targetStat.st_mode & S_IFMT) == S_IFREG
+        else {
+            return nil
+        }
+
+        // Re-verify root directory path identity after opening target (blocks concurrent directory swap)
+        let recheckFD = Darwin.open(docDir.path, O_RDONLY | O_DIRECTORY)
+        guard recheckFD >= 0 else { return nil }
+        defer { Darwin.close(recheckFD) }
+        var recheckDirStat = stat()
+        guard Darwin.fstat(recheckFD, &recheckDirStat) == 0,
+              recheckDirStat.st_dev == dirStat.st_dev,
+              recheckDirStat.st_ino == dirStat.st_ino
+        else {
+            return nil
+        }
+
+        return ResolvedRelativeMarkdownLink(
+            fileURL: canonicalTarget,
+            fragment: fragmentPart,
+            deviceID: targetStat.st_dev,
+            inode: targetStat.st_ino
+        )
+    }
+
     private static func escapeMarkdownLabel(_ raw: String) -> String {
         raw
             .replacingOccurrences(of: "\\", with: "\\\\")

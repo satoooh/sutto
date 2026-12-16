@@ -1,14 +1,19 @@
 import AppKit
 import QuartzCore
+import SuttoCore
 
 @MainActor
 enum SuttoTheme {
+    private static func nsColor(_ c: SRGBColorComponents) -> NSColor {
+        NSColor(srgbRed: c.r, green: c.g, blue: c.b, alpha: 1.0)
+    }
+
     // Shared Light & Dark surfaces synchronized between AppKit and WKWebView,
     // aligned with Apple macOS Human Interface Guidelines semantic colors & Increase Contrast.
     static let canvasBackground = NSColor(name: nil) { appearance in
         appearance.isDarkAppearance
-            ? NSColor(srgbRed: 0.118, green: 0.118, blue: 0.118, alpha: 1.0) // #1E1E1E (macOS Dark window canvas)
-            : NSColor(srgbRed: 1.000, green: 1.000, blue: 1.000, alpha: 1.0) // #FFFFFF
+            ? nsColor(SuttoPalette.canvasDark)
+            : nsColor(SuttoPalette.canvasLight)
     }
 
     static let elevatedSurface = NSColor(name: nil) { appearance in
@@ -35,32 +40,32 @@ enum SuttoTheme {
 
     static let primaryInk = NSColor(name: nil) { appearance in
         appearance.isDarkAppearance
-            ? NSColor(srgbRed: 0.961, green: 0.961, blue: 0.969, alpha: 1.0) // #F5F5F7 (Apple HIG primary label)
-            : NSColor(srgbRed: 0.114, green: 0.114, blue: 0.122, alpha: 1.0) // #1D1D1F (Apple HIG primary label)
+            ? nsColor(SuttoPalette.primaryInkDark)
+            : nsColor(SuttoPalette.primaryInkLight)
     }
 
     static let secondaryInk = NSColor(name: nil) { appearance in
         let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         if appearance.isDarkAppearance {
             return highContrast
-                ? NSColor(srgbRed: 0.780, green: 0.780, blue: 0.800, alpha: 1.0)
-                : NSColor(srgbRed: 0.596, green: 0.596, blue: 0.616, alpha: 1.0) // #98989D (macOS secondaryLabel)
+                ? nsColor(SuttoPalette.secondaryInkDarkHighContrast)
+                : nsColor(SuttoPalette.secondaryInkDark)
         }
         return highContrast
-            ? NSColor(srgbRed: 0.260, green: 0.260, blue: 0.280, alpha: 1.0)
-            : NSColor(srgbRed: 0.431, green: 0.431, blue: 0.451, alpha: 1.0) // #6E6E73 (macOS secondaryLabel)
+            ? nsColor(SuttoPalette.secondaryInkLightHighContrast)
+            : nsColor(SuttoPalette.secondaryInkLight)
     }
 
     static let syntaxMarkerInk = NSColor(name: nil) { appearance in
         let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         if appearance.isDarkAppearance {
             return highContrast
-                ? NSColor(srgbRed: 0.680, green: 0.680, blue: 0.700, alpha: 1.0)
-                : NSColor(srgbRed: 0.480, green: 0.480, blue: 0.510, alpha: 1.0)
+                ? nsColor(SuttoPalette.syntaxMarkerDarkHighContrast)
+                : nsColor(SuttoPalette.syntaxMarkerDark)
         }
         return highContrast
-            ? NSColor(srgbRed: 0.340, green: 0.340, blue: 0.370, alpha: 1.0)
-            : NSColor(srgbRed: 0.545, green: 0.545, blue: 0.575, alpha: 1.0)
+            ? nsColor(SuttoPalette.syntaxMarkerLightHighContrast)
+            : nsColor(SuttoPalette.syntaxMarkerLight)
     }
 
     static let syntaxCodeBackground = NSColor(name: nil) { appearance in

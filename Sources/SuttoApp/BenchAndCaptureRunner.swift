@@ -838,6 +838,104 @@ enum BenchAndCaptureRunner {
             let settingsUIValidOK = await verifySettingsWindowUI(documentWindowController: wc)
             let quietCompactModeOK = verifyCompactModeControlAndQuietTyping(documentWindowController: wc)
 
+            // 20. v1.8.0: Go to Line (⌘L) full-width/overflow/escape focus, REAL DOM click on per-doc remote button & relative .md link
+            let goToLineDoc = (1...25).map { "Line \($0)" }.joined(separator: "\n")
+            wc.loadInitialText(goToLineDoc)
+            let jumpedLine12 = wc.commitGoToLineForTesting("１２") == 11 && wc.textView.caretSourceLine() == 11
+            let clampedHigh = wc.commitGoToLineForTesting("99999999999999999999") == 24 && wc.textView.caretSourceLine() == 24
+            let rejectedNeg = wc.commitGoToLineForTesting("-3") == nil
+            let clampedLow = wc.commitGoToLineForTesting("0") == 0 && wc.textView.caretSourceLine() == 0
+            // Verify Escape preserves WKWebView focus in Split View
+            if !wc.currentDisplayMode.showsPreview || !wc.currentDisplayMode.showsEditor {
+                wc.toggleSplitView(nil)
+            }
+            var escapePreservedResponder = true
+            if let wv = wc.markdownPreview.webView {
+                _ = wc.window?.makeFirstResponder(wv)
+                escapePreservedResponder = wc.testGoToLineEscapePreservesResponder()
+            }
+            let goToLineOK = jumpedLine12 && clampedHigh && rejectedNeg && clampedLow && escapePreservedResponder
+
+            // Ensure global loadRemoteMediaEnabled is OFF; verify blocked remote media button + relative .md link via REAL DOM click
+            var v18Prefs = e2ePrefsStore.load()
+            v18Prefs.loadRemoteMediaEnabled = false
+            e2ePrefsStore.save(v18Prefs)
+            NotificationCenter.default.post(name: AppDelegate.appPreferencesDidChangeNotification, object: nil)
+            let linkedDocURL = tempDir.appendingPathComponent("linked-target.md")
+            try? "# Linked Target\n\n## Second Section\n\nBody text.\n".write(to: linkedDocURL, atomically: true, encoding: .utf8)
+            let hostDocURL = tempDir.appendingPathComponent("host-v18.md")
+            wc.loadInitialText("# Host\n\n![Remote Pic](https://example.invalid/pic.png)\n\n[Read Linked](linked-target.md#second-section)\n")
+            await withCheckedContinuation { cont in
+                doc.save(to: hostDocURL, ofType: "net.daringfireball.markdown", for: .saveAsOperation) { _ in
+                    cont.resume()
+                }
+            }
+            if !wc.currentDisplayMode.showsPreview {
+                wc.toggleSplitView(nil)
+            }
+            var allowBtnVisibleOK = false
+            var relMdLinkVisibleOK = false
+            for _ in 0..<25 {
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                allowBtnVisibleOK = await evalJSBool(
+                    webView: wc.markdownPreview.webView,
+                    script: "document.querySelectorAll('.sutto-remote-allow-btn').length === 1"
+                ) ?? false
+                relMdLinkVisibleOK = await evalJSBool(
+                    webView: wc.markdownPreview.webView,
+                    script: "document.querySelectorAll('a.sutto-relative-md-link').length === 1"
+                ) ?? false
+                if allowBtnVisibleOK && relMdLinkVisibleOK { break }
+            }
+            // Click the relative .md link in the live DOM and verify target opens & jumps to `## Second Section` (line 2)
+            _ = await evalJSBool(
+                webView: wc.markdownPreview.webView,
+                script: "(() => { const a = document.querySelector('a.sutto-relative-md-link'); if (!a) return false; a.click(); return true; })()"
+            )
+            var relMdOpenedAndJumpedOK = false
+            for _ in 0..<25 {
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                if let openedDoc = NSDocumentController.shared.document(for: linkedDocURL) as? SuttoDocument,
+                   let openedWC = openedDoc.windowControllers.first as? SuttoWindowController
+                {
+                    if openedWC.textView.caretSourceLine() == 2 {
+                        // Also verify Preview -> Edit preserves the jumped caret
+                        openedWC.togglePreview(nil)
+                        openedWC.togglePreview(nil)
+                        relMdOpenedAndJumpedOK = (openedWC.textView.caretSourceLine() == 2)
+                        openedDoc.close()
+                        break
+                    }
+                }
+            }
+            // Click the real `.sutto-remote-allow-btn` in DOM (uses example.invalid so zero external host exists) and verify
+            // rebuilt CSP allows HTTPS while global `loadRemoteMediaEnabled` remains false!
+            _ = await evalJSBool(
+                webView: wc.markdownPreview.webView,
+                script: "(() => { const b = document.querySelector('.sutto-remote-allow-btn'); if (!b) return false; b.click(); return true; })()"
+            )
+            var rebuiltCSPAllowsHTTPS = false
+            for _ in 0..<25 {
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                rebuiltCSPAllowsHTTPS = await evalJSBool(
+                    webView: wc.markdownPreview.webView,
+                    script: """
+                    (() => {
+                        const meta = document.querySelector('meta[http-equiv="Content-Security-Policy"]');
+                        const c = meta ? meta.getAttribute('content') || '' : '';
+                        return c.includes('img-src sutto-asset: https:;');
+                    })()
+                    """
+                ) ?? false
+                if rebuiltCSPAllowsHTTPS { break }
+            }
+            let perDocRemoteOK = allowBtnVisibleOK
+                && rebuiltCSPAllowsHTTPS
+                && wc.markdownPreview.effectiveRemoteMediaEnabled
+                && !e2ePrefsStore.load().loadRemoteMediaEnabled
+            let relMdLinkOK = relMdLinkVisibleOK && relMdOpenedAndJumpedOK
+            let relMdAndPerDocOK = goToLineOK && perDocRemoteOK && relMdLinkOK
+
             let pass = imePreviewOK
                 && imeSaveOK
                 && imeSplitNoLeakOK
@@ -861,7 +959,8 @@ enum BenchAndCaptureRunner {
                 && clipboardImagePasteOK
                 && settingsUIValidOK
                 && quietCompactModeOK
-            print("SUTTO_E2E_GUI ime_preview=\(imePreviewOK) ime_save=\(imeSaveOK) ime_split_no_leak=\(imeSplitNoLeakOK) ime_plain_no_leak=\(imePlainSplitNoLeakOK) first_load_zoom=\(firstLoadZoomOK) external_single_sheet=\(externalSingleSheetOK) top_scroll_y=\(String(format: "%.1f", initialPreviewScrollY ?? -1)) fragment_scroll=\(fragmentScrollOK) scroll_y=\(String(format: "%.1f", scrollY)) watchdog_recovery=\(watchdogRecoveryOK) headings_survived=\(headingsSurvived) a11y=\(a11yOK) height26=\(height26OK) kbd_focus=\(keyboardModeFocusOK) autosave=\(autosaveOK) appearance=\(appearanceSwitchOK) media_dnd_csp=\(mediaDropAndCSPOK) syntax_smart=\(syntaxAndSmartOK) task_code_hl=\(taskAndCodeHLOK) auto_reload=\(autoReloadOK) export_copy=\(exportCopyOK) pdf_export=\(pdfExportOK) preview_find=\(previewFindOK) clip_image_paste=\(clipboardImagePasteOK) settings_ui=\(settingsUIValidOK) compact_quiet_mode=\(quietCompactModeOK) verdict=\(pass ? "PASS" : "FAIL")")
+                && relMdAndPerDocOK
+            print("SUTTO_E2E_GUI ime_preview=\(imePreviewOK) ime_save=\(imeSaveOK) ime_split_no_leak=\(imeSplitNoLeakOK) ime_plain_no_leak=\(imePlainSplitNoLeakOK) first_load_zoom=\(firstLoadZoomOK) external_single_sheet=\(externalSingleSheetOK) top_scroll_y=\(String(format: "%.1f", initialPreviewScrollY ?? -1)) fragment_scroll=\(fragmentScrollOK) scroll_y=\(String(format: "%.1f", scrollY)) watchdog_recovery=\(watchdogRecoveryOK) headings_survived=\(headingsSurvived) a11y=\(a11yOK) height26=\(height26OK) kbd_focus=\(keyboardModeFocusOK) autosave=\(autosaveOK) appearance=\(appearanceSwitchOK) media_dnd_csp=\(mediaDropAndCSPOK) syntax_smart=\(syntaxAndSmartOK) task_code_hl=\(taskAndCodeHLOK) auto_reload=\(autoReloadOK) export_copy=\(exportCopyOK) pdf_export=\(pdfExportOK) preview_find=\(previewFindOK) clip_image_paste=\(clipboardImagePasteOK) settings_ui=\(settingsUIValidOK) compact_quiet_mode=\(quietCompactModeOK) gotoline=\(goToLineOK) per_doc_remote=\(perDocRemoteOK) rel_md=\(relMdLinkOK) verdict=\(pass ? "PASS" : "FAIL")")
             cleanupAndExit(pass ? 0 : 1)
         }
     }

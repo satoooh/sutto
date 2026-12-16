@@ -441,6 +441,10 @@ public final class SuttoDocument: NSDocument {
             needsAnotherExternalRead = false
             handleExternalFileChangeEvent()
         }
+        if needsRecoveryRetryAfterIME {
+            needsRecoveryRetryAfterIME = false
+            persistRecoveryDraftIfNeeded()
+        }
         scheduleAutosaveIfNeeded()
     }
 
@@ -889,7 +893,18 @@ public final class SuttoDocument: NSDocument {
         persistRecoveryDraftIfNeeded()
     }
 
-    public func persistRecoveryDraftIfNeeded() {
+    private var needsRecoveryRetryAfterIME = false
+
+    public func applyStagedMetadata(_ metadata: TextMetadata) {
+        textMetadata = metadata
+    }
+
+    public func scheduleInitialRecoveryDraftForStagedInput() {
+        guard !Self.isAutomatedBenchMode, isDocumentEdited else { return }
+        persistRecoveryDraftIfNeeded(synchronous: false)
+    }
+
+    public func persistRecoveryDraftIfNeeded(synchronous: Bool = false) {
         recoveryTask?.cancel()
         recoveryTask = nil
         firstPendingRecoveryDate = nil
@@ -900,15 +915,28 @@ public final class SuttoDocument: NSDocument {
         }
 
         guard isDocumentEdited else {
-            recoveryStore.removeDraft(id: documentID)
+            if synchronous {
+                recoveryStore.removeDraft(id: documentID)
+            } else {
+                recoveryStore.removeDraftAsync(id: documentID)
+            }
             return
         }
         if primaryWindowController?.textView.hasMarkedText() == true {
+            needsRecoveryRetryAfterIME = true
+            if synchronous {
+                recoveryStore.flushPendingOperations()
+            }
             return
         }
+        needsRecoveryRetryAfterIME = false
         let text = currentText
         if fileURL == nil && text.isEmpty {
-            recoveryStore.removeDraft(id: documentID)
+            if synchronous {
+                recoveryStore.removeDraft(id: documentID)
+            } else {
+                recoveryStore.removeDraftAsync(id: documentID)
+            }
             return
         }
         let draft = RecoveryDraft(
@@ -919,19 +947,27 @@ public final class SuttoDocument: NSDocument {
             fingerprint: fileFingerprint,
             updatedAt: Date()
         )
-        do {
-            try recoveryStore.saveDraft(draft)
-        } catch {
-            fputs("Sutto recovery save failed: \(error)\n", stderr)
+        if synchronous {
+            do {
+                try recoveryStore.saveDraft(draft)
+            } catch {
+                fputs("Sutto recovery save failed: \(error)\n", stderr)
+            }
+        } else {
+            recoveryStore.saveDraftAsync(draft)
         }
     }
 
-    public func clearRecoveryDraft() {
+    public func clearRecoveryDraft(synchronous: Bool = false) {
         recoveryTask?.cancel()
         recoveryTask = nil
         firstPendingRecoveryDate = nil
         lastPendingEditDate = nil
-        recoveryStore.removeDraft(id: documentID)
+        if synchronous {
+            recoveryStore.removeDraft(id: documentID)
+        } else {
+            recoveryStore.removeDraftAsync(id: documentID)
+        }
     }
 
     public override func close() {
@@ -941,7 +977,7 @@ public final class SuttoDocument: NSDocument {
         fileWatcher = nil
         cancelPendingAndInFlightAutosave()
         observerBag.invalidateAll()
-        clearRecoveryDraft()
+        clearRecoveryDraft(synchronous: true)
         super.close()
     }
 

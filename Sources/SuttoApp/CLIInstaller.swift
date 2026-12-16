@@ -150,45 +150,95 @@ enum CLIInstaller {
         throw lastError ?? NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))
     }
 
+    private static func isValidStagingFilename(_ name: String) -> Bool {
+        // Strictly match `stdin-<pid>-<8 random alnum>` produced by `mktemp "$STAGE_DIR/stdin-$$-XXXXXXXX"`
+        guard name.hasPrefix(stdinStagingPrefix),
+              !name.contains("/"),
+              !name.contains("..")
+        else { return false }
+        let rest = name.dropFirst(stdinStagingPrefix.count)
+        guard let dashIdx = rest.firstIndex(of: "-") else { return false }
+        let pidPart = rest[..<dashIdx]
+        let randPart = rest[rest.index(after: dashIdx)...]
+        guard !pidPart.isEmpty, pidPart.count <= 10, pidPart.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+            return false
+        }
+        guard randPart.count == 8, randPart.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
+            return false
+        }
+        return true
+    }
+
+    /// Opens `Library/Caches/io.github.satoooh.Sutto/cli-stdin` strictly via `O_NOFOLLOW` descriptor traversal
+    /// so redirected/symlinked cache ancestors can never trick Sutto into reading or unlinking external files.
+    private static func openTrustedStagingDirectoryFD() -> Int32 {
+        let cachesRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches", isDirectory: true)
+        let cachesFD = Darwin.open(cachesRoot.path, O_RDONLY | O_DIRECTORY)
+        guard cachesFD >= 0 else { return -1 }
+        defer { Darwin.close(cachesFD) }
+
+        let appDirFD = Darwin.openat(cachesFD, "io.github.satoooh.Sutto", O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard appDirFD >= 0 else { return -1 }
+        defer { Darwin.close(appDirFD) }
+
+        var appStat = stat()
+        guard Darwin.fstat(appDirFD, &appStat) == 0,
+              (appStat.st_mode & S_IFMT) == S_IFDIR,
+              appStat.st_uid == Darwin.getuid()
+        else { return -1 }
+
+        let stageFD = Darwin.openat(appDirFD, "cli-stdin", O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard stageFD >= 0 else { return -1 }
+
+        var stageStat = stat()
+        guard Darwin.fstat(stageFD, &stageStat) == 0,
+              (stageStat.st_mode & S_IFMT) == S_IFDIR,
+              stageStat.st_uid == Darwin.getuid(),
+              (stageStat.st_mode & 0o077) == 0
+        else {
+            Darwin.close(stageFD)
+            return -1
+        }
+        return stageFD
+    }
+
     /// Strictly validates that `url` is a private, user-owned `0600` regular staging file inside
-    /// Sutto's private `cli-stdin` cache directory. Reads its contents and unlinks ONLY that
-    /// verified regular file. Never deletes or modifies arbitrary paths, symlinks, or directories.
+    /// Sutto's private `cli-stdin` cache directory using pinned directory descriptors (`openat`/`unlinkat`).
+    /// Never follows symlinked cache ancestors or deletes arbitrary external files.
     static func consumeAuthorizedStdinStagingFile(at url: URL) -> Data? {
         guard url.isFileURL else { return nil }
 
         let filename = url.lastPathComponent
-        guard filename.hasPrefix(stdinStagingPrefix),
-              !filename.contains("/"),
-              !filename.contains("..")
-        else { return nil }
+        guard isValidStagingFilename(filename) else { return nil }
 
-        let canonicalDir = stdinStagingDirectoryURL().resolvingSymlinksInPath().standardizedFileURL
-        let parentDir = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
-        guard parentDir == canonicalDir else { return nil }
+        let stageDirFD = openTrustedStagingDirectoryFD()
+        guard stageDirFD >= 0 else { return nil }
+        defer { Darwin.close(stageDirFD) }
 
-        let candidatePath = canonicalDir.appendingPathComponent(filename).path
-
-        var lst = stat()
-        guard Darwin.lstat(candidatePath, &lst) == 0,
-              (lst.st_mode & S_IFMT) == S_IFREG,
-              lst.st_uid == Darwin.getuid(),
-              (lst.st_mode & 0o777) == 0o600,
-              lst.st_size >= 0,
-              lst.st_size <= maxStdinBytes
+        // Verify the incoming URL's parent directory is literally the exact pinned `stageDirFD`
+        let reqParentFD = Darwin.open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY)
+        guard reqParentFD >= 0 else { return nil }
+        defer { Darwin.close(reqParentFD) }
+        var stageDirStat = stat()
+        var reqParentStat = stat()
+        guard Darwin.fstat(stageDirFD, &stageDirStat) == 0,
+              Darwin.fstat(reqParentFD, &reqParentStat) == 0,
+              reqParentStat.st_dev == stageDirStat.st_dev,
+              reqParentStat.st_ino == stageDirStat.st_ino
         else {
             return nil
         }
 
-        let fd = Darwin.open(candidatePath, O_RDONLY | O_NOFOLLOW)
+        let fd = Darwin.openat(stageDirFD, filename, O_RDONLY | O_NOFOLLOW)
         guard fd >= 0 else { return nil }
         defer { Darwin.close(fd) }
 
         var fst = stat()
         guard Darwin.fstat(fd, &fst) == 0,
               (fst.st_mode & S_IFMT) == S_IFREG,
-              fst.st_dev == lst.st_dev,
-              fst.st_ino == lst.st_ino,
               fst.st_uid == Darwin.getuid(),
+              (fst.st_mode & 0o777) == 0o600,
               fst.st_size >= 0,
               fst.st_size <= maxStdinBytes
         else {
@@ -221,8 +271,8 @@ enum CLIInstaller {
             data.removeSubrange(totalRead..<size)
         }
 
-        // Unlink ONLY after every identity/ownership/permission/directory check succeeded
-        _ = Darwin.unlink(candidatePath)
+        // Unlink via pinned `stageDirFD` ONLY after every descriptor, owner, mode, and filename check succeeded
+        _ = Darwin.unlinkat(stageDirFD, filename, 0)
         return data
     }
 
@@ -255,6 +305,7 @@ enum CLIInstaller {
             echo "  sutto              Open a blank window"
             echo "  sutto README.md    Open a file in Sutto"
             echo "  cat file | sutto   Open piped UTF-8 text in a new window (up to 10 MiB)"
+            echo "  sutto -            Read UTF-8 text from stdin explicitly"
             exit 0
             ;;
           -v|--version)
@@ -263,20 +314,30 @@ enum CLIInstaller {
             ;;
         esac
 
-        if [ "$#" -eq 0 ] && [ ! -t 0 ] || [ "$#" -eq 1 ] && [ "${1:-}" = "-" ]; then
+        IS_STDIN=0
+        if [ "$#" -eq 0 ] && [ ! -t 0 ] && { [ -p /dev/stdin ] || [ -f /dev/stdin ]; }; then
+          IS_STDIN=1
+        elif [ "$#" -eq 1 ] && [ "${1:-}" = "-" ]; then
+          IS_STDIN=1
+        fi
+
+        if [ "$IS_STDIN" -eq 1 ]; then
           umask 077
-          STAGE_DIR="$HOME/Library/Caches/io.github.satoooh.Sutto/cli-stdin"
-          if [ -L "$STAGE_DIR" ]; then
+          CACHE_ROOT="$HOME/Library/Caches"
+          APP_CACHE="$CACHE_ROOT/io.github.satoooh.Sutto"
+          STAGE_DIR="$APP_CACHE/cli-stdin"
+          if [ -L "$CACHE_ROOT" ] || [ -L "$APP_CACHE" ] || [ -L "$STAGE_DIR" ]; then
             echo "sutto: refusing to use symlinked staging directory" >&2
             exit 1
           fi
           /bin/mkdir -p "$STAGE_DIR"
-          if [ -L "$STAGE_DIR" ] || [ ! -d "$STAGE_DIR" ]; then
+          if [ -L "$APP_CACHE" ] || [ -L "$STAGE_DIR" ] || [ ! -d "$STAGE_DIR" ]; then
             echo "sutto: invalid staging directory" >&2
             exit 1
           fi
           /bin/chmod 700 "$STAGE_DIR"
           TMP_FILE="$(/usr/bin/mktemp "$STAGE_DIR/stdin-$$-XXXXXXXX")"
+          trap '/bin/rm -f "$TMP_FILE"' INT TERM HUP
           /bin/chmod 600 "$TMP_FILE"
           if ! /usr/bin/head -c 10485761 > "$TMP_FILE"; then
             /bin/rm -f "$TMP_FILE"
@@ -288,6 +349,7 @@ enum CLIInstaller {
             echo "sutto: piped input exceeds 10 MiB limit" >&2
             exit 1
           fi
+          trap - INT TERM HUP
           if ! /usr/bin/open -a "$APP_PATH" -- "$TMP_FILE"; then
             /bin/rm -f "$TMP_FILE"
             exit 1

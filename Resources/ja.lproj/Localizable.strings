@@ -156,3 +156,21 @@
 
 /* Outline Empty State (v1.7.1) */
 "outline.noMatches" = "一致する見出しはありません";
+
+/* v1.8.0 Go to Line, Per-Document Remote Media, Help Menu */
+"menu.view.goToLine" = "行へ移動…";
+"menu.help" = "ヘルプ";
+"menu.help.sampleDocument" = "サンプル文書を開く";
+"menu.help.quickLookGuide" = "Quick Look の有効化方法…";
+"menu.help.copyDiagnostics" = "診断情報をコピー";
+"gotoline.placeholder" = "行番号 (1–%d)…";
+"preview.allowRemoteMediaOnce" = "リモートメディアを読み込む";
+"status.copiedDiagnostics" = "診断情報をコピーしました";
+"help.quickLook.title" = "Finder の Markdown Quick Look を有効にする";
+"help.quickLook.info" = "macOS では新しくインストールした Quick Look 拡張機能は初期状態でオフになっています。\n\n1. システム設定 → 一般 → ログイン項目と拡張機能 を開きます。\n2.「クイックルック」の横にある情報ボタン (i) をクリックします。\n3. Sutto をオンにします。\n\nその後 Finder で .md ファイルを選び Space キーを押すと表示されます。";
+"help.quickLook.infoSonoma" = "macOS では新しくインストールした Quick Look 拡張機能は初期状態でオフになっています。\n\n1. システム設定 → プライバシーとセキュリティ → 機能拡張 → クイックルック を開きます。\n2. Sutto をオンにします。\n\nその後 Finder で .md ファイルを選び Space キーを押すと表示されます。";
+"help.quickLook.openSettings" = "システム設定を開く";
+"help.quickLook.ok" = "OK";
+"error.stdin.binary" = "標準入力にバイナリ（NUL）バイトが含まれています。Sutto は UTF-8 のプレーンテキストのみ開けます。";
+"error.stdin.invalidUTF8" = "標準入力が正しい UTF-8 ではありません（オフセット %d に不正なバイト列があります）。";
+"help.sampleDocument.body" = "# Sutto サンプル\n\n`⌘R` でプレビューへ切り替え、`⇧⌘R` で分割表示を開けます。\n\n## 主なショートカット\n\n- `⌘R` — 編集とプレビューを切り替え\n- `⇧⌘R` — 分割表示を切り替え\n- `⇧⌘O` — 見出しへ移動\n- `⌘L` — 行へ移動\n- `⇧⌘I` — 文書の統計を表示\n\n## チェックリスト\n\n- [x] 起動するとすぐ書ける\n- [ ] プレビューでこのチェックを押すと原文も更新される\n\n## コード\n\n```swift\nstruct Note {\n    let title: String\n    let body: String\n}\n```\n\n| 書式 | ショートカット |\n| --- | --- |\n| 太字 | `⌘B` |\n| 斜体 | `⌘I` |\n| インラインコード | `⌘E` |\n| リンク | `⌘K` |\n\n> **GitHub Alerts**・**TeX 数式**・**Mermaid** は `設定…` (`⌘,`) → プレビュー から個別にオンにできます。";

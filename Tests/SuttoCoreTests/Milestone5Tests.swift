@@ -15,12 +15,12 @@ struct Milestone5Tests {
         #expect(store.load() == .defaults)
         #expect(store.load().appearance == .system)
         #expect(store.load().autosaveEnabled == true)
-        #expect(store.load().loadRemoteMediaEnabled == true)
+        #expect(store.load().loadRemoteMediaEnabled == false)
 
         let custom = AppPreferences(
             appearance: .dark,
             autosaveEnabled: false,
-            loadRemoteMediaEnabled: false
+            loadRemoteMediaEnabled: true
         )
         store.save(custom)
         #expect(store.load() == custom)
