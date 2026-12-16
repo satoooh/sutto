@@ -2076,6 +2076,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             markdownPreview.clearFindInPreview()
             editorScrollView.isHidden = false
             previewHostView.isHidden = true
+            splitView.adjustSubviews()
             textView.usesCenteredMeasure = true
             textView.updateAdaptiveInsets()
             textView.onEditDelta = nil
@@ -2099,6 +2100,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         case .preview:
             editorScrollView.isHidden = true
             previewHostView.isHidden = false
+            splitView.adjustSubviews()
             scrollSyncState.reset()
             installEditorDeltaHookIfNeeded()
             refreshActivePreview(forceFullRefresh: !wasShowingPreview && markdownPreview.lastAppliedGeneration != documentGeneration)

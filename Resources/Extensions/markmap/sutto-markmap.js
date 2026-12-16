@@ -1010,7 +1010,8 @@
         var badgeX = item.dir >= 0 ? (junctionX + 9) : (junctionX - 9 - badgeW);
         var badgeY = junctionY - badgeH * 0.5;
 
-        toggleG.appendChild(svgEl('rect', {
+        var badgeG = svgEl('g', { 'class': 'mm-badge' });
+        badgeG.appendChild(svgEl('rect', {
           'x': badgeX,
           'y': badgeY,
           'width': badgeW,
@@ -1030,7 +1031,8 @@
           'fill': branchVar
         });
         badgeText.textContent = badgeStr;
-        toggleG.appendChild(badgeText);
+        badgeG.appendChild(badgeText);
+        toggleG.appendChild(badgeG);
       }
 
       toggleG.addEventListener('pointerdown', function(ev) {
@@ -1061,6 +1063,15 @@
         try { inst.stage.focus({ preventScroll: true }); } catch (_) { inst.stage.focus(); }
       }
     });
+
+    if (item.hasChildren) {
+      g.addEventListener('dblclick', function(ev) {
+        if (ev.target && ev.target.closest && ev.target.closest('a, .mm-toggle')) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        toggleNodeFold(inst, item.node.id);
+      });
+    }
 
     return g;
   }
