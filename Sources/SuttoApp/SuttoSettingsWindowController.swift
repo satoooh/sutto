@@ -54,6 +54,9 @@ final class SuttoSettingsWindowController: NSWindowController, NSToolbarDelegate
 
     // Controls — General
     private let themePicker = AppearancePickerView()
+    private let fontStyleControl = NSSegmentedControl(labels: [], trackingMode: .selectOne, target: nil, action: nil)
+    private let lineWidthControl = NSSegmentedControl(labels: [], trackingMode: .selectOne, target: nil, action: nil)
+    private let tabWidthControl = NSSegmentedControl(labels: [], trackingMode: .selectOne, target: nil, action: nil)
     private let syntaxHighlightSwitch = SettingsSwitchRow.makeSwitch()
     private let autosaveSwitch = SettingsSwitchRow.makeSwitch()
     private let autoReloadSwitch = SettingsSwitchRow.makeSwitch()
@@ -88,6 +91,9 @@ final class SuttoSettingsWindowController: NSWindowController, NSToolbarDelegate
     var syntaxHighlightSwitchForTesting: NSSwitch { syntaxHighlightSwitch }
     var autosaveSwitchForTesting: NSSwitch { autosaveSwitch }
     var autoReloadSwitchForTesting: NSSwitch { autoReloadSwitch }
+    var fontStyleControlForTesting: NSSegmentedControl { fontStyleControl }
+    var lineWidthControlForTesting: NSSegmentedControl { lineWidthControl }
+    var tabWidthControlForTesting: NSSegmentedControl { tabWidthControl }
 
     init(
         preferencesStore: AppPreferencesStore,
@@ -238,6 +244,9 @@ final class SuttoSettingsWindowController: NSWindowController, NSToolbarDelegate
                 ("theme.system", themePicker.card(for: .system)),
                 ("theme.light", themePicker.card(for: .light)),
                 ("theme.dark", themePicker.card(for: .dark)),
+                ("segmented.fontStyle", fontStyleControl),
+                ("segmented.lineWidth", lineWidthControl),
+                ("segmented.tabWidth", tabWidthControl),
                 ("switch.syntaxHighlight", syntaxHighlightSwitch),
                 ("switch.autosave", autosaveSwitch),
                 ("switch.autoReload", autoReloadSwitch)
@@ -342,7 +351,48 @@ final class SuttoSettingsWindowController: NSWindowController, NSToolbarDelegate
             card: appearanceCard
         )
 
-        // 2. Editing & Saving Card
+        // 2. Typography & Layout Card
+        configureSegmentedControl(
+            fontStyleControl,
+            labels: [
+                L10n.tr("settings.editor.font.mono", fallback: "SF Mono"),
+                L10n.tr("settings.editor.font.proportional", fallback: "SF Pro"),
+                L10n.tr("settings.editor.font.menlo", fallback: "Menlo")
+            ],
+            action: #selector(fontStyleChanged(_:))
+        )
+        configureSegmentedControl(
+            lineWidthControl,
+            labels: [
+                L10n.tr("settings.editor.width.narrow", fallback: "Narrow"),
+                L10n.tr("settings.editor.width.standard", fallback: "Standard"),
+                L10n.tr("settings.editor.width.wide", fallback: "Wide")
+            ],
+            action: #selector(lineWidthChanged(_:))
+        )
+        configureSegmentedControl(
+            tabWidthControl,
+            labels: [
+                L10n.tr("settings.editor.tab.2", fallback: "2 Spaces"),
+                L10n.tr("settings.editor.tab.4", fallback: "4 Spaces")
+            ],
+            action: #selector(tabWidthChanged(_:))
+        )
+
+        let fontRow = SettingsSegmentedRow(
+            title: L10n.tr("settings.editor.font", fallback: "Editor Font"),
+            control: fontStyleControl
+        )
+        let widthRow = SettingsSegmentedRow(
+            title: L10n.tr("settings.editor.width", fallback: "Line Width"),
+            control: lineWidthControl
+        )
+        let tabRow = SettingsSegmentedRow(
+            title: L10n.tr("settings.editor.tab", fallback: "Tab Width"),
+            control: tabWidthControl
+        )
+
+        // 3. Editing & Saving Card
         syntaxHighlightSwitch.target = self
         syntaxHighlightSwitch.action = #selector(syntaxHighlightToggled(_:))
         autosaveSwitch.target = self
@@ -370,7 +420,7 @@ final class SuttoSettingsWindowController: NSWindowController, NSToolbarDelegate
         )
 
         let editingCard = SettingsCardView(
-            rows: [syntaxRow, autosaveRow, autoReloadRow],
+            rows: [fontRow, widthRow, tabRow, syntaxRow, autosaveRow, autoReloadRow],
             dividerLeadingInset: 14
         )
         let editingSection = SettingsSectionView(
@@ -379,6 +429,19 @@ final class SuttoSettingsWindowController: NSWindowController, NSToolbarDelegate
         )
 
         return makePaneContainer(sections: [appearanceSection, editingSection])
+    }
+
+    private func configureSegmentedControl(_ control: NSSegmentedControl, labels: [String], action: Selector) {
+        control.segmentCount = labels.count
+        control.segmentStyle = .rounded
+        control.controlSize = .small
+        control.trackingMode = .selectOne
+        for (idx, label) in labels.enumerated() {
+            control.setLabel(label, forSegment: idx)
+        }
+        control.target = self
+        control.action = action
+        control.translatesAutoresizingMaskIntoConstraints = false
     }
 
     private func buildPreviewPane() -> NSView {
@@ -556,6 +619,15 @@ final class SuttoSettingsWindowController: NSWindowController, NSToolbarDelegate
     private func refreshFromStores() {
         let prefs = preferencesStore.load()
         themePicker.selectedPreference = prefs.appearance
+        if let idx = EditorFontStyle.allCases.firstIndex(of: prefs.editorFontStyle) {
+            fontStyleControl.selectedSegment = idx
+        }
+        if let idx = EditorLineWidth.allCases.firstIndex(of: prefs.editorLineWidth) {
+            lineWidthControl.selectedSegment = idx
+        }
+        if let idx = TabWidthPreference.allCases.firstIndex(of: prefs.tabWidth) {
+            tabWidthControl.selectedSegment = idx
+        }
 
         syntaxHighlightSwitch.state = prefs.syntaxHighlightingEnabled ? .on : .off
         autosaveSwitch.state = prefs.autosaveEnabled ? .on : .off
@@ -607,6 +679,33 @@ final class SuttoSettingsWindowController: NSWindowController, NSToolbarDelegate
     private func applySelectedAppearance(_ appearance: AppearancePreference) {
         var prefs = preferencesStore.load()
         prefs.appearance = appearance
+        preferencesStore.save(prefs)
+        NotificationCenter.default.post(name: AppDelegate.appPreferencesDidChangeNotification, object: nil)
+    }
+
+    @objc private func fontStyleChanged(_ sender: NSSegmentedControl) {
+        let styles = EditorFontStyle.allCases
+        guard sender.selectedSegment >= 0, sender.selectedSegment < styles.count else { return }
+        var prefs = preferencesStore.load()
+        prefs.editorFontStyle = styles[sender.selectedSegment]
+        preferencesStore.save(prefs)
+        NotificationCenter.default.post(name: AppDelegate.appPreferencesDidChangeNotification, object: nil)
+    }
+
+    @objc private func lineWidthChanged(_ sender: NSSegmentedControl) {
+        let widths = EditorLineWidth.allCases
+        guard sender.selectedSegment >= 0, sender.selectedSegment < widths.count else { return }
+        var prefs = preferencesStore.load()
+        prefs.editorLineWidth = widths[sender.selectedSegment]
+        preferencesStore.save(prefs)
+        NotificationCenter.default.post(name: AppDelegate.appPreferencesDidChangeNotification, object: nil)
+    }
+
+    @objc private func tabWidthChanged(_ sender: NSSegmentedControl) {
+        let widths = TabWidthPreference.allCases
+        guard sender.selectedSegment >= 0, sender.selectedSegment < widths.count else { return }
+        var prefs = preferencesStore.load()
+        prefs.tabWidth = widths[sender.selectedSegment]
         preferencesStore.save(prefs)
         NotificationCenter.default.post(name: AppDelegate.appPreferencesDidChangeNotification, object: nil)
     }
@@ -789,6 +888,43 @@ private final class SettingsCardView: NSView {
                 layer.borderColor = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: highContrast ? 0.24 : 0.08).cgColor
             }
         }
+    }
+}
+
+@MainActor
+private final class SettingsSegmentedRow: NSView {
+    init(title: String, control: NSSegmentedControl) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+
+        let titleLabel = NSTextField(labelWithString: title)
+        titleLabel.font = .systemFont(ofSize: 13, weight: .regular)
+        titleLabel.textColor = .labelColor
+        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        control.setAccessibilityLabel(title)
+        control.setContentHuggingPriority(.required, for: .horizontal)
+        control.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        addSubview(titleLabel)
+        addSubview(control)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 40),
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            control.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            control.centerYAnchor.constraint(equalTo: centerYAnchor),
+            control.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 12),
+            control.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 8),
+            bottomAnchor.constraint(greaterThanOrEqualTo: control.bottomAnchor, constant: 8)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
     }
 }
 

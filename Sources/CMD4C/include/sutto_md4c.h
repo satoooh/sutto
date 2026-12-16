@@ -18,7 +18,8 @@ typedef enum {
     SUTTO_BLOCK_HR = 6,
     SUTTO_BLOCK_ALERT = 7,
     SUTTO_BLOCK_MATH = 8,
-    SUTTO_BLOCK_OTHER = 9
+    SUTTO_BLOCK_OTHER = 9,
+    SUTTO_BLOCK_FOOTNOTE_SECTION = 10
 } SuttoBlockKind;
 
 typedef enum {

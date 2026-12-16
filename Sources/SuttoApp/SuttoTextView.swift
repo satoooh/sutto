@@ -44,6 +44,34 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         }
     }
     public var isSmartMarkdownEditingEnabled: Bool = true
+    public var editorFontStyle: EditorFontStyle = .systemMono {
+        didSet {
+            if editorFontStyle != oldValue {
+                applyFontSize(currentFontSize)
+            }
+        }
+    }
+    public var editorLineWidth: EditorLineWidth = .standard {
+        didSet {
+            if editorLineWidth != oldValue {
+                updateAdaptiveInsets()
+            }
+        }
+    }
+    public var tabWidth: TabWidthPreference = .two {
+        didSet {
+            if tabWidth != oldValue {
+                applyFontSize(currentFontSize)
+            }
+        }
+    }
+    public var wrapLinesEnabled: Bool = true {
+        didSet {
+            if wrapLinesEnabled != oldValue {
+                applyLineWrapping()
+            }
+        }
+    }
 
     private var lineStartsUTF16: [Int] = [0]
     private var lineIndexDirty: Bool = false
@@ -122,13 +150,46 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
     }
 
     public func editorFont(size: CGFloat) -> NSFont {
-        NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        switch editorFontStyle {
+        case .systemMono:
+            return NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        case .proportional:
+            return NSFont.systemFont(ofSize: size, weight: .regular)
+        case .menlo:
+            return NSFont(name: "Menlo", size: size) ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        }
+    }
+
+    private func applyLineWrapping() {
+        guard let container = textContainer else { return }
+        let scrollView = enclosingScrollView
+        if wrapLinesEnabled {
+            scrollView?.hasHorizontalScroller = false
+            isHorizontallyResizable = false
+            autoresizingMask = [.width]
+            container.widthTracksTextView = true
+            let w = max(scrollView?.contentSize.width ?? bounds.width, 320)
+            container.containerSize = NSSize(width: w, height: .greatestFiniteMagnitude)
+            setFrameSize(NSSize(width: w, height: bounds.height))
+        } else {
+            scrollView?.hasHorizontalScroller = true
+            isHorizontallyResizable = true
+            autoresizingMask = [.width, .height]
+            container.widthTracksTextView = false
+            container.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        }
+        updateAdaptiveInsets()
+        scheduleViewportSyntaxHighlight()
     }
 
     public func editorParagraphStyle(fontSize: CGFloat) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
         style.lineHeightMultiple = 1.60
         style.paragraphSpacing = 0
+        let font = editorFont(size: fontSize)
+        let spaceAdvance = max(4, (" " as NSString).size(withAttributes: [.font: font]).width)
+        style.tabStops = []
+        style.defaultTabInterval = ceil(spaceAdvance * CGFloat(tabWidth.rawValue))
         return style
     }
 
@@ -160,8 +221,9 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         let availableWidth = enclosingScrollView?.contentSize.width ?? bounds.width
         guard availableWidth > 80 else { return }
         let sideInset: CGFloat
-        if usesCenteredMeasure {
-            let maxMeasure = min(availableWidth - 64, max(640, currentFontSize * 46.0))
+        if usesCenteredMeasure && wrapLinesEnabled {
+            let scaledTarget = CGFloat(editorLineWidth.maxEditorWidthPt) * (currentFontSize / Self.defaultFontSize)
+            let maxMeasure = min(availableWidth - 64, max(520, scaledTarget))
             sideInset = max(32, floor((availableWidth - maxMeasure) * 0.5))
         } else {
             sideInset = 24
@@ -517,22 +579,11 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         }
     }
 
-    private func applySmartEdit(_ edit: SmartEditResult) {
-        breakUndoCoalescing()
-        guard shouldChangeText(in: edit.replacementRange, replacementString: edit.replacementText) else { return }
-        if let contentStorage = textContentStorage, let storage = contentStorage.textStorage {
-            contentStorage.performEditingTransaction {
-                storage.replaceCharacters(in: edit.replacementRange, with: edit.replacementText)
-            }
-        } else {
-            textStorage?.replaceCharacters(in: edit.replacementRange, with: edit.replacementText)
-        }
-        didChangeText()
-        breakUndoCoalescing()
+    private func clampToComposedCharacterBoundaries(_ range: NSRange) -> NSRange {
         let ns = string as NSString
         let maxLen = ns.length
-        var safeStart = max(0, min(edit.newSelectedRange.location, maxLen))
-        var safeEnd = max(safeStart, min(edit.newSelectedRange.location + edit.newSelectedRange.length, maxLen))
+        var safeStart = max(0, min(range.location, maxLen))
+        var safeEnd = max(safeStart, min(range.location + range.length, maxLen))
         if safeStart < maxLen {
             let seq = ns.rangeOfComposedCharacterSequence(at: safeStart)
             if safeStart > seq.location {
@@ -547,14 +598,38 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         } else if safeEnd < safeStart {
             safeEnd = safeStart
         }
-        setSelectedRange(NSRange(location: safeStart, length: safeEnd - safeStart))
+        return NSRange(location: safeStart, length: safeEnd - safeStart)
+    }
+
+    private func applySmartEdit(_ edit: SmartEditResult) {
+        // Pure selection movement (e.g. Markdown table Tab/Shift+Tab): never dirty document or push no-op Undo.
+        if edit.replacementRange.length == 0 && edit.replacementText.isEmpty {
+            setSelectedRange(clampToComposedCharacterBoundaries(edit.newSelectedRange))
+            return
+        }
+        breakUndoCoalescing()
+        guard shouldChangeText(in: edit.replacementRange, replacementString: edit.replacementText) else { return }
+        if let contentStorage = textContentStorage, let storage = contentStorage.textStorage {
+            contentStorage.performEditingTransaction {
+                storage.replaceCharacters(in: edit.replacementRange, with: edit.replacementText)
+            }
+        } else {
+            textStorage?.replaceCharacters(in: edit.replacementRange, with: edit.replacementText)
+        }
+        didChangeText()
+        breakUndoCoalescing()
+        setSelectedRange(clampToComposedCharacterBoundaries(edit.newSelectedRange))
     }
 
     public override func insertNewline(_ sender: Any?) {
-        if isSmartMarkdownEditingEnabled, !hasMarkedText() {
+        if isSmartMarkdownEditingEnabled, isEditable, !hasMarkedText() {
             let ns = string as NSString
             let sel = selectedRange()
             let inFence = currentFenceIndex(for: ns).isInsideCodeFence(atUTF16Offset: sel.location)
+            if let tableEdit = SmartMarkdownEditor.handleTableNewline(in: ns, selectedRange: sel, isInsideCodeFence: inFence) {
+                applySmartEdit(tableEdit)
+                return
+            }
             if let edit = SmartMarkdownEditor.handleNewline(in: ns, selectedRange: sel, isInsideCodeFence: inFence) {
                 applySmartEdit(edit)
                 return
@@ -564,11 +639,21 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
     }
 
     public override func insertTab(_ sender: Any?) {
-        if isSmartMarkdownEditingEnabled, !hasMarkedText() {
+        if isSmartMarkdownEditingEnabled, isEditable, !hasMarkedText() {
             let ns = string as NSString
             let sel = selectedRange()
             let inFence = currentFenceIndex(for: ns).isInsideCodeFence(atUTF16Offset: sel.location)
-            if let edit = SmartMarkdownEditor.handleTab(in: ns, selectedRange: sel, isBacktab: false, isInsideCodeFence: inFence) {
+            if let tableEdit = SmartMarkdownEditor.handleTableTab(in: ns, selectedRange: sel, isBacktab: false, isInsideCodeFence: inFence) {
+                applySmartEdit(tableEdit)
+                return
+            }
+            if let edit = SmartMarkdownEditor.handleTab(
+                in: ns,
+                selectedRange: sel,
+                isBacktab: false,
+                isInsideCodeFence: inFence,
+                tabWidth: tabWidth.rawValue
+            ) {
                 applySmartEdit(edit)
                 return
             }
@@ -577,11 +662,21 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
     }
 
     public override func insertBacktab(_ sender: Any?) {
-        if isSmartMarkdownEditingEnabled, !hasMarkedText() {
+        if isSmartMarkdownEditingEnabled, isEditable, !hasMarkedText() {
             let ns = string as NSString
             let sel = selectedRange()
             let inFence = currentFenceIndex(for: ns).isInsideCodeFence(atUTF16Offset: sel.location)
-            if let edit = SmartMarkdownEditor.handleTab(in: ns, selectedRange: sel, isBacktab: true, isInsideCodeFence: inFence) {
+            if let tableEdit = SmartMarkdownEditor.handleTableTab(in: ns, selectedRange: sel, isBacktab: true, isInsideCodeFence: inFence) {
+                applySmartEdit(tableEdit)
+                return
+            }
+            if let edit = SmartMarkdownEditor.handleTab(
+                in: ns,
+                selectedRange: sel,
+                isBacktab: true,
+                isInsideCodeFence: inFence,
+                tabWidth: tabWidth.rawValue
+            ) {
                 applySmartEdit(edit)
                 return
             }

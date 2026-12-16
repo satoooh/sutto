@@ -126,6 +126,96 @@ private final class OffscreenExportSession: NSObject, WKNavigationDelegate {
     }
 }
 
+/// Isolated offscreen rich preview session reusing `MarkdownPreviewController` so Edit-mode
+/// Print and PDF export render enabled KaTeX math and Mermaid diagrams identically to Preview/Split,
+/// strictly offline on light paper, with a bounded timeout and clean teardown.
+@MainActor
+private final class OffscreenRichExportSession {
+    let previewController: MarkdownPreviewController
+    let hostWindow: NSWindow
+
+    init(documentDirectory: URL?, allowedDroppedURLs: Set<URL>) {
+        let frame = NSRect(x: -10000, y: -10000, width: 612, height: 792)
+        self.previewController = MarkdownPreviewController(documentID: UUID())
+        self.previewController.updateMediaContext(
+            documentDirectory: documentDirectory,
+            allowedDroppedURLs: allowedDroppedURLs,
+            loadRemoteMediaEnabled: false
+        )
+        self.hostWindow = NSWindow(
+            contentRect: frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        self.hostWindow.isReleasedWhenClosed = false
+        self.hostWindow.ignoresMouseEvents = true
+        self.hostWindow.collectionBehavior = [.transient, .ignoresCycle]
+        self.hostWindow.alphaValue = 0.01
+        self.previewController.containerView.frame = NSRect(origin: .zero, size: frame.size)
+        self.hostWindow.contentView = self.previewController.containerView
+        self.hostWindow.orderBack(nil)
+    }
+
+    func renderAndWait(
+        rendered: RenderedDocument,
+        settings: ExtensionSettings,
+        timeoutSeconds: Double = 8.0
+    ) async -> WKWebView? {
+        previewController.ensureWebViewCreated(
+            isDark: false,
+            zoomScale: 1.0,
+            accentHex: "#007aff",
+            headerInset: 40.0
+        )
+        let patch = BlockDiffer.diff(old: [], new: rendered.blocks)
+        let output = PreviewRenderOutput(
+            documentID: previewController.previewDocumentID,
+            baseGeneration: 0,
+            generation: 1,
+            settings: settings,
+            rendered: rendered,
+            patch: patch,
+            isFullRefresh: true,
+            renderDurationMs: 0
+        )
+
+        let deadline = Date().addingTimeInterval(max(1.5, timeoutSeconds))
+        var patchDone = false
+        previewController.onPatchApplied = { _, _ in
+            patchDone = true
+        }
+        previewController.applyRenderOutput(output)
+
+        while !patchDone && Date() < deadline {
+            if previewController.webView == nil {
+                return nil
+            }
+            try? await Task.sleep(nanoseconds: 35_000_000)
+        }
+        guard patchDone, let wv = previewController.webView else {
+            return nil
+        }
+
+        // Wait until bundled KaTeX / Mermaid finish rendering (or return nil at timeout so caller falls back cleanly).
+        let settled = await SuttoExportController.waitForExtensionsIdle(
+            in: wv,
+            expectedGeneration: 1,
+            deadline: deadline
+        )
+        guard settled, previewController.webView === wv else {
+            return nil
+        }
+        return wv
+    }
+
+    func teardown() {
+        previewController.cleanupOnClose()
+        hostWindow.contentView = nil
+        hostWindow.close()
+    }
+}
+
 /// Handles Copy as Rich Text (`⌥⌘C`), Copy as HTML (`⇧⌥⌘C`), paginated Print (`⌘P`), and paginated PDF Export (`⇧⌘E`).
 /// Every offscreen request uses an isolated `OffscreenExportSession` so concurrent requests never interfere or leak.
 @MainActor
@@ -135,6 +225,71 @@ final class SuttoExportController: NSObject {
     private static let maxTotalInlineImageBytes = 32 * 1024 * 1024
 
     private var activeRunners: [UUID: PrintModalRunner] = [:]
+
+    /// Polls `window.__sutto.isExtensionsIdle()` with an independent deadline that cannot hang even if
+    /// WebKit fails to answer an `evaluateJavaScript` callback. Errors and missing shells are treated as NOT idle.
+    static func waitForExtensionsIdle(
+        in webView: WKWebView,
+        expectedGeneration: UInt64?,
+        deadline: Date
+    ) async -> Bool {
+        while Date() < deadline {
+            let remaining = deadline.timeIntervalSinceNow
+            if remaining <= 0 { return false }
+            let probeTimeout = min(remaining, 1.5)
+            let isIdle = await evaluateExtensionsIdleOnce(
+                in: webView,
+                expectedGeneration: expectedGeneration,
+                timeoutSeconds: probeTimeout
+            )
+            if isIdle { return true }
+            let sleepRemain = deadline.timeIntervalSinceNow
+            if sleepRemain <= 0 { return false }
+            let sleepNs = UInt64(min(0.045, sleepRemain) * 1_000_000_000.0)
+            try? await Task.sleep(nanoseconds: sleepNs)
+        }
+        return false
+    }
+
+    private static func evaluateExtensionsIdleOnce(
+        in webView: WKWebView,
+        expectedGeneration: UInt64?,
+        timeoutSeconds: Double
+    ) async -> Bool {
+        await withCheckedContinuation { cont in
+            var resumed = false
+            let finish: @MainActor (Bool) -> Void = { ok in
+                guard !resumed else { return }
+                resumed = true
+                cont.resume(returning: ok)
+            }
+            let timerTask = Task { @MainActor in
+                let ns = UInt64(max(0.05, timeoutSeconds) * 1_000_000_000.0)
+                try? await Task.sleep(nanoseconds: ns)
+                finish(false)
+            }
+            webView.evaluateJavaScript("window.__sutto ? window.__sutto.isExtensionsIdle() : null;") { val, err in
+                MainActor.assumeIsolated {
+                    timerTask.cancel()
+                    guard err == nil,
+                          let dict = val as? [String: Any],
+                          let idle = dict["idle"] as? Bool
+                    else {
+                        finish(false)
+                        return
+                    }
+                    if let expected = expectedGeneration {
+                        let gen = (dict["generation"] as? NSNumber)?.uint64Value ?? 0
+                        guard gen == expected else {
+                            finish(false)
+                            return
+                        }
+                    }
+                    finish(idle)
+                }
+            }
+        }
+    }
 
     func copyAsRichText(
         markdown: String,
@@ -192,6 +347,7 @@ final class SuttoExportController: NSObject {
         fontSize: CGFloat,
         settings: ExtensionSettings,
         livePreviewWebView: WKWebView?,
+        livePreviewGeneration: UInt64? = nil,
         documentDirectory: URL?,
         allowedDroppedURLs: Set<URL>
     ) {
@@ -205,18 +361,112 @@ final class SuttoExportController: NSObject {
             return
         }
 
+        let rendered = MarkdownRenderer.render(markdown, settings: settings)
+        let needsRichExtensions = (settings.texMathEnabled && rendered.hasMath)
+            || (settings.mermaidEnabled && rendered.hasMermaid)
+
         if let wv = livePreviewWebView {
-            let op = wv.printOperation(with: printInfo)
-            op.showsPrintPanel = true
-            op.showsProgressPanel = true
-            runModalPrintOperation(op, in: window, keepAlive: nil) { _ in }
+            if !needsRichExtensions {
+                let op = wv.printOperation(with: printInfo)
+                op.showsPrintPanel = true
+                op.showsProgressPanel = true
+                runModalPrintOperation(op, in: window, keepAlive: nil) { _ in }
+                return
+            }
+            Task { @MainActor [weak self, weak window, weak wv] in
+                guard let self, let window else { return }
+                if let wv,
+                   await Self.waitForExtensionsIdle(
+                       in: wv,
+                       expectedGeneration: livePreviewGeneration,
+                       deadline: Date().addingTimeInterval(4.0)
+                   )
+                {
+                    let op = wv.printOperation(with: printInfo)
+                    op.showsPrintPanel = true
+                    op.showsProgressPanel = true
+                    self.runModalPrintOperation(op, in: window, keepAlive: nil) { _ in }
+                    return
+                }
+                self.printDocumentOffscreen(
+                    window: window,
+                    rendered: rendered,
+                    title: title,
+                    settings: settings,
+                    needsRichExtensions: needsRichExtensions,
+                    printInfo: printInfo,
+                    documentDirectory: documentDirectory,
+                    allowedDroppedURLs: allowedDroppedURLs
+                )
+            }
+            return
+        }
+
+        printDocumentOffscreen(
+            window: window,
+            rendered: rendered,
+            title: title,
+            settings: settings,
+            needsRichExtensions: needsRichExtensions,
+            printInfo: printInfo,
+            documentDirectory: documentDirectory,
+            allowedDroppedURLs: allowedDroppedURLs
+        )
+    }
+
+    private func printDocumentOffscreen(
+        window: NSWindow,
+        rendered: RenderedDocument,
+        title: String,
+        settings: ExtensionSettings,
+        needsRichExtensions: Bool,
+        printInfo: NSPrintInfo,
+        documentDirectory: URL?,
+        allowedDroppedURLs: Set<URL>
+    ) {
+        if needsRichExtensions && MarkdownPreviewController.hasBundledExtensionsDirectory() {
+            Task { @MainActor [weak self, weak window] in
+                guard let self, let window else { return }
+                let session = OffscreenRichExportSession(
+                    documentDirectory: documentDirectory,
+                    allowedDroppedURLs: allowedDroppedURLs
+                )
+                if let wv = await session.renderAndWait(rendered: rendered, settings: settings) {
+                    let op = wv.printOperation(with: printInfo)
+                    op.showsPrintPanel = true
+                    op.showsProgressPanel = true
+                    self.runModalPrintOperation(op, in: window, keepAlive: session) { _ in
+                        session.teardown()
+                    }
+                    return
+                }
+                session.teardown()
+                // Clean fallback to source-only standalone HTML if rich extension rendering timed out
+                let fallbackHTML = self.buildOfflineStandaloneHTML(
+                    title: title,
+                    rendered: rendered,
+                    documentDirectory: documentDirectory,
+                    allowedDroppedURLs: allowedDroppedURLs
+                )
+                let fallbackSession = OffscreenExportSession()
+                guard await fallbackSession.load(html: fallbackHTML) else {
+                    fallbackSession.teardown()
+                    self.presentExportError(message: L10n.tr("alert.exportFailed.title", fallback: "Could not prepare document for printing."))
+                    return
+                }
+                let op = fallbackSession.webView.printOperation(with: printInfo)
+                op.showsPrintPanel = true
+                op.showsProgressPanel = true
+                self.runModalPrintOperation(op, in: window, keepAlive: fallbackSession) { _ in
+                    fallbackSession.teardown()
+                }
+            }
             return
         }
 
         let html = buildOfflineStandaloneHTML(
             title: title,
-            markdown: markdown,
-            settings: settings,
+            rendered: rendered,
             documentDirectory: documentDirectory,
             allowedDroppedURLs: allowedDroppedURLs
         )
@@ -245,6 +495,7 @@ final class SuttoExportController: NSObject {
         let fontSize: CGFloat
         let settings: ExtensionSettings
         let livePreviewWebView: WKWebView?
+        let livePreviewGeneration: UInt64?
         let documentDirectory: URL?
         let allowedDroppedURLs: Set<URL>
     }
@@ -314,14 +565,48 @@ final class SuttoExportController: NSObject {
             return data
         }
 
+        let rendered = MarkdownRenderer.render(snapshot.markdown, settings: snapshot.settings)
+        let needsRichExtensions = (snapshot.settings.texMathEnabled && rendered.hasMath)
+            || (snapshot.settings.mermaidEnabled && rendered.hasMermaid)
+
         if let liveWV = snapshot.livePreviewWebView, let liveWin = liveWV.window {
-            return await printWebViewToPaginatedPDF(webView: liveWV, hostWindow: liveWin, printInfo: printInfo)
+            let ready: Bool
+            if needsRichExtensions {
+                ready = await Self.waitForExtensionsIdle(
+                    in: liveWV,
+                    expectedGeneration: snapshot.livePreviewGeneration,
+                    deadline: Date().addingTimeInterval(4.0)
+                )
+            } else {
+                ready = true
+            }
+            if ready, let pdf = await printWebViewToPaginatedPDF(webView: liveWV, hostWindow: liveWin, printInfo: printInfo) {
+                return pdf
+            }
+        }
+        if needsRichExtensions && MarkdownPreviewController.hasBundledExtensionsDirectory() {
+            let richSession = OffscreenRichExportSession(
+                documentDirectory: snapshot.documentDirectory,
+                allowedDroppedURLs: snapshot.allowedDroppedURLs
+            )
+            let richWV = await richSession.renderAndWait(rendered: rendered, settings: snapshot.settings)
+            if let wv = richWV,
+               let pdf = await printWebViewToPaginatedPDF(
+                   webView: wv,
+                   hostWindow: richSession.hostWindow,
+                   printInfo: printInfo
+               )
+            {
+                richSession.teardown()
+                return pdf
+            }
+            richSession.teardown()
+            // Clean fallback to standalone source HTML below if rich rendering timed out
         }
 
         let html = buildOfflineStandaloneHTML(
             title: snapshot.title,
-            markdown: snapshot.markdown,
-            settings: snapshot.settings,
+            rendered: rendered,
             documentDirectory: snapshot.documentDirectory,
             allowedDroppedURLs: snapshot.allowedDroppedURLs
         )
@@ -391,12 +676,10 @@ final class SuttoExportController: NSObject {
 
     private func buildOfflineStandaloneHTML(
         title: String,
-        markdown: String,
-        settings: ExtensionSettings,
+        rendered: RenderedDocument,
         documentDirectory: URL?,
         allowedDroppedURLs: Set<URL>
     ) -> String {
-        let rendered = MarkdownRenderer.render(markdown, settings: settings)
         let localURIs = Self.resolveAuthorizedLocalImageDataURIs(
             from: rendered,
             documentDirectory: documentDirectory,

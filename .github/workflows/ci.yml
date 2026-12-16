@@ -33,7 +33,7 @@ jobs:
 
       - name: Build Release Sutto.app under stock macOS /bin/bash and verify assets
         run: |
-          /bin/bash scripts/build-app.sh 1.8.0
+          /bin/bash scripts/build-app.sh 1.9.0
           test -f build/Sutto.app/Contents/Resources/LICENSE
           test -f build/Sutto.app/Contents/Resources/LICENSE-MD4C.md
           test -f build/Sutto.app/Contents/Resources/LICENSE-Sparkle.txt
@@ -44,7 +44,7 @@ jobs:
       - name: Verify Sparkle 2.11 starts cleanly with packaged Info.plist and disposable key
         run: |
           DUMMY_PUB_KEY="$(python3 -c 'import base64, os; print(base64.b64encode(os.urandom(32)).decode())')"
-          SUTTO_SPARKLE_PUBLIC_KEY="$DUMMY_PUB_KEY" /bin/bash scripts/build-app.sh 1.8.0
+          SUTTO_SPARKLE_PUBLIC_KEY="$DUMMY_PUB_KEY" /bin/bash scripts/build-app.sh 1.9.0
           test -f build/Sutto.app/Contents/Resources/LICENSE-Sparkle.txt
           swift -F build/Sutto.app/Contents/Frameworks \
             -Xlinker -rpath -Xlinker "$(pwd)/build/Sutto.app/Contents/Frameworks" - <<'SWIFT'

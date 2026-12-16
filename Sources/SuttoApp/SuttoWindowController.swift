@@ -281,10 +281,11 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     private var plainTextReadView: PlainTextReadView?
     private let modeControl: SuttoModeControl
     private let meltingHeaderView: SuttoMeltingHeaderView
+    private var readOnlyBannerView: SuttoReadOnlyBannerView?
     private let zoomPillView: SuttoZoomPillView
     private let previewFindBar: SuttoPreviewFindBar
     private let outlineOverlayView: SuttoOutlineOverlayView
-    private let goToLineOverlayView: SuttoGoToLineOverlayView
+    private var goToLineOverlayView: SuttoGoToLineOverlayView?
     private let dropOverlayView: DropHighlightOverlayView
     private let exportController = SuttoExportController()
     private var previewScrollOffsetY: CGFloat = 0
@@ -376,9 +377,6 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         let outlineOverlayView = SuttoOutlineOverlayView(frame: contentRect)
         rootContainer.addSubview(outlineOverlayView)
 
-        let goToLineOverlayView = SuttoGoToLineOverlayView(frame: contentRect)
-        rootContainer.addSubview(goToLineOverlayView)
-
         let dropOverlayView = DropHighlightOverlayView(frame: contentRect.insetBy(dx: 8, dy: 8))
         rootContainer.addSubview(dropOverlayView)
 
@@ -420,7 +418,6 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         self.zoomPillView = zoomPillView
         self.previewFindBar = previewFindBar
         self.outlineOverlayView = outlineOverlayView
-        self.goToLineOverlayView = goToLineOverlayView
         self.dropOverlayView = dropOverlayView
         self.markdownPreview = MarkdownPreviewController(documentID: document.documentID)
         self.pipeline = pipeline
@@ -542,8 +539,8 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         markdownPreview.onJumpToBlock = { [weak self] generation, blockIndex in
             self?.jumpFromPreviewToBlock(generation: generation, blockIndex: blockIndex)
         }
-        markdownPreview.onFindCountUpdated = { [weak self] cur, total in
-            self?.previewFindBar.updateMatchCount(current: cur, total: total)
+        markdownPreview.onFindCountUpdated = { [weak self] cur, total, capped in
+            self?.previewFindBar.updateMatchCount(current: cur, total: total, capped: capped)
         }
         markdownPreview.onOpenRelativeMarkdown = { [weak self] resolved in
             self?.openRelativeMarkdownLink(resolved)
@@ -559,32 +556,22 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             }
         }
 
-        goToLineOverlayView.onJumpToLine = { [weak self] zeroBasedLine in
-            self?.jumpToSourceLineFromOverlay(zeroBasedLine)
-        }
-        goToLineOverlayView.onDismissFallbackFocus = { [weak self] in
-            guard let self else { return }
-            if self.modeStateMachine.mode.showsEditor {
-                self.window?.makeFirstResponder(self.textView)
-            }
-        }
-
         previewFindBar.onQueryChanged = { [weak self] query in
             guard let self else { return }
-            self.markdownPreview.findInPreview(query: query) { [weak self] cur, total in
-                self?.previewFindBar.updateMatchCount(current: cur, total: total)
+            self.markdownPreview.findInPreview(query: query) { [weak self] cur, total, capped in
+                self?.previewFindBar.updateMatchCount(current: cur, total: total, capped: capped)
             }
         }
         previewFindBar.onFindNext = { [weak self] in
             guard let self else { return }
-            self.markdownPreview.stepFindInPreview(delta: 1) { [weak self] cur, total in
-                self?.previewFindBar.updateMatchCount(current: cur, total: total)
+            self.markdownPreview.stepFindInPreview(delta: 1) { [weak self] cur, total, capped in
+                self?.previewFindBar.updateMatchCount(current: cur, total: total, capped: capped)
             }
         }
         previewFindBar.onFindPrevious = { [weak self] in
             guard let self else { return }
-            self.markdownPreview.stepFindInPreview(delta: -1) { [weak self] cur, total in
-                self?.previewFindBar.updateMatchCount(current: cur, total: total)
+            self.markdownPreview.stepFindInPreview(delta: -1) { [weak self] cur, total, capped in
+                self?.previewFindBar.updateMatchCount(current: cur, total: total, capped: capped)
             }
         }
         previewFindBar.onDismiss = { [weak self] in
@@ -748,7 +735,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         zoomPillView.hideImmediately()
         previewFindBar.dismiss(notify: false)
         outlineOverlayView.dismiss(notify: false)
-        goToLineOverlayView.dismiss(restoreFocus: false)
+        goToLineOverlayView?.dismiss(restoreFocus: false)
         textView.onEditDelta = nil
         allowedDroppedMediaURLs.removeAll()
         observerBag.invalidateAll()
@@ -852,9 +839,76 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     private func syncEditorMarkdownBehavior() {
         let isMarkdownPreview = (previewInterpretation == .markdown)
         let isMarkdownFormat = (document as? SuttoDocument)?.documentFormat != .plainText
-        let prefEnabled = preferencesStore.load().syntaxHighlightingEnabled
-        textView.isMarkdownSyntaxHighlightingEnabled = isMarkdownPreview && prefEnabled
+        let prefs = preferencesStore.load()
+        textView.isMarkdownSyntaxHighlightingEnabled = isMarkdownPreview && prefs.syntaxHighlightingEnabled
         textView.isSmartMarkdownEditingEnabled = isMarkdownFormat
+        textView.editorFontStyle = prefs.editorFontStyle
+        textView.editorLineWidth = prefs.editorLineWidth
+        textView.tabWidth = prefs.tabWidth
+        textView.wrapLinesEnabled = prefs.wrapLinesEnabled
+        markdownPreview.updateColumnWidth(maxPx: prefs.editorLineWidth.previewColumnMaxPx)
+    }
+
+    private func ensureReadOnlyBannerView() -> SuttoReadOnlyBannerView? {
+        if let existing = readOnlyBannerView {
+            return existing
+        }
+        guard let root = window?.contentView else { return nil }
+        let titleH = currentTitlebarHeight
+        let banner = SuttoReadOnlyBannerView(frame: NSRect(
+            x: 0,
+            y: root.bounds.height - titleH - SuttoReadOnlyBannerView.barHeight,
+            width: root.bounds.width,
+            height: SuttoReadOnlyBannerView.barHeight
+        ))
+        banner.onSelectEncoding = { [weak self] encoding in
+            (self?.document as? SuttoDocument)?.switchReadOnlyEncoding(to: encoding)
+        }
+        banner.onSaveUTF8Copy = { [weak self] in
+            (self?.document as? SuttoDocument)?.saveUTF8Copy(nil)
+        }
+        root.addSubview(banner, positioned: .above, relativeTo: meltingHeaderView)
+        readOnlyBannerView = banner
+        return banner
+    }
+
+    private func ensureGoToLineOverlayView() -> SuttoGoToLineOverlayView? {
+        if let existing = goToLineOverlayView {
+            return existing
+        }
+        guard let root = window?.contentView else { return nil }
+        let overlay = SuttoGoToLineOverlayView(frame: root.bounds)
+        overlay.onJumpToLine = { [weak self] zeroBasedLine in
+            self?.jumpToSourceLineFromOverlay(zeroBasedLine)
+        }
+        overlay.onDismissFallbackFocus = { [weak self] in
+            guard let self else { return }
+            if self.modeStateMachine.mode.showsEditor {
+                self.window?.makeFirstResponder(self.textView)
+            }
+        }
+        root.addSubview(overlay, positioned: .above, relativeTo: outlineOverlayView)
+        goToLineOverlayView = overlay
+        return overlay
+    }
+
+    public func applyReadOnlyEncodingState(_ encoding: FallbackTextEncoding?) {
+        let isReadOnly = (encoding != nil)
+        textView.isEditable = !isReadOnly
+        markdownPreview.setReadOnly(isReadOnly)
+        if let encoding {
+            ensureReadOnlyBannerView()?.configure(encoding: encoding)
+        } else {
+            readOnlyBannerView?.configure(encoding: nil)
+        }
+        updateHeaderChromeGeometry()
+    }
+
+    @IBAction public func toggleWrapLines(_ sender: Any?) {
+        var prefs = preferencesStore.load()
+        prefs.wrapLinesEnabled.toggle()
+        preferencesStore.save(prefs)
+        NotificationCenter.default.post(name: AppDelegate.appPreferencesDidChangeNotification, object: nil)
     }
 
     public func syncPreviewMediaContext() {
@@ -971,6 +1025,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             fontSize: textView.currentFontSize,
             settings: currentSettings,
             livePreviewWebView: canUseLivePreview ? markdownPreview.webView : nil,
+            livePreviewGeneration: canUseLivePreview ? documentGeneration : nil,
             documentDirectory: doc?.fileURL?.deletingLastPathComponent(),
             allowedDroppedURLs: allowedDroppedMediaURLs
         )
@@ -1025,7 +1080,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     }
 
     @IBAction public func showQuickOutline(_ sender: Any?) {
-        goToLineOverlayView.dismiss(restoreFocus: false)
+        goToLineOverlayView?.dismiss(restoreFocus: false)
         if !outlineOverlayView.isHidden {
             outlineOverlayView.dismiss(notify: true)
             return
@@ -1038,8 +1093,8 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
 
     @IBAction public func showGoToLine(_ sender: Any?) {
         outlineOverlayView.dismiss(notify: false)
-        if !goToLineOverlayView.isHidden {
-            goToLineOverlayView.dismiss(restoreFocus: true)
+        if let overlay = goToLineOverlayView, !overlay.isHidden {
+            overlay.dismiss(restoreFocus: true)
             return
         }
         if textView.hasMarkedText() {
@@ -1048,7 +1103,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         }
         let currentLine = textView.caretSourceLine() + 1
         let totalLines = textView.totalSourceLineCount()
-        goToLineOverlayView.present(currentLine: currentLine, totalLines: totalLines)
+        ensureGoToLineOverlayView()?.present(currentLine: currentLine, totalLines: totalLines)
     }
 
     public func showStatusNotice(_ message: String, durationSeconds: TimeInterval = 2.0) {
@@ -1056,22 +1111,24 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     }
 
     public func commitGoToLineForTesting(_ input: String) -> Int? {
+        guard let overlay = ensureGoToLineOverlayView() else { return nil }
         let totalLines = textView.totalSourceLineCount()
-        goToLineOverlayView.present(currentLine: textView.caretSourceLine() + 1, totalLines: totalLines)
-        guard let zeroBased = goToLineOverlayView.commitTextForTesting(input) else {
-            goToLineOverlayView.dismiss(restoreFocus: false)
+        overlay.present(currentLine: textView.caretSourceLine() + 1, totalLines: totalLines)
+        guard let zeroBased = overlay.commitTextForTesting(input) else {
+            overlay.dismiss(restoreFocus: false)
             return nil
         }
-        goToLineOverlayView.dismiss(restoreFocus: false)
+        overlay.dismiss(restoreFocus: false)
         jumpToSourceLineFromOverlay(zeroBased)
         return zeroBased
     }
 
     public func testGoToLineEscapePreservesResponder() -> Bool {
+        guard let overlay = ensureGoToLineOverlayView() else { return false }
         let prior = window?.firstResponder
-        goToLineOverlayView.present(currentLine: 1, totalLines: textView.totalSourceLineCount())
-        _ = goToLineOverlayView.dispatchCommandForTesting(#selector(NSResponder.cancelOperation(_:)))
-        return goToLineOverlayView.isHidden && window?.firstResponder === prior
+        overlay.present(currentLine: 1, totalLines: textView.totalSourceLineCount())
+        _ = overlay.dispatchCommandForTesting(#selector(NSResponder.cancelOperation(_:)))
+        return overlay.isHidden && window?.firstResponder === prior
     }
 
     private func updateSavedSelectionFromEditor() {
@@ -1313,6 +1370,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
                         fontSize: SuttoTextView.defaultFontSize,
                         settings: .defaults,
                         livePreviewWebView: nil,
+                        livePreviewGeneration: nil,
                         documentDirectory: nil,
                         allowedDroppedURLs: []
                     )
@@ -1337,6 +1395,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             fontSize: snap.fontSize,
             settings: snap.settings,
             livePreviewWebView: snap.livePreviewWebView,
+            livePreviewGeneration: snap.livePreviewGeneration,
             documentDirectory: snap.documentDirectory,
             allowedDroppedURLs: snap.allowedDroppedURLs
         )
@@ -1373,8 +1432,8 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
                     previewFindBar.present()
                     updateHeaderChromeGeometry()
                 } else {
-                    markdownPreview.stepFindInPreview(delta: 1) { [weak self] cur, total in
-                        self?.previewFindBar.updateMatchCount(current: cur, total: total)
+                    markdownPreview.stepFindInPreview(delta: 1) { [weak self] cur, total, capped in
+                        self?.previewFindBar.updateMatchCount(current: cur, total: total, capped: capped)
                     }
                 }
             case .previousMatch:
@@ -1382,8 +1441,8 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
                     previewFindBar.present()
                     updateHeaderChromeGeometry()
                 } else {
-                    markdownPreview.stepFindInPreview(delta: -1) { [weak self] cur, total in
-                        self?.previewFindBar.updateMatchCount(current: cur, total: total)
+                    markdownPreview.stepFindInPreview(delta: -1) { [weak self] cur, total, capped in
+                        self?.previewFindBar.updateMatchCount(current: cur, total: total, capped: capped)
                     }
                 }
             default:
@@ -1423,6 +1482,10 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             menuItem.state = (previewInterpretation == .markdown) ? .on : .off
             return true
         }
+        if menuItem.action == #selector(toggleWrapLines(_:)) {
+            menuItem.state = preferencesStore.load().wrapLinesEnabled ? .on : .off
+            return true
+        }
         if menuItem.action == #selector(showQuickOutline(_:)) {
             return previewInterpretation == .markdown
         }
@@ -1456,28 +1519,35 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         return max(34.0, h > 1 ? h : 38.0)
     }
 
+    private var currentTopChromeHeight: CGFloat {
+        let bannerH: CGFloat = (readOnlyBannerView?.isHidden == false) ? SuttoReadOnlyBannerView.barHeight : 0
+        return currentTitlebarHeight + bannerH
+    }
+
     private func updateHeaderChromeGeometry() {
         guard let root = window?.contentView else { return }
         let titleH = currentTitlebarHeight
+        let topChromeH = currentTopChromeHeight
         meltingHeaderView.frame = NSRect(x: 0, y: root.bounds.height - titleH, width: root.bounds.width, height: titleH)
+        readOnlyBannerView?.frame = NSRect(x: 0, y: root.bounds.height - topChromeH, width: root.bounds.width, height: SuttoReadOnlyBannerView.barHeight)
         let findBarW: CGFloat = min(312, max(220, root.bounds.width - 32))
-        previewFindBar.frame = NSRect(x: root.bounds.width - findBarW - 16, y: root.bounds.height - titleH - 44, width: findBarW, height: 36)
+        previewFindBar.frame = NSRect(x: root.bounds.width - findBarW - 16, y: root.bounds.height - topChromeH - 44, width: findBarW, height: 36)
         let pillContainerW = min(max(160, root.bounds.width - 32), 460)
         // Drop pill cleanly below the top-right find bar when both could overlap horizontally
         let pillWouldOverlapFindBar = !previewFindBar.isHidden && (root.bounds.width - pillContainerW) * 0.5 + pillContainerW > previewFindBar.frame.minX - 8
-        let pillY = root.bounds.height - titleH - (pillWouldOverlapFindBar ? 92 : 48)
+        let pillY = root.bounds.height - topChromeH - (pillWouldOverlapFindBar ? 92 : 48)
         zoomPillView.frame = NSRect(x: floor((root.bounds.width - pillContainerW) * 0.5), y: pillY, width: pillContainerW, height: 36)
-        let desiredInsets = NSEdgeInsets(top: titleH, left: 0, bottom: 0, right: 0)
-        if abs(editorScrollView.contentInsets.top - titleH) >= 0.5 {
+        let desiredInsets = NSEdgeInsets(top: topChromeH, left: 0, bottom: 0, right: 0)
+        if abs(editorScrollView.contentInsets.top - topChromeH) >= 0.5 {
             let wasAtTop = editorScrollView.contentView.bounds.origin.y <= -editorScrollView.contentInsets.top + 1.0
             editorScrollView.contentInsets = desiredInsets
             if wasAtTop {
-                editorScrollView.contentView.scroll(to: NSPoint(x: 0, y: -titleH))
+                editorScrollView.contentView.scroll(to: NSPoint(x: 0, y: -topChromeH))
                 editorScrollView.reflectScrolledClipView(editorScrollView.contentView)
             }
         }
-        plainTextReadView?.setTopContentInset(titleH)
-        markdownPreview.updateHeaderInset(titleH + 24.0)
+        plainTextReadView?.setTopContentInset(topChromeH)
+        markdownPreview.updateHeaderInset(topChromeH + 24.0)
         updateMeltingHeaderOpacity()
     }
 
@@ -1512,7 +1582,8 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         }
         dropOverlayView.updateAppearanceColors()
         outlineOverlayView.updateAppearanceColors()
-        goToLineOverlayView.updateAppearanceColors()
+        goToLineOverlayView?.updateAppearanceColors()
+        readOnlyBannerView?.updateAppearanceColors()
         previewFindBar.updateAppearanceColors()
         meltingHeaderView.updateAppearanceColors()
         modeControl.refreshAccessibilityTheme()
@@ -1680,7 +1751,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             }
             readView.frame = previewHostView.bounds
             readView.isHidden = false
-            readView.setTopContentInset(currentTitlebarHeight)
+            readView.setTopContentInset(currentTopChromeHeight)
             if isComposingIME || textView.hasMarkedText() {
                 plainTextNeedsResyncAfterIME = true
             } else {
@@ -1701,7 +1772,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             isDark: isWindowDarkMode,
             zoomScale: textView.zoomScale,
             accentHex: SuttoTheme.accentHexCSS(for: appearance),
-            headerInset: currentTitlebarHeight + 24.0
+            headerInset: currentTopChromeHeight + 24.0
         )
         installEditorDeltaHookIfNeeded()
 

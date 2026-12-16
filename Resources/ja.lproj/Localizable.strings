@@ -173,4 +173,32 @@
 "help.quickLook.ok" = "OK";
 "error.stdin.binary" = "標準入力にバイナリ（NUL）バイトが含まれています。Sutto は UTF-8 のプレーンテキストのみ開けます。";
 "error.stdin.invalidUTF8" = "標準入力が正しい UTF-8 ではありません（オフセット %d に不正なバイト列があります）。";
+
+/* v1.9.0 Wrap Lines, Editor Preferences, Non-UTF-8 Read-Only Inspection */
+"menu.view.wrapLines" = "行を折り返す";
+"settings.editor.font" = "エディタフォント";
+"settings.editor.font.mono" = "SF Mono";
+"settings.editor.font.proportional" = "SF Pro";
+"settings.editor.font.menlo" = "Menlo";
+"settings.editor.width" = "1行の幅";
+"settings.editor.width.narrow" = "狭い";
+"settings.editor.width.standard" = "標準";
+"settings.editor.width.wide" = "広い";
+"settings.editor.tab" = "タブ幅";
+"settings.editor.tab.2" = "スペース 2";
+"settings.editor.tab.4" = "スペース 4";
+"alert.nonUTF8.title" = "このファイルは正しい UTF-8 ではありません。";
+"alert.nonUTF8.info" = "「%@」には UTF-8 として解釈できないバイト列が含まれています。Sutto は元のファイルを上書きしませんが、文字コードを指定して読み取り専用で閲覧し、UTF-8 のコピーを保存できます。";
+"alert.nonUTF8.openReadOnly" = "読み取り専用で開く";
+"alert.nonUTF8.cannotOverwrite" = "読み取り専用の非 UTF-8 ファイルは上書きできません。「UTF-8 コピーを保存…」で別ファイルに保存してください。";
+"alert.nonUTF8.sameFileCopy" = "別のファイル名または保存先を選んでください。元の非 UTF-8 ファイルは上書きしません。";
+"alert.nonUTF8.decodeFailed" = "このファイルは %@ として読み込めませんでした。別の文字コードをお試しください。";
+"readonly.banner.message" = "読み取り専用（非 UTF-8）— 元のファイルは変更されません。";
+"readonly.banner.encoding" = "文字コード";
+"readonly.banner.saveCopy" = "UTF-8 コピーを保存…";
+"preview.taskItemFallback" = "タスク項目";
+"preview.footnoteBackref" = "参照箇所に戻る";
+"preview.frontmatter.title" = "フロントマター";
+"preview.frontmatter.oneProperty" = "1 項目";
+"preview.frontmatter.manyProperties" = "%d 項目";
 "help.sampleDocument.body" = "# Sutto サンプル\n\n`⌘R` でプレビューへ切り替え、`⇧⌘R` で分割表示を開けます。\n\n## 主なショートカット\n\n- `⌘R` — 編集とプレビューを切り替え\n- `⇧⌘R` — 分割表示を切り替え\n- `⇧⌘O` — 見出しへ移動\n- `⌘L` — 行へ移動\n- `⇧⌘I` — 文書の統計を表示\n\n## チェックリスト\n\n- [x] 起動するとすぐ書ける\n- [ ] プレビューでこのチェックを押すと原文も更新される\n\n## コード\n\n```swift\nstruct Note {\n    let title: String\n    let body: String\n}\n```\n\n| 書式 | ショートカット |\n| --- | --- |\n| 太字 | `⌘B` |\n| 斜体 | `⌘I` |\n| インラインコード | `⌘E` |\n| リンク | `⌘K` |\n\n> **GitHub Alerts**・**TeX 数式**・**Mermaid** は `設定…` (`⌘,`) → プレビュー から個別にオンにできます。";

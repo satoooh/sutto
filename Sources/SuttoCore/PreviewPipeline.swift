@@ -126,6 +126,7 @@ public actor PreviewPipeline {
     private var hasRenderedOnce = false
     private var settingsDirty = false
     private var documentHasLinkRefCandidate = false
+    private var documentStartsWithFrontmatterFence = false
     private var pendingFastEdit: PendingFastParagraphEdit?
     private var fastPathDisqualifiedForBatch = false
 
@@ -292,11 +293,28 @@ public actor PreviewPipeline {
         let bytes = Array(text.utf8)
         guard bytes.count >= 2 else { return false }
         for i in 0..<(bytes.count - 1) {
-            if bytes[i] == 0x5D && bytes[i + 1] == 0x3A { // "]:"
+            let b0 = bytes[i]
+            let b1 = bytes[i + 1]
+            if (b0 == 0x5D && b1 == 0x3A) || (b0 == 0x5B && b1 == 0x5E) { // "]:" or "[^"
                 return true
             }
         }
         return false
+    }
+
+    private static func startsWithFrontmatterFenceUTF8(_ text: String) -> Bool {
+        let utf8 = text.utf8
+        guard utf8.count >= 3 else { return false }
+        var idx = utf8.startIndex
+        guard utf8[idx] == 0x2D else { return false }
+        idx = utf8.index(after: idx)
+        guard utf8[idx] == 0x2D else { return false }
+        idx = utf8.index(after: idx)
+        guard utf8[idx] == 0x2D else { return false }
+        idx = utf8.index(after: idx)
+        if idx == utf8.endIndex { return true }
+        let next = utf8[idx]
+        return next == 0x0A || next == 0x0D || next == 0x20 || next == 0x09
     }
 
     private func invalidateFastPath() {
@@ -311,6 +329,20 @@ public actor PreviewPipeline {
               !fastPathDisqualifiedForBatch,
               !lastRenderedBlocks.isEmpty
         else {
+            invalidateFastPath()
+            return
+        }
+
+        // If the document begins with a YAML frontmatter opening fence (`---`), any edit within
+        // the 64 KiB frontmatter candidate prefix (even if frontmatter did not parse before) could
+        // make a key/value or `---`/`...` closer valid or invalid — always force a full parse.
+        if documentStartsWithFrontmatterFence && delta.utf16Location <= 65_536 {
+            invalidateFastPath()
+            return
+        }
+
+        // Also guard line-0 edits touching `-` so typing `---` on line 0 cannot stay on fast path.
+        if delta.utf16Location <= 4 && (delta.replacement.contains("-") || oldSlice.contains("-")) {
             invalidateFastPath()
             return
         }
@@ -348,7 +380,7 @@ public actor PreviewPipeline {
         }
 
         let b = lastRenderedBlocks[blockIdx]
-        // Require strictly after block start so line-start block syntax (lists, headings, quotes, setext, fences) cannot form
+        // Require strictly after block start so line-start block syntax (lists, headings, quotes, setext, fences) cannot form.
         guard delta.utf16Location > b.utf16Start,
               b.lineStart == b.lineEnd
         else {
@@ -469,6 +501,7 @@ public actor PreviewPipeline {
 
         let text = mirror.snapshotString()
         documentHasLinkRefCandidate = Self.containsLinkRefMarkerUTF8(text)
+        documentStartsWithFrontmatterFence = Self.startsWithFrontmatterFenceUTF8(text)
 
         let rendered = MarkdownRenderer.render(text, settings: currentSettings)
         guard !rendered.didFail else {

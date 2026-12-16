@@ -24,11 +24,44 @@ public final class SuttoDocument: NSDocument {
     public private(set) var fileFingerprint: FileFingerprint?
     public private(set) var documentFormat: DocumentFileFormat = .untitled
     public private(set) var initialText: String = ""
+    private struct ReadOnlySourcePin {
+        let canonicalURL: URL
+        let deviceID: dev_t?
+        let inode: ino_t?
+
+        static func capture(for url: URL) -> ReadOnlySourcePin {
+            let canonical = url.resolvingSymlinksInPath().standardizedFileURL
+            var st = stat()
+            if stat(canonical.path, &st) == 0 {
+                return ReadOnlySourcePin(canonicalURL: canonical, deviceID: st.st_dev, inode: st.st_ino)
+            }
+            return ReadOnlySourcePin(canonicalURL: canonical, deviceID: nil, inode: nil)
+        }
+
+        func matches(destinationURL: URL) -> Bool {
+            let destCanonical = destinationURL.resolvingSymlinksInPath().standardizedFileURL
+            if destCanonical == canonicalURL {
+                return true
+            }
+            if let dev = deviceID, let ino = inode {
+                var st = stat()
+                if stat(destCanonical.path, &st) == 0, st.st_dev == dev, st.st_ino == ino {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
+    public private(set) var readOnlyFallbackEncoding: FallbackTextEncoding?
+    private var readOnlyRawData: Data?
+    private var readOnlySourcePin: ReadOnlySourcePin?
+    public var isReadOnlyEncodingInspection: Bool { readOnlyFallbackEncoding != nil }
 
     private var recoveryTask: Task<Void, Never>?
     private var firstPendingRecoveryDate: Date?
     private var lastPendingEditDate: Date?
-    private static let isAutomatedBenchMode: Bool = CommandLine.arguments.contains {
+    nonisolated private static let isAutomatedBenchMode: Bool = CommandLine.arguments.contains {
         $0.hasPrefix("--bench-") || $0.hasPrefix("--capture-screenshots=")
     }
     private let observerBag = ObserverBag()
@@ -121,6 +154,7 @@ public final class SuttoDocument: NSDocument {
 
     private func handleExternalFileChangeEvent() {
         guard !isClosed,
+              !isReadOnlyEncodingInspection,
               let url = fileURL,
               let knownFP = fileFingerprint,
               !(Self.isAutomatedBenchMode && !allowAutoReloadInAutomatedTests)
@@ -249,31 +283,234 @@ public final class SuttoDocument: NSDocument {
         primaryWindowController = controller
         addWindowController(controller)
         controller.loadInitialText(initialText)
+        controller.applyReadOnlyEncodingState(readOnlyFallbackEncoding)
     }
 
     public nonisolated override func read(from url: URL, ofType typeName: String) throws {
         let resolvedURL = url.resolvingSymlinksInPath()
         let rawData = try Data(contentsOf: resolvedURL, options: .mappedIfSafe)
         let values = try? resolvedURL.resourceValues(forKeys: [.contentModificationDateKey])
-        let decoded = try DocumentCodec.decode(rawData)
-        let fingerprint = FileFingerprint.compute(
-            for: rawData,
-            modificationDate: values?.contentModificationDate
-        )
         let format = DocumentFileFormat.detect(from: url)
 
-        MainActor.assumeIsolated {
-            self.editRevision &+= 1
-            self.hasPendingTextEdit = false
-            self.cancelPendingAndInFlightAutosave()
-            self.autosavePolicy.clearExternalConflictSuspension()
-            self.initialText = decoded.text
-            self.textMetadata = decoded.metadata
-            self.fileFingerprint = fingerprint
-            self.documentFormat = format
-            self.saveFormatChoice = format == .plainText ? .plainText : .markdown
-            self.fileWatcher?.watch(url: url)
-            self.primaryWindowController?.loadInitialText(decoded.text)
+        do {
+            let decoded = try DocumentCodec.decode(rawData)
+            let fingerprint = FileFingerprint.compute(
+                for: rawData,
+                modificationDate: values?.contentModificationDate
+            )
+            MainActor.assumeIsolated {
+                self.readOnlyFallbackEncoding = nil
+                self.readOnlyRawData = nil
+                self.readOnlySourcePin = nil
+                self.editRevision &+= 1
+                self.hasPendingTextEdit = false
+                self.cancelPendingAndInFlightAutosave()
+                self.autosavePolicy.clearExternalConflictSuspension()
+                self.initialText = decoded.text
+                self.textMetadata = decoded.metadata
+                self.fileFingerprint = fingerprint
+                self.documentFormat = format
+                self.saveFormatChoice = format == .plainText ? .plainText : .markdown
+                self.fileWatcher?.watch(url: url)
+                self.primaryWindowController?.loadInitialText(decoded.text)
+                self.primaryWindowController?.applyReadOnlyEncodingState(nil)
+            }
+        } catch let codecError as DocumentCodecError {
+            guard !Self.isAutomatedBenchMode else {
+                throw codecError
+            }
+            // Read an owned, non-mapped heap copy for read-only inspection so external truncation cannot fault.
+            let ownedRawData = (try? Data(contentsOf: resolvedURL)) ?? Data(rawData)
+            let sourcePin = ReadOnlySourcePin.capture(for: url)
+            let choice: (FallbackTextEncoding, String)? = MainActor.assumeIsolated {
+                Self.promptReadOnlyEncodingChoice(for: url, rawData: ownedRawData)
+            }
+            guard let (chosenEncoding, decodedText) = choice else {
+                throw codecError
+            }
+            MainActor.assumeIsolated {
+                self.readOnlyFallbackEncoding = chosenEncoding
+                self.readOnlyRawData = ownedRawData
+                self.readOnlySourcePin = sourcePin
+                self.editRevision &+= 1
+                self.hasPendingTextEdit = false
+                self.cancelPendingAndInFlightAutosave()
+                self.fileWatcher?.stop()
+                self.initialText = decodedText
+                self.textMetadata = TextMetadata()
+                self.fileFingerprint = nil
+                self.documentFormat = format
+                self.saveFormatChoice = format == .plainText ? .plainText : .markdown
+                self.primaryWindowController?.loadInitialText(decodedText)
+                self.primaryWindowController?.applyReadOnlyEncodingState(chosenEncoding)
+            }
+        }
+    }
+
+    private static func promptReadOnlyEncodingChoice(for url: URL, rawData: Data) -> (FallbackTextEncoding, String)? {
+        var selectedEncoding = DocumentCodec.suggestedFallbackEncoding(for: rawData)
+        var lastFailedEncoding: FallbackTextEncoding? = nil
+
+        while true {
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = L10n.tr("alert.nonUTF8.title", fallback: "This file is not valid UTF-8.")
+            var info = L10n.format(
+                "alert.nonUTF8.info",
+                fallback: "“%@” contains bytes that are not valid UTF-8. Sutto never overwrites non-UTF-8 files, but you can inspect it read-only with an explicit encoding and save a UTF-8 copy.",
+                url.lastPathComponent
+            )
+            if let failed = lastFailedEncoding {
+                let retryNote = L10n.format(
+                    "alert.nonUTF8.decodeFailed",
+                    fallback: "Could not decode this file as %@. Try another encoding.",
+                    failed.displayName
+                )
+                info += "\n\n" + retryNote
+            }
+            alert.informativeText = info
+
+            let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 220, height: 26), pullsDown: false)
+            popup.setAccessibilityLabel(L10n.tr("readonly.banner.encoding", fallback: "Text Encoding"))
+            for enc in FallbackTextEncoding.allCases {
+                popup.addItem(withTitle: enc.displayName)
+                popup.lastItem?.representedObject = enc.rawValue
+            }
+            if let idx = FallbackTextEncoding.allCases.firstIndex(of: selectedEncoding) {
+                popup.selectItem(at: idx)
+            }
+            alert.accessoryView = popup
+            alert.addButton(withTitle: L10n.tr("alert.nonUTF8.openReadOnly", fallback: "Open Read-Only"))
+            alert.addButton(withTitle: L10n.tr("alert.button.cancel", fallback: "Cancel"))
+
+            guard alert.runModal() == .alertFirstButtonReturn,
+                  let raw = popup.selectedItem?.representedObject as? String,
+                  let chosen = FallbackTextEncoding(rawValue: raw)
+            else {
+                return nil
+            }
+            selectedEncoding = chosen
+            if let decoded = DocumentCodec.decodeFallback(rawData, encoding: chosen) {
+                return (chosen, decoded)
+            }
+            lastFailedEncoding = chosen
+        }
+    }
+
+    public func switchReadOnlyEncoding(to encoding: FallbackTextEncoding) {
+        guard isReadOnlyEncodingInspection, let raw = readOnlyRawData else { return }
+        guard let decoded = DocumentCodec.decodeFallback(raw, encoding: encoding) else {
+            // Re-apply last valid encoding so popup never displays an unapplied encoding
+            primaryWindowController?.applyReadOnlyEncodingState(readOnlyFallbackEncoding)
+            NSSound.beep()
+            let err = NSError(
+                domain: NSCocoaErrorDomain,
+                code: NSFileReadInapplicableStringEncodingError,
+                userInfo: [
+                    NSLocalizedDescriptionKey: L10n.format(
+                        "alert.nonUTF8.decodeFailed",
+                        fallback: "Could not decode this file as %@. Try another encoding.",
+                        encoding.displayName
+                    )
+                ]
+            )
+            if let window = primaryWindowController?.window, !Self.isAutomatedBenchMode {
+                presentError(err, modalFor: window, delegate: nil, didPresent: nil, contextInfo: nil)
+            }
+            return
+        }
+        readOnlyFallbackEncoding = encoding
+        initialText = decoded
+        primaryWindowController?.loadInitialText(decoded)
+        primaryWindowController?.applyReadOnlyEncodingState(encoding)
+    }
+
+    public func openReadOnlyFallbackForTesting(
+        rawData: Data,
+        encoding: FallbackTextEncoding,
+        fileName: String,
+        fileURL: URL? = nil
+    ) -> Bool {
+        guard let decoded = DocumentCodec.decodeFallback(rawData, encoding: encoding) else { return false }
+        readOnlyRawData = rawData
+        readOnlyFallbackEncoding = encoding
+        if let fileURL {
+            self.fileURL = fileURL
+            self.readOnlySourcePin = ReadOnlySourcePin.capture(for: fileURL)
+        } else {
+            self.readOnlySourcePin = nil
+        }
+        initialText = decoded
+        documentFormat = DocumentFileFormat.detect(from: fileURL ?? URL(fileURLWithPath: fileName))
+        fileFingerprint = nil
+        fileWatcher?.stop()
+        primaryWindowController?.loadInitialText(decoded)
+        primaryWindowController?.applyReadOnlyEncodingState(encoding)
+        return true
+    }
+
+    private func destinationMatchesProtectedReadOnlySource(_ destinationURL: URL) -> Bool {
+        if let pin = readOnlySourcePin, pin.matches(destinationURL: destinationURL) {
+            return true
+        }
+        if let currentURL = fileURL {
+            let curPin = ReadOnlySourcePin.capture(for: currentURL)
+            if curPin.matches(destinationURL: destinationURL) {
+                return true
+            }
+            if destinationURL.standardizedFileURL == currentURL.standardizedFileURL {
+                return true
+            }
+        }
+        return false
+    }
+
+    public func writeUTF8Copy(to destinationURL: URL) throws {
+        if isReadOnlyEncodingInspection && destinationMatchesProtectedReadOnlySource(destinationURL) {
+            throw NSError(
+                domain: NSCocoaErrorDomain,
+                code: NSFileWriteNoPermissionError,
+                userInfo: [
+                    NSLocalizedDescriptionKey: L10n.tr(
+                        "alert.nonUTF8.sameFileCopy",
+                        fallback: "Choose a different file name or location. Sutto will not overwrite the original non-UTF-8 file."
+                    )
+                ]
+            )
+        }
+        _ = try AtomicFileWriter.save(
+            text: currentText,
+            metadata: TextMetadata(hasUTF8BOM: false, lineEnding: .lf),
+            to: destinationURL,
+            expectedFingerprint: nil
+        )
+    }
+
+    @objc public func saveUTF8Copy(_ sender: Any?) {
+        guard let window = primaryWindowController?.window else { return }
+        let panel = NSSavePanel()
+        panel.canCreateDirectories = true
+        let origExt = fileURL?.pathExtension ?? ""
+        let targetExt = (origExt.lowercased() == "txt") ? "txt" : "md"
+        let baseName = fileURL?.deletingPathExtension().lastPathComponent ?? defaultDraftName()
+        panel.nameFieldStringValue = "\(baseName)-utf8.\(targetExt)"
+        panel.allowedContentTypes = (targetExt == "txt") ? [.plainText] : [UTType(filenameExtension: "md") ?? .plainText, .plainText]
+
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let destURL = panel.url else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+                    try self.writeUTF8Copy(to: destURL)
+                    NSDocumentController.shared.openDocument(withContentsOf: destURL, display: true) { _, _, err in
+                        if let err {
+                            Task { @MainActor in NSApp.presentError(err) }
+                        }
+                    }
+                } catch {
+                    NSApp.presentError(error)
+                }
+            }
         }
     }
 
@@ -351,12 +588,34 @@ public final class SuttoDocument: NSDocument {
 
     @IBAction public override func save(_ sender: Any?) {
         guard !isClosed else { return }
+        if isReadOnlyEncodingInspection {
+            saveUTF8Copy(sender)
+            return
+        }
         if primaryWindowController?.textView.hasMarkedText() == true {
             pendingSaveRequest = PendingSaveRequest(url: nil, typeName: nil, saveOperation: nil)
             return
         }
         syncFileModificationDateBeforeSave()
         super.save(sender)
+    }
+
+    @IBAction public override func saveAs(_ sender: Any?) {
+        guard !isClosed else { return }
+        if isReadOnlyEncodingInspection {
+            saveUTF8Copy(sender)
+            return
+        }
+        super.saveAs(sender)
+    }
+
+    @IBAction public override func saveTo(_ sender: Any?) {
+        guard !isClosed else { return }
+        if isReadOnlyEncodingInspection {
+            saveUTF8Copy(sender)
+            return
+        }
+        super.saveTo(sender)
     }
 
     public override func printDocument(_ sender: Any?) {
@@ -382,6 +641,7 @@ public final class SuttoDocument: NSDocument {
         contextInfo: UnsafeMutableRawPointer?
     ) {
         if !isClosed,
+           !isReadOnlyEncodingInspection,
            !Self.isAutomatedBenchMode,
            let targetURL = fileURL,
            let expected = fileFingerprint,
@@ -429,6 +689,7 @@ public final class SuttoDocument: NSDocument {
         }
         if let pending = pendingSaveRequest {
             pendingSaveRequest = nil
+            guard !isReadOnlyEncodingInspection else { return }
             if let url = pending.url, let typeName = pending.typeName, let op = pending.saveOperation {
                 save(to: url, ofType: typeName, for: op) { _ in }
             } else {
@@ -456,6 +717,19 @@ public final class SuttoDocument: NSDocument {
     ) {
         guard !isClosed else {
             completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
+            return
+        }
+        if isReadOnlyEncodingInspection {
+            completionHandler(NSError(
+                domain: NSCocoaErrorDomain,
+                code: NSFeatureUnsupportedError,
+                userInfo: [
+                    NSLocalizedDescriptionKey: L10n.tr(
+                        "alert.nonUTF8.cannotOverwrite",
+                        fallback: "Read-only non-UTF-8 files cannot be overwritten. Use Save UTF-8 Copy… to save to a new file."
+                    )
+                ]
+            ))
             return
         }
 
@@ -695,7 +969,7 @@ public final class SuttoDocument: NSDocument {
         autosaveTask = nil
 
         // Fast O(1) gates first — never touch full document text on keystrokes
-        guard !isClosed else { return }
+        guard !isClosed, !isReadOnlyEncodingInspection else { return }
         let eligible = autosavePolicy.shouldScheduleAutosave(
             autosaveEnabled: preferencesStore.load().autosaveEnabled,
             hasFileURL: fileURL != nil,
@@ -910,7 +1184,7 @@ public final class SuttoDocument: NSDocument {
         firstPendingRecoveryDate = nil
         lastPendingEditDate = nil
 
-        if Self.isAutomatedBenchMode {
+        if Self.isAutomatedBenchMode || isReadOnlyEncodingInspection {
             return
         }
 

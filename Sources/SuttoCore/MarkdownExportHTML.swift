@@ -101,6 +101,9 @@ public enum MarkdownExportHTML {
             if !localImageDataURIs.isEmpty && block.hasMedia {
                 h = inlineAuthorizedImages(in: h, dataURIs: localImageDataURIs)
             }
+            if forceLightPaper && block.kind == .frontmatter {
+                h = h.replacingOccurrences(of: "<details class=\"sutto-frontmatter\"", with: "<details open class=\"sutto-frontmatter\"")
+            }
             return "<div class=\"sutto-block\">\(h)</div>"
         }.joined(separator: "\n")
 
@@ -241,6 +244,38 @@ public enum MarkdownExportHTML {
         .sutto-alert-important { --alert-accent: var(--alert-important); }
         .sutto-alert-warning { --alert-accent: var(--alert-warning); }
         .sutto-alert-caution { --alert-accent: var(--alert-caution); }
+        .sutto-frontmatter {
+            margin: 0 0 18px 0;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: var(--surface);
+            font-size: 0.867em;
+            line-height: 1.5;
+        }
+        .sutto-frontmatter-summary {
+            display: flex;
+            justify-content: space-between;
+            padding: 8px 12px;
+            font-weight: 500;
+            list-style: none;
+        }
+        .sutto-frontmatter-count { color: var(--muted); }
+        .sutto-frontmatter-grid {
+            display: grid;
+            grid-template-columns: minmax(90px, auto) 1fr;
+            gap: 4px 16px;
+            margin: 0;
+            padding: 8px 12px 10px 12px;
+            border-top: 1px solid var(--border);
+        }
+        .sutto-frontmatter-grid dt { color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+        .sutto-frontmatter-grid dd { margin: 0; }
+        .sutto-footnote-ref { font-size: 0.78em; vertical-align: super; }
+        .sutto-footnote-ref a { text-decoration: none; }
+        .sutto-footnotes { margin-top: 28px; font-size: 0.867em; color: var(--muted); }
+        .sutto-footnotes > ol { padding-left: 20px; }
+        .sutto-footnote-item p { display: inline; margin: 0; }
+        .sutto-footnote-backref { text-decoration: none; margin-left: 4px; color: var(--muted); }
         @media print {
             :root {
                 --bg: #ffffff;

@@ -173,4 +173,32 @@
 "help.quickLook.ok" = "OK";
 "error.stdin.binary" = "Piped input contains binary (NUL) bytes. Sutto opens UTF-8 plain text only.";
 "error.stdin.invalidUTF8" = "Piped input is not valid UTF-8 (invalid byte sequence at offset %d).";
+
+/* v1.9.0 Wrap Lines, Editor Preferences, Non-UTF-8 Read-Only Inspection */
+"menu.view.wrapLines" = "Wrap Lines";
+"settings.editor.font" = "Editor Font";
+"settings.editor.font.mono" = "SF Mono";
+"settings.editor.font.proportional" = "SF Pro";
+"settings.editor.font.menlo" = "Menlo";
+"settings.editor.width" = "Line Width";
+"settings.editor.width.narrow" = "Narrow";
+"settings.editor.width.standard" = "Standard";
+"settings.editor.width.wide" = "Wide";
+"settings.editor.tab" = "Tab Width";
+"settings.editor.tab.2" = "2 Spaces";
+"settings.editor.tab.4" = "4 Spaces";
+"alert.nonUTF8.title" = "This file is not valid UTF-8.";
+"alert.nonUTF8.info" = "“%@” contains bytes that are not valid UTF-8. Sutto never overwrites non-UTF-8 files, but you can inspect it read-only with an explicit encoding and save a UTF-8 copy.";
+"alert.nonUTF8.openReadOnly" = "Open Read-Only";
+"alert.nonUTF8.cannotOverwrite" = "Read-only non-UTF-8 files cannot be overwritten. Use Save UTF-8 Copy… to save to a new file.";
+"alert.nonUTF8.sameFileCopy" = "Choose a different file name or location. Sutto will not overwrite the original non-UTF-8 file.";
+"alert.nonUTF8.decodeFailed" = "Could not decode this file as %@. Try another encoding.";
+"readonly.banner.message" = "Read-only (non-UTF-8) — original file is not modified.";
+"readonly.banner.encoding" = "Text Encoding";
+"readonly.banner.saveCopy" = "Save UTF-8 Copy…";
+"preview.taskItemFallback" = "Task item";
+"preview.footnoteBackref" = "Back to reference";
+"preview.frontmatter.title" = "Frontmatter";
+"preview.frontmatter.oneProperty" = "1 property";
+"preview.frontmatter.manyProperties" = "%d properties";
 "help.sampleDocument.body" = "# Sutto Sample\n\nPress `⌘R` to read this document, or `⇧⌘R` for split view.\n\n## Try These Shortcuts\n\n- `⌘R` — Toggle Edit and Preview\n- `⇧⌘R` — Toggle Split View\n- `⇧⌘O` — Jump to Heading\n- `⌘L` — Go to Line\n- `⇧⌘I` — Document Statistics\n\n## Checklist\n\n- [x] Opens directly to a blank page\n- [ ] Click this box in Preview to toggle the Markdown source\n\n## Code\n\n```swift\nstruct Note {\n    let title: String\n    let body: String\n}\n```\n\n| Format | Shortcut |\n| --- | --- |\n| Bold | `⌘B` |\n| Italic | `⌘I` |\n| Inline Code | `⌘E` |\n| Link | `⌘K` |\n\n> Enable **GitHub Alerts**, **TeX Math**, or **Mermaid** in `Settings…` (`⌘,`) → Preview.";

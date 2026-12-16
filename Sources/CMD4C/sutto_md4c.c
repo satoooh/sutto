@@ -402,6 +402,12 @@ typedef struct {
 } SuttoSlugMap;
 
 typedef struct {
+    unsigned int *ref_ids;
+    size_t count;
+    size_t cap;
+} SuttoFootnoteRefList;
+
+typedef struct {
     uint32_t options;
     SuttoLineIndex line_index;
     SuttoBuf arena;
@@ -436,9 +442,64 @@ typedef struct {
     int code_is_mermaid;
     SuttoBuf code_raw;
 
+    int in_footnote_section;
+    uint32_t input_utf8_len;
+    SuttoFootnoteRefList *fn_refs;
+    size_t fn_refs_cap;
+
     uint32_t doc_flags;
     int oom;
 } SuttoRenderCtx;
+
+static void fn_refs_free(SuttoRenderCtx *r) {
+    if (r->fn_refs != NULL) {
+        for (size_t i = 0; i < r->fn_refs_cap; i++) {
+            free(r->fn_refs[i].ref_ids);
+        }
+        free(r->fn_refs);
+        r->fn_refs = NULL;
+        r->fn_refs_cap = 0;
+    }
+}
+
+static void fn_refs_record(SuttoRenderCtx *r, unsigned int fn_id, unsigned int ref_id) {
+    if (r->oom || fn_id == 0) return;
+    size_t idx = (size_t)fn_id;
+    if (idx >= r->fn_refs_cap) {
+        size_t next_cap = r->fn_refs_cap == 0 ? 16 : r->fn_refs_cap;
+        while (next_cap <= idx) {
+            if (next_cap > SIZE_MAX / 2 / sizeof(SuttoFootnoteRefList)) {
+                r->oom = 1;
+                return;
+            }
+            next_cap *= 2;
+        }
+        SuttoFootnoteRefList *grown = (SuttoFootnoteRefList *)realloc(
+            r->fn_refs,
+            next_cap * sizeof(SuttoFootnoteRefList)
+        );
+        if (grown == NULL) {
+            r->oom = 1;
+            return;
+        }
+        memset(grown + r->fn_refs_cap, 0, (next_cap - r->fn_refs_cap) * sizeof(SuttoFootnoteRefList));
+        r->fn_refs = grown;
+        r->fn_refs_cap = next_cap;
+    }
+    SuttoFootnoteRefList *list = &r->fn_refs[idx];
+    if (list->count >= 256) return;
+    if (list->count == list->cap) {
+        size_t next_cap = list->cap == 0 ? 4 : list->cap * 2;
+        unsigned int *grown = (unsigned int *)realloc(list->ref_ids, next_cap * sizeof(unsigned int));
+        if (grown == NULL) {
+            r->oom = 1;
+            return;
+        }
+        list->ref_ids = grown;
+        list->cap = next_cap;
+    }
+    list->ref_ids[list->count++] = ref_id;
+}
 
 static void slug_map_free(SuttoSlugMap *m) {
     if (m->slots != NULL) {
@@ -516,8 +577,36 @@ static SuttoSlugSlot *slug_map_insert(SuttoSlugMap *m, const char *key, size_t l
     return &m->slots[idx];
 }
 
+static int is_all_ascii_digits(const char *s, size_t len) {
+    if (len == 0) return 0;
+    for (size_t i = 0; i < len; i++) {
+        if (s[i] < '0' || s[i] > '9') return 0;
+    }
+    return 1;
+}
+
+static int is_reserved_footnote_slug(const char *candidate, size_t len) {
+    /* Reserve sutto-fn-<digits> and sutto-fnref-<digits>-<digits> so heading slugs never collide. */
+    if (len > 9 && memcmp(candidate, "sutto-fn-", 9) == 0) {
+        return is_all_ascii_digits(candidate + 9, len - 9);
+    }
+    if (len > 12 && memcmp(candidate, "sutto-fnref-", 12) == 0) {
+        const char *rest = candidate + 12;
+        size_t rest_len = len - 12;
+        const char *dash = (const char *)memchr(rest, '-', rest_len);
+        if (dash == NULL) return 0;
+        size_t first_len = (size_t)(dash - rest);
+        size_t second_len = rest_len - first_len - 1;
+        return is_all_ascii_digits(rest, first_len) && is_all_ascii_digits(dash + 1, second_len);
+    }
+    return 0;
+}
+
 static int slug_is_taken(const SuttoRenderCtx *r, const char *candidate, size_t len) {
     if (len == 10 && memcmp(candidate, "sutto-root", 10) == 0) {
+        return 1;
+    }
+    if (is_reserved_footnote_slug(candidate, len)) {
         return 1;
     }
     uint64_t h = fnv1a_hash(0, 0, candidate, len);
@@ -634,18 +723,21 @@ static SuttoBlockKind map_top_block_kind(MD_BLOCKTYPE type) {
         case MD_BLOCK_TABLE: return SUTTO_BLOCK_TABLE;
         case MD_BLOCK_HR: return SUTTO_BLOCK_HR;
         case MD_BLOCK_ADMONITION: return SUTTO_BLOCK_ALERT;
+        case MD_BLOCK_FOOTNOTE_DEF_SECTION: return SUTTO_BLOCK_FOOTNOTE_SECTION;
         default: return SUTTO_BLOCK_OTHER;
     }
 }
 
 static int is_container_block(MD_BLOCKTYPE type) {
     return type == MD_BLOCK_QUOTE || type == MD_BLOCK_ADMONITION ||
-           type == MD_BLOCK_UL || type == MD_BLOCK_OL || type == MD_BLOCK_LI;
+           type == MD_BLOCK_UL || type == MD_BLOCK_OL || type == MD_BLOCK_LI ||
+           type == MD_BLOCK_FOOTNOTE_DEF_SECTION || type == MD_BLOCK_FOOTNOTE_DEF;
 }
 
 static void on_block_span(MD_BLOCKTYPE type, MD_OFFSET beg, MD_OFFSET end, int is_closer, void *userdata) {
     SuttoRenderCtx *r = (SuttoRenderCtx *)userdata;
     if (type == MD_BLOCK_DOC) return;
+    if (r->in_footnote_section) return;
     r->last_span_beg = beg;
     r->last_span_end = end;
     r->has_last_span = 1;
@@ -712,8 +804,14 @@ static int on_enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
     if (r->block_depth == 1) {
         memset(&r->cur_top, 0, sizeof(r->cur_top));
         r->cur_top.kind = map_top_block_kind(type);
-        r->cur_top.src_byte_start = r->has_last_span ? r->last_span_beg : 0;
-        r->cur_top.src_byte_end = r->has_last_span ? r->last_span_end : r->cur_top.src_byte_start;
+        if (type == MD_BLOCK_FOOTNOTE_DEF_SECTION) {
+            r->in_footnote_section = 1;
+            r->cur_top.src_byte_start = r->input_utf8_len;
+            r->cur_top.src_byte_end = r->input_utf8_len;
+        } else {
+            r->cur_top.src_byte_start = r->has_last_span ? r->last_span_beg : 0;
+            r->cur_top.src_byte_end = r->has_last_span ? r->last_span_end : r->cur_top.src_byte_start;
+        }
         r->cur_top.html_offset = r->arena.len;
         r->top_active = 1;
     }
@@ -853,6 +951,16 @@ static int on_enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
             buf_append_cstr(&r->arena, ">");
             break;
         }
+        case MD_BLOCK_FOOTNOTE_DEF_SECTION:
+            buf_append_cstr(&r->arena, "<section class=\"sutto-footnotes\" role=\"doc-endnotes\"><hr><ol>");
+            break;
+        case MD_BLOCK_FOOTNOTE_DEF: {
+            const MD_BLOCK_FOOTNOTE_DEF_DETAIL *d = (const MD_BLOCK_FOOTNOTE_DEF_DETAIL *)detail;
+            char tag[64];
+            snprintf(tag, sizeof(tag), "<li id=\"sutto-fn-%u\" class=\"sutto-footnote-item\">", d ? d->id : 0);
+            buf_append_cstr(&r->arena, tag);
+            break;
+        }
         default:
             break;
     }
@@ -959,6 +1067,50 @@ static int on_leave_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
         case MD_BLOCK_TD:
             buf_append_cstr(&r->arena, "</td>");
             break;
+        case MD_BLOCK_FOOTNOTE_DEF: {
+            const MD_BLOCK_FOOTNOTE_DEF_DETAIL *d = (const MD_BLOCK_FOOTNOTE_DEF_DETAIL *)detail;
+            if (d && d->id > 0 && (size_t)d->id < r->fn_refs_cap) {
+                const SuttoFootnoteRefList *list = &r->fn_refs[d->id];
+                if (list->count > 0) {
+                    buf_append_cstr(&r->arena, "<span class=\"sutto-footnote-backrefs\">");
+                    for (size_t k = 0; k < list->count; k++) {
+                        unsigned int rid = list->ref_ids[k];
+                        char link[256];
+                        if (list->count > 1) {
+                            snprintf(
+                                link,
+                                sizeof(link),
+                                " <a href=\"#sutto-fnref-%u-%u\" class=\"sutto-footnote-backref\" data-fn-id=\"%u\" data-fn-occ=\"%u\" aria-label=\"Back to reference %u (%u)\">&#8617;</a>",
+                                d->id,
+                                rid,
+                                d->id,
+                                (unsigned int)(k + 1),
+                                d->id,
+                                (unsigned int)(k + 1)
+                            );
+                        } else {
+                            snprintf(
+                                link,
+                                sizeof(link),
+                                " <a href=\"#sutto-fnref-%u-%u\" class=\"sutto-footnote-backref\" data-fn-id=\"%u\" aria-label=\"Back to reference %u\">&#8617;</a>",
+                                d->id,
+                                rid,
+                                d->id,
+                                d->id
+                            );
+                        }
+                        buf_append_cstr(&r->arena, link);
+                    }
+                    buf_append_cstr(&r->arena, "</span>");
+                }
+            }
+            buf_append_cstr(&r->arena, "</li>");
+            break;
+        }
+        case MD_BLOCK_FOOTNOTE_DEF_SECTION:
+            buf_append_cstr(&r->arena, "</ol></section>");
+            r->in_footnote_section = 0;
+            break;
         default:
             break;
     }
@@ -1045,6 +1197,25 @@ static int on_enter_span(MD_SPANTYPE type, void *detail, void *userdata) {
             r->cur_top.flags |= SUTTO_BLOCK_FLAG_HAS_MATH;
             buf_append_cstr(&r->arena, "<span class=\"sutto-math-display\" data-math-display=\"true\">");
             break;
+        case MD_SPAN_FOOTNOTE_REF: {
+            const MD_SPAN_FOOTNOTE_REF_DETAIL *d = (const MD_SPAN_FOOTNOTE_REF_DETAIL *)detail;
+            if (d && d->id > 0) {
+                unsigned int ref_id = d->ref_id > 0 ? d->ref_id : 1;
+                fn_refs_record(r, d->id, ref_id);
+                char ref_html[160];
+                snprintf(
+                    ref_html,
+                    sizeof(ref_html),
+                    "<sup id=\"sutto-fnref-%u-%u\" class=\"sutto-footnote-ref\"><a href=\"#sutto-fn-%u\">%u</a></sup>",
+                    d->id,
+                    ref_id,
+                    d->id,
+                    d->id
+                );
+                buf_append_cstr(&r->arena, ref_html);
+            }
+            break;
+        }
         default:
             break;
     }
@@ -1183,6 +1354,7 @@ SuttoRenderResult sutto_md4c_render(const char *utf8_data, size_t utf8_len, uint
     SuttoRenderCtx ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.options = options;
+    ctx.input_utf8_len = (uint32_t)utf8_len;
     if (line_index_build(&ctx.line_index, utf8_data, utf8_len) != 0) {
         line_index_free(&ctx.line_index);
         result.status = -1;
@@ -1213,7 +1385,8 @@ SuttoRenderResult sutto_md4c_render(const char *utf8_data, size_t utf8_len, uint
                  | MD_FLAG_STRIKETHROUGH
                  | MD_FLAG_TASKLISTS
                  | MD_FLAG_NOHTML
-                 | MD_FLAG_PERMISSIVEAUTOLINKS;
+                 | MD_FLAG_PERMISSIVEAUTOLINKS
+                 | MD_FLAG_FOOTNOTES;
     if (options & SUTTO_OPT_GITHUB_ALERTS) {
         parser.flags |= MD_FLAG_ADMONITIONS;
     }
@@ -1234,6 +1407,7 @@ SuttoRenderResult sutto_md4c_render(const char *utf8_data, size_t utf8_len, uint
     buf_free(&ctx.code_raw);
     buf_free(&ctx.heading_text);
     slugs_free(&ctx);
+    fn_refs_free(&ctx);
 
     if (rc != 0 || check_ctx_oom(&ctx) != 0) {
         line_index_free(&ctx.line_index);
