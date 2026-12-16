@@ -298,27 +298,46 @@ struct Milestone9Tests {
         for tc in cases {
             let pipeline = PreviewPipeline(documentID: UUID(), debounceNs: 1_000_000, maxLatencyNs: 5_000_000)
             final class Box: @unchecked Sendable {
-                var outputs: [PreviewRenderOutput] = []
+                private let lock = NSLock()
+                private var outputs: [PreviewRenderOutput] = []
+                func append(_ output: PreviewRenderOutput) {
+                    lock.lock()
+                    outputs.append(output)
+                    lock.unlock()
+                }
+                func output(forGeneration gen: UInt64) -> PreviewRenderOutput? {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    return outputs.last { $0.generation == gen }
+                }
             }
             let box = Box()
             await pipeline.setOutputHandler { out in
-                box.outputs.append(out)
+                box.append(out)
             }
             await pipeline.activate(snapshot: tc.initial, generation: 1, settings: .defaults, isComposingIME: false)
             _ = await pipeline.enqueueDelta(
                 EditDelta(utf16Location: tc.editLoc, utf16Length: tc.editLen, replacement: tc.replacement, generation: 2)
             )
-            try? await Task.sleep(nanoseconds: 30_000_000)
+
+            let deadline = Date().addingTimeInterval(2.0)
+            var gen2Out: PreviewRenderOutput? = nil
+            while Date() < deadline {
+                if let found = box.output(forGeneration: 2) {
+                    gen2Out = found
+                    break
+                }
+                try? await Task.sleep(nanoseconds: 5_000_000)
+            }
 
             let expectedText = (tc.initial as NSString).replacingCharacters(
                 in: NSRange(location: tc.editLoc, length: tc.editLen),
                 with: tc.replacement
             )
             let expectedRendered = MarkdownRenderer.render(expectedText, settings: .defaults)
-            let lastOut = box.outputs.last
-            #expect(lastOut != nil)
-            #expect(lastOut?.usedIncrementalFastPath == false)
-            #expect(lastOut?.rendered.blocks.map(\.html) == expectedRendered.blocks.map(\.html))
+            #expect(gen2Out != nil)
+            #expect(gen2Out?.usedIncrementalFastPath == false)
+            #expect(gen2Out?.rendered.blocks.map(\.html) == expectedRendered.blocks.map(\.html))
         }
     }
 
