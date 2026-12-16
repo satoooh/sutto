@@ -33,12 +33,23 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
             }
         }
     }
+    public var isMarkdownSyntaxHighlightingEnabled: Bool = true {
+        didSet {
+            if isMarkdownSyntaxHighlightingEnabled != oldValue {
+                scheduleViewportSyntaxHighlight(immediate: true)
+            }
+        }
+    }
+    public var isSmartMarkdownEditingEnabled: Bool = true
 
     private var lineStartsUTF16: [Int] = [0]
     private var lineIndexDirty: Bool = false
+    private var fenceIndex: MarkdownFenceIndex?
     private var cachedFont: NSFont?
     private var cachedParagraphStyle: NSParagraphStyle?
     private var cachedTextAttributes: [NSAttributedString.Key: Any] = [:]
+    private var lastHighlightedRange: NSRange?
+    private var highlightScheduled = false
     private let observerBag = ObserverBag()
     private var preDragSelectedRanges: [NSValue]?
     private var preDragSelectionAffinity: NSSelectionAffinity = .downstream
@@ -184,6 +195,7 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         }
         font = newFont
         updateAdaptiveInsets()
+        scheduleViewportSyntaxHighlight(immediate: true)
         onZoomChanged?(clamped)
     }
 
@@ -216,6 +228,178 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         typingAttributes = attributes
         undoManager?.enableUndoRegistration()
         lineIndexDirty = true
+        fenceIndex = nil
+        lastHighlightedRange = nil
+        scheduleViewportSyntaxHighlight(immediate: true)
+    }
+
+    private func currentFenceIndex(for nsText: NSString) -> MarkdownFenceIndex {
+        if let cached = fenceIndex {
+            return cached
+        }
+        let built = MarkdownFenceIndex(text: nsText)
+        fenceIndex = built
+        return built
+    }
+
+    public func scheduleViewportSyntaxHighlight(immediate: Bool = false) {
+        if immediate {
+            highlightScheduled = false
+            applyViewportSyntaxHighlightNow()
+            return
+        }
+        guard !highlightScheduled else { return }
+        highlightScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.highlightScheduled = false
+            self.applyViewportSyntaxHighlightNow()
+        }
+    }
+
+    public func applyViewportSyntaxHighlightNow() {
+        guard isUsingTextKit2,
+              let layoutManager = textLayoutManager,
+              let contentStorage = textContentStorage,
+              let storage = contentStorage.textStorage
+        else { return }
+
+        let totalLen = storage.length
+        let docRange = contentStorage.documentRange
+        let docStart = docRange.location
+
+        if !isMarkdownSyntaxHighlightingEnabled || totalLen == 0 {
+            layoutManager.setRenderingAttributes([:], for: docRange)
+            lastHighlightedRange = nil
+            setNeedsDisplay(visibleRect)
+            return
+        }
+
+        // Clear previously applied rendering attributes cleanly (zero NSTextStorage / Undo mutation)
+        if let prev = lastHighlightedRange {
+            let safeLoc = min(prev.location, totalLen)
+            let safeEnd = min(prev.location + prev.length, totalLen)
+            if safeEnd > safeLoc,
+               let startLoc = contentStorage.location(docStart, offsetBy: safeLoc),
+               let endLoc = contentStorage.location(docStart, offsetBy: safeEnd),
+               let clearRange = NSTextRange(location: startLoc, end: endLoc)
+            {
+                layoutManager.setRenderingAttributes([:], for: clearRange)
+            }
+            lastHighlightedRange = nil
+        }
+
+        let baseRange: NSRange
+        if let vp = layoutManager.textViewportLayoutController.viewportRange {
+            let vpStart = contentStorage.offset(from: docStart, to: vp.location)
+            let vpEnd = contentStorage.offset(from: docStart, to: vp.endLocation)
+            let pad = 2048
+            let lo = max(0, vpStart - pad)
+            let hi = min(totalLen, max(vpEnd, vpStart) + pad)
+            let cappedLen = min(max(0, hi - lo), MarkdownSyntaxHighlighter.maxViewportScanUTF16)
+            baseRange = NSRange(location: lo, length: cappedLen)
+        } else {
+            baseRange = NSRange(location: 0, length: min(totalLen, 4096))
+        }
+        guard baseRange.length > 0 else { return }
+
+        if let sLoc = contentStorage.location(docStart, offsetBy: baseRange.location),
+           let eLoc = contentStorage.location(docStart, offsetBy: baseRange.location + baseRange.length),
+           let clearRange = NSTextRange(location: sLoc, end: eLoc)
+        {
+            layoutManager.setRenderingAttributes([:], for: clearRange)
+        }
+
+        let nsText = storage.string as NSString
+        let activeFenceIndex = currentFenceIndex(for: nsText)
+        let spans = MarkdownSyntaxHighlighter.highlightSpans(
+            in: nsText,
+            visibleRange: baseRange,
+            fenceIndex: activeFenceIndex
+        )
+        let marked = hasMarkedText() ? markedRange() : NSRange(location: NSNotFound, length: 0)
+        var appliedUnion = baseRange
+
+        for span in spans {
+            let clipped = NSIntersectionRange(span.range, baseRange)
+            guard clipped.length > 0, clipped.location >= 0, clipped.location + clipped.length <= totalLen else { continue }
+            if marked.location != NSNotFound && NSIntersectionRange(clipped, marked).length > 0 {
+                continue
+            }
+            guard let startLoc = contentStorage.location(docStart, offsetBy: clipped.location),
+                  let endLoc = contentStorage.location(docStart, offsetBy: clipped.location + clipped.length),
+                  let textRange = NSTextRange(location: startLoc, end: endLoc)
+            else { continue }
+
+            appliedUnion = NSUnionRange(appliedUnion, clipped)
+
+            switch span.kind {
+            case .syntaxMarker:
+                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.syntaxMarkerInk, for: textRange)
+            case .heading:
+                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.syntaxHeadingInk, for: textRange)
+            case .strong:
+                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.syntaxStrongInk, for: textRange)
+            case .emphasis:
+                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.syntaxEmphasisInk, for: textRange)
+            case .strikethrough:
+                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.secondaryInk, for: textRange)
+                layoutManager.addRenderingAttribute(.backgroundColor, value: SuttoTheme.syntaxStrikeBackground, for: textRange)
+            case .inlineCode:
+                layoutManager.addRenderingAttribute(.backgroundColor, value: SuttoTheme.syntaxCodeBackground, for: textRange)
+            case .codeFence:
+                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.syntaxMarkerInk, for: textRange)
+            case .codeBlock:
+                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.syntaxCodeBlockInk, for: textRange)
+            case .blockquote:
+                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.secondaryInk, for: textRange)
+            case .linkText:
+                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.syntaxLinkInk, for: textRange)
+            case .linkURL:
+                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.syntaxMarkerInk, for: textRange)
+            case .taskChecked:
+                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.accentTint, for: textRange)
+            }
+        }
+
+        lastHighlightedRange = appliedUnion
+        setNeedsDisplay(visibleRect)
+    }
+
+    public func jumpToUTF16Offset(_ utf16Offset: Int) {
+        guard let storage = textContentStorage?.textStorage else { return }
+        let ns = storage.string as NSString
+        let total = ns.length
+        var clamped = max(0, min(utf16Offset, total))
+        if clamped < total {
+            clamped = ns.rangeOfComposedCharacterSequence(at: clamped).location
+        }
+        let targetRange = NSRange(location: clamped, length: 0)
+        setSelectedRange(targetRange)
+        scrollRangeToVisible(targetRange)
+        scheduleViewportSyntaxHighlight()
+    }
+
+    public func jumpToSourceLine(_ targetLine: Int) {
+        guard let storage = textContentStorage?.textStorage else { return }
+        let ns = storage.string as NSString
+        let total = ns.length
+        let clampedLine = max(0, targetLine)
+        var currentLine = 0
+        var idx = 0
+        while idx < total && currentLine < clampedLine {
+            let nl = ns.range(of: "\n", options: [], range: NSRange(location: idx, length: total - idx))
+            if nl.location == NSNotFound {
+                idx = total
+                break
+            }
+            idx = nl.location + 1
+            currentLine += 1
+        }
+        let targetRange = NSRange(location: min(idx, total), length: 0)
+        setSelectedRange(targetRange)
+        scrollRangeToVisible(targetRange)
+        scheduleViewportSyntaxHighlight()
     }
 
     public var isUsingTextKit2: Bool {
@@ -312,6 +496,7 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         MainActor.assumeIsolated {
             guard let storage = self.textContentStorage?.textStorage else { return }
             self.lineIndexDirty = true
+            self.fenceIndex = nil
             if editedRange.length > 0 {
                 let existingFont = storage.attribute(.font, at: editedRange.location, effectiveRange: nil) as? NSFont
                 if existingFont != self.cachedFont || editedRange.length > 1 {
@@ -327,6 +512,147 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
                     : ""
                 callback(oldRange, replacement)
             }
+            if self.isMarkdownSyntaxHighlightingEnabled {
+                self.scheduleViewportSyntaxHighlight()
+            }
+        }
+    }
+
+    private func applySmartEdit(_ edit: SmartEditResult) {
+        breakUndoCoalescing()
+        guard shouldChangeText(in: edit.replacementRange, replacementString: edit.replacementText) else { return }
+        if let contentStorage = textContentStorage, let storage = contentStorage.textStorage {
+            contentStorage.performEditingTransaction {
+                storage.replaceCharacters(in: edit.replacementRange, with: edit.replacementText)
+            }
+        } else {
+            textStorage?.replaceCharacters(in: edit.replacementRange, with: edit.replacementText)
+        }
+        didChangeText()
+        breakUndoCoalescing()
+        let ns = string as NSString
+        let maxLen = ns.length
+        var safeStart = max(0, min(edit.newSelectedRange.location, maxLen))
+        var safeEnd = max(safeStart, min(edit.newSelectedRange.location + edit.newSelectedRange.length, maxLen))
+        if safeStart < maxLen {
+            let seq = ns.rangeOfComposedCharacterSequence(at: safeStart)
+            if safeStart > seq.location {
+                safeStart = seq.location
+            }
+        }
+        if safeEnd > safeStart && safeEnd < maxLen {
+            let seq = ns.rangeOfComposedCharacterSequence(at: safeEnd)
+            if safeEnd > seq.location {
+                safeEnd = min(maxLen, seq.location + seq.length)
+            }
+        } else if safeEnd < safeStart {
+            safeEnd = safeStart
+        }
+        setSelectedRange(NSRange(location: safeStart, length: safeEnd - safeStart))
+    }
+
+    public override func insertNewline(_ sender: Any?) {
+        if isSmartMarkdownEditingEnabled, !hasMarkedText() {
+            let ns = string as NSString
+            let sel = selectedRange()
+            let inFence = currentFenceIndex(for: ns).isInsideCodeFence(atUTF16Offset: sel.location)
+            if let edit = SmartMarkdownEditor.handleNewline(in: ns, selectedRange: sel, isInsideCodeFence: inFence) {
+                applySmartEdit(edit)
+                return
+            }
+        }
+        super.insertNewline(sender)
+    }
+
+    public override func insertTab(_ sender: Any?) {
+        if isSmartMarkdownEditingEnabled, !hasMarkedText() {
+            let ns = string as NSString
+            let sel = selectedRange()
+            let inFence = currentFenceIndex(for: ns).isInsideCodeFence(atUTF16Offset: sel.location)
+            if let edit = SmartMarkdownEditor.handleTab(in: ns, selectedRange: sel, isBacktab: false, isInsideCodeFence: inFence) {
+                applySmartEdit(edit)
+                return
+            }
+        }
+        super.insertTab(sender)
+    }
+
+    public override func insertBacktab(_ sender: Any?) {
+        if isSmartMarkdownEditingEnabled, !hasMarkedText() {
+            let ns = string as NSString
+            let sel = selectedRange()
+            let inFence = currentFenceIndex(for: ns).isInsideCodeFence(atUTF16Offset: sel.location)
+            if let edit = SmartMarkdownEditor.handleTab(in: ns, selectedRange: sel, isBacktab: true, isInsideCodeFence: inFence) {
+                applySmartEdit(edit)
+                return
+            }
+        }
+        super.insertBacktab(sender)
+    }
+
+    @IBAction public func toggleBold(_ sender: Any?) {
+        guard isSmartMarkdownEditingEnabled, !hasMarkedText() else { return }
+        let sel = selectedRange()
+        if sel.length > 0,
+           let edit = SmartMarkdownEditor.wrapSelection(in: string as NSString, selectedRange: sel, prefix: "**", suffix: "**")
+        {
+            applySmartEdit(edit)
+        } else {
+            applySmartEdit(SmartEditResult(
+                replacementRange: sel,
+                replacementText: "****",
+                newSelectedRange: NSRange(location: sel.location + 2, length: 0)
+            ))
+        }
+    }
+
+    @IBAction public func toggleItalic(_ sender: Any?) {
+        guard isSmartMarkdownEditingEnabled, !hasMarkedText() else { return }
+        let sel = selectedRange()
+        if sel.length > 0,
+           let edit = SmartMarkdownEditor.wrapSelection(in: string as NSString, selectedRange: sel, prefix: "*", suffix: "*")
+        {
+            applySmartEdit(edit)
+        } else {
+            applySmartEdit(SmartEditResult(
+                replacementRange: sel,
+                replacementText: "**",
+                newSelectedRange: NSRange(location: sel.location + 1, length: 0)
+            ))
+        }
+    }
+
+    @IBAction public func toggleInlineCode(_ sender: Any?) {
+        guard isSmartMarkdownEditingEnabled, !hasMarkedText() else { return }
+        let sel = selectedRange()
+        if sel.length > 0,
+           let edit = SmartMarkdownEditor.wrapSelection(in: string as NSString, selectedRange: sel, prefix: "`", suffix: "`")
+        {
+            applySmartEdit(edit)
+        } else {
+            applySmartEdit(SmartEditResult(
+                replacementRange: sel,
+                replacementText: "``",
+                newSelectedRange: NSRange(location: sel.location + 1, length: 0)
+            ))
+        }
+    }
+
+    @IBAction public func insertMarkdownLink(_ sender: Any?) {
+        guard isSmartMarkdownEditingEnabled, !hasMarkedText() else { return }
+        let sel = selectedRange()
+        let clipboard = NSPasteboard.general.string(forType: .string)
+        if sel.length > 0,
+           let edit = SmartMarkdownEditor.linkifySelection(in: string as NSString, selectedRange: sel, urlString: clipboard, requireValidURL: false)
+        {
+            applySmartEdit(edit)
+        } else {
+            let urlText = clipboard.flatMap { SmartMarkdownEditor.isValidHTTPURL($0) ? $0.trimmingCharacters(in: .whitespacesAndNewlines) : nil } ?? "https://"
+            applySmartEdit(SmartEditResult(
+                replacementRange: sel,
+                replacementText: "[](\(urlText))",
+                newSelectedRange: NSRange(location: sel.location + 1, length: 0)
+            ))
         }
     }
 
@@ -338,6 +664,21 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         guard let raw = NSPasteboard.general.string(forType: .string) else {
             return
         }
+        if isSmartMarkdownEditingEnabled, !hasMarkedText(), selectedRange().length > 0 {
+            let ns = string as NSString
+            let sel = selectedRange()
+            let inFence = currentFenceIndex(for: ns).isInsideCodeFence(atUTF16Offset: sel.location)
+            if let linkEdit = SmartMarkdownEditor.linkifySelection(
+                in: ns,
+                selectedRange: sel,
+                urlString: raw,
+                requireValidURL: true,
+                isInsideCodeFence: inFence
+            ) {
+                applySmartEdit(linkEdit)
+                return
+            }
+        }
         let normalized = DocumentCodec.normalizeToLF(raw)
         insertText(normalized, replacementRange: selectedRange())
     }
@@ -348,11 +689,40 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         if wasMarked {
             onIMEStateChanged?(false)
             onCompositionEnded?()
+            scheduleViewportSyntaxHighlight()
         }
     }
 
     public override func insertText(_ string: Any, replacementRange: NSRange) {
         let wasMarked = hasMarkedText()
+        if isSmartMarkdownEditingEnabled,
+           !wasMarked,
+           replacementRange.location == NSNotFound,
+           selectedRange().length > 0,
+           let typed = (string as? String) ?? (string as? NSAttributedString)?.string,
+           typed.count == 1
+        {
+            let pair: (String, String)? = switch typed {
+            case "`": ("`", "`")
+            case "(": ("(", ")")
+            case "[": ("[", "]")
+            case "*": ("*", "*")
+            case "~": ("~", "~")
+            default: nil
+            }
+            if let (p, s) = pair,
+               let edit = SmartMarkdownEditor.wrapSelection(
+                   in: self.string as NSString,
+                   selectedRange: selectedRange(),
+                   prefix: p,
+                   suffix: s,
+                   toggleIfWrapped: false
+               )
+            {
+                applySmartEdit(edit)
+                return
+            }
+        }
         if let str = string as? String {
             let normalized = DocumentCodec.normalizeToLF(str)
             super.insertText(normalized, replacementRange: replacementRange)
@@ -365,6 +735,7 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         if wasMarked && !hasMarkedText() {
             onIMEStateChanged?(false)
             onCompositionEnded?()
+            scheduleViewportSyntaxHighlight()
         }
     }
 

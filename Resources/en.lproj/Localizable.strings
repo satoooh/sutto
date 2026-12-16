@@ -25,6 +25,10 @@
 "menu.edit.copy" = "Copy";
 "menu.edit.paste" = "Paste";
 "menu.edit.selectAll" = "Select All";
+"menu.edit.bold" = "Bold";
+"menu.edit.italic" = "Italic";
+"menu.edit.inlineCode" = "Inline Code";
+"menu.edit.insertLink" = "Insert Link";
 "menu.edit.find" = "Find…";
 "menu.edit.findAndReplace" = "Find and Replace…";
 "menu.edit.findNext" = "Find Next";
@@ -35,6 +39,7 @@
 "menu.view.togglePreview" = "Toggle Preview";
 "menu.view.toggleSplit" = "Toggle Split View";
 "menu.view.previewAsMarkdown" = "Preview as Markdown";
+"menu.view.quickOutline" = "Jump to Heading…";
 "menu.view.zoomIn" = "Zoom In";
 "menu.view.zoomOut" = "Zoom Out";
 "menu.view.actualSize" = "Actual Size";
@@ -104,3 +109,14 @@
 "drop.attachVideos" = "Attach %d Videos";
 "drop.insertMedia" = "Insert %d Media Items";
 "drop.insertMediaAndOpenFiles" = "Insert %d Media, Open %d Files";
+
+/* Quick Outline & v1.6.0 Settings */
+"outline.placeholder" = "Jump to heading…";
+"outline.empty" = "No headings in this document";
+"settings.editing.syntaxHighlight" = "Highlight Markdown syntax in editor";
+"settings.editing.autoReload" = "Reload unmodified files automatically when changed externally";
+"settings.section.cli" = "Command Line Tool";
+"settings.cli.install" = "Install ‘sutto’…";
+"settings.cli.reinstall" = "Reinstall";
+"settings.cli.installedAt" = "Installed at %@";
+"settings.cli.notInstalled" = "Open files or piped stdin from Terminal via ‘sutto’.";

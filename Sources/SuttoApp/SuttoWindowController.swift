@@ -282,6 +282,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     private let modeControl: SuttoModeControl
     private let meltingHeaderView: SuttoMeltingHeaderView
     private let zoomPillView: SuttoZoomPillView
+    private let outlineOverlayView: SuttoOutlineOverlayView
     private let dropOverlayView: DropHighlightOverlayView
     private var previewScrollOffsetY: CGFloat = 0
 
@@ -363,6 +364,9 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         zoomPillView.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin]
         rootContainer.addSubview(zoomPillView)
 
+        let outlineOverlayView = SuttoOutlineOverlayView(frame: contentRect)
+        rootContainer.addSubview(outlineOverlayView)
+
         let dropOverlayView = DropHighlightOverlayView(frame: contentRect.insetBy(dx: 8, dy: 8))
         rootContainer.addSubview(dropOverlayView)
 
@@ -402,6 +406,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         self.modeControl = modeControl
         self.meltingHeaderView = meltingHeaderView
         self.zoomPillView = zoomPillView
+        self.outlineOverlayView = outlineOverlayView
         self.dropOverlayView = dropOverlayView
         self.markdownPreview = MarkdownPreviewController(documentID: document.documentID)
         self.pipeline = pipeline
@@ -500,6 +505,28 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             self.previewScrollOffsetY = scrollY
             self.updateMeltingHeaderOpacity()
         }
+        markdownPreview.onToggleTask = { [weak self] generation, blockIndex, blockHash, relUTF16, checked in
+            self?.handlePreviewTaskToggle(
+                generation: generation,
+                blockIndex: blockIndex,
+                blockHash: blockHash,
+                relUTF16: relUTF16,
+                checked: checked
+            )
+        }
+        markdownPreview.onJumpToBlock = { [weak self] generation, blockIndex in
+            self?.jumpFromPreviewToBlock(generation: generation, blockIndex: blockIndex)
+        }
+
+        outlineOverlayView.onSelectHeading = { [weak self] heading in
+            self?.jumpToOutlineHeading(heading)
+        }
+        outlineOverlayView.onDismiss = { [weak self] in
+            guard let self else { return }
+            if self.modeStateMachine.mode.showsEditor {
+                self.window?.makeFirstResponder(self.textView)
+            }
+        }
 
         commandConsumerTask = Task { [weak self] in
             await pipeline.setOutputHandler { [weak self] output in
@@ -562,6 +589,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.syncPreviewMediaContext()
+                self.syncEditorMarkdownBehavior()
                 let appearance = self.window?.effectiveAppearance ?? NSApp.effectiveAppearance
                 self.markdownPreview.updateAppearance(
                     isDark: self.isWindowDarkMode,
@@ -611,6 +639,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             }
         })
         syncPreviewMediaContext()
+        syncEditorMarkdownBehavior()
         updateSurfaceColorsForAppearance()
     }
 
@@ -653,6 +682,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     public func windowWillClose(_ notification: Notification) {
         modeControl.dismissTooltipImmediately()
         zoomPillView.hideImmediately()
+        outlineOverlayView.dismiss(notify: false)
         textView.onEditDelta = nil
         allowedDroppedMediaURLs.removeAll()
         observerBag.invalidateAll()
@@ -675,6 +705,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             previewInterpretation = doc.documentFormat.defaultPreviewInterpretation
         }
         syncPreviewMediaContext()
+        syncEditorMarkdownBehavior()
         documentGeneration &+= 1
 
         if modeStateMachine.mode.showsPreview {
@@ -682,15 +713,82 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         }
     }
 
+    public func applyExternalCleanReload(_ text: String) {
+        let savedOrigin = editorScrollView.contentView.bounds.origin
+        let priorRanges = textView.selectedRanges
+        let priorAffinity = textView.selectionAffinity
+
+        isProgrammaticEditorLoad = true
+        textView.setPlainStringPreservingAttributes(text)
+        let ns = textView.string as NSString
+        let maxLen = ns.length
+        var snapped: [NSRange] = []
+        for val in priorRanges {
+            let r = val.rangeValue
+            var loc = max(0, min(r.location, maxLen))
+            var end = max(loc, min(r.location + r.length, maxLen))
+            if loc < maxLen {
+                let seq = ns.rangeOfComposedCharacterSequence(at: loc)
+                if loc > seq.location {
+                    loc = seq.location
+                }
+            }
+            if end > loc && end < maxLen {
+                let seq = ns.rangeOfComposedCharacterSequence(at: end)
+                if end > seq.location {
+                    end = min(maxLen, seq.location + seq.length)
+                }
+            }
+            let candidate = NSRange(location: loc, length: max(0, end - loc))
+            if let last = snapped.last {
+                let lastEnd = last.location + last.length
+                if candidate.location <= lastEnd {
+                    let mergedEnd = max(lastEnd, candidate.location + candidate.length)
+                    snapped[snapped.count - 1] = NSRange(location: last.location, length: mergedEnd - last.location)
+                    continue
+                }
+            }
+            snapped.append(candidate)
+        }
+        let clampedValues = snapped.map { NSValue(range: $0) }
+        if !clampedValues.isEmpty {
+            textView.setSelectedRanges(clampedValues, affinity: priorAffinity, stillSelecting: false)
+            savedSelectedRanges = clampedValues
+            savedSelectionAffinity = priorAffinity
+        }
+        editorScrollView.contentView.scroll(to: savedOrigin)
+        editorScrollView.reflectScrolledClipView(editorScrollView.contentView)
+        isProgrammaticEditorLoad = false
+
+        documentGeneration &+= 1
+        if modeStateMachine.mode.showsPreview {
+            if previewInterpretation == .markdown && markdownPreview.lastAppliedGeneration != 0 {
+                commandContinuation.yield(.resyncSnapshot(snapshot: editorText, generation: documentGeneration))
+            } else {
+                refreshActivePreview(forceFullRefresh: true)
+            }
+        }
+    }
+
     public func documentFormatDidUpdate(_ format: DocumentFileFormat) {
         syncPreviewMediaContext()
+        syncEditorMarkdownBehavior()
         guard !userOverrodePreviewInterpretation else { return }
         let next = format.defaultPreviewInterpretation
         guard next != previewInterpretation else { return }
         previewInterpretation = next
+        syncEditorMarkdownBehavior()
         if modeStateMachine.mode.showsPreview {
             refreshActivePreview(forceFullRefresh: true)
         }
+    }
+
+    private func syncEditorMarkdownBehavior() {
+        let isMarkdownPreview = (previewInterpretation == .markdown)
+        let isMarkdownFormat = (document as? SuttoDocument)?.documentFormat != .plainText
+        let prefEnabled = preferencesStore.load().syntaxHighlightingEnabled
+        textView.isMarkdownSyntaxHighlightingEnabled = isMarkdownPreview && prefEnabled
+        textView.isSmartMarkdownEditingEnabled = isMarkdownFormat
     }
 
     public func syncPreviewMediaContext() {
@@ -758,8 +856,111 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     @IBAction public func togglePreviewAsMarkdown(_ sender: Any?) {
         userOverrodePreviewInterpretation = true
         previewInterpretation = (previewInterpretation == .markdown) ? .plainText : .markdown
+        syncEditorMarkdownBehavior()
         if modeStateMachine.mode.showsPreview {
             refreshActivePreview(forceFullRefresh: true)
+        }
+    }
+
+    @IBAction public func showQuickOutline(_ sender: Any?) {
+        if !outlineOverlayView.isHidden {
+            outlineOverlayView.dismiss(notify: true)
+            return
+        }
+        guard previewInterpretation == .markdown, !textView.hasMarkedText() else { return }
+        let headings = MarkdownOutlineExtractor.extractHeadings(from: editorText)
+        let currentLine = modeStateMachine.mode.showsEditor ? textView.caretSourceLine() : 0
+        outlineOverlayView.present(headings: headings, currentLine: currentLine)
+    }
+
+    private func jumpToOutlineHeading(_ heading: MarkdownHeadingItem) {
+        if modeStateMachine.mode.showsEditor {
+            textView.jumpToUTF16Offset(heading.utf16Start)
+            window?.makeFirstResponder(textView)
+        }
+        if modeStateMachine.mode.showsPreview {
+            scrollSyncState.reset()
+            syncPreviewScroll(toSourceLine: heading.lineStart)
+        }
+    }
+
+    private func jumpFromPreviewToBlock(generation: UInt64, blockIndex: Int) {
+        guard generation == documentGeneration,
+              generation == markdownPreview.lastAppliedGeneration,
+              modeStateMachine.mode.showsPreview,
+              previewInterpretation == .markdown,
+              !textView.hasMarkedText(),
+              blockIndex >= 0,
+              blockIndex < markdownPreview.appliedBlocks.count
+        else { return }
+
+        let targetOffset = markdownPreview.appliedBlocks[blockIndex].utf16Start
+        if modeStateMachine.mode == .preview {
+            if modeStateMachine.handle(.togglePreview, isComposingIME: false) {
+                applyDisplayModeTransition(animatedControl: false, restoreEditorFocus: true)
+            }
+        }
+        textView.jumpToUTF16Offset(targetOffset)
+        window?.makeFirstResponder(textView)
+    }
+
+    private func handlePreviewTaskToggle(
+        generation: UInt64,
+        blockIndex: Int,
+        blockHash: String,
+        relUTF16: Int,
+        checked: Bool
+    ) {
+        func rollbackCheckbox() {
+            markdownPreview.syncCheckbox(blockIndex: blockIndex, relUTF16: relUTF16, checked: !checked)
+        }
+
+        guard generation == documentGeneration,
+              generation == markdownPreview.lastAppliedGeneration,
+              modeStateMachine.mode.showsPreview,
+              previewInterpretation == .markdown,
+              !textView.hasMarkedText(),
+              blockIndex >= 0,
+              blockIndex < markdownPreview.appliedBlocks.count
+        else {
+            rollbackCheckbox()
+            return
+        }
+
+        let block = markdownPreview.appliedBlocks[blockIndex]
+        guard String(block.contentHash, radix: 16) == blockHash else {
+            rollbackCheckbox()
+            return
+        }
+
+        let ns = textView.string as NSString
+        guard let edit = MarkdownTaskToggler.toggleTask(
+            in: ns,
+            blockUTF16Start: block.utf16Start,
+            blockUTF16End: block.utf16End,
+            relativeUTF16: relUTF16,
+            desiredChecked: checked
+        ) else {
+            rollbackCheckbox()
+            return
+        }
+
+        let priorRanges = textView.selectedRanges
+        let priorAffinity = textView.selectionAffinity
+        if textView.shouldChangeText(in: edit.replacementRange, replacementString: edit.replacementText) {
+            if let contentStorage = textView.textContentStorage, let storage = contentStorage.textStorage {
+                contentStorage.performEditingTransaction {
+                    storage.replaceCharacters(in: edit.replacementRange, with: edit.replacementText)
+                }
+            } else {
+                textView.textStorage?.replaceCharacters(in: edit.replacementRange, with: edit.replacementText)
+            }
+            textView.didChangeText()
+            textView.setSelectedRanges(priorRanges, affinity: priorAffinity, stillSelecting: false)
+            savedSelectedRanges = priorRanges
+            savedSelectionAffinity = priorAffinity
+        } else {
+            rollbackCheckbox()
         }
     }
 
@@ -800,6 +1001,9 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         if menuItem.action == #selector(togglePreviewAsMarkdown(_:)) {
             menuItem.state = (previewInterpretation == .markdown) ? .on : .off
             return true
+        }
+        if menuItem.action == #selector(showQuickOutline(_:)) {
+            return previewInterpretation == .markdown
         }
         return true
     }
@@ -870,9 +1074,11 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             previewHostView.layer?.backgroundColor = SuttoTheme.canvasBackground.cgColor
         }
         dropOverlayView.updateAppearanceColors()
+        outlineOverlayView.updateAppearanceColors()
         meltingHeaderView.updateAppearanceColors()
         modeControl.refreshAccessibilityTheme()
         splitView.refreshDividerColors()
+        textView.scheduleViewportSyntaxHighlight()
     }
 
     private var activeDropIntent: EditorDropIntent?
@@ -1102,6 +1308,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
 
     private func handleEditorScrolled() {
         updateMeltingHeaderOpacity()
+        textView.scheduleViewportSyntaxHighlight()
         guard modeStateMachine.mode.showsPreview && modeStateMachine.mode.showsEditor else { return }
         let newOriginY = editorScrollView.contentView.bounds.origin.y
         guard abs(newOriginY - lastEditorScrollOriginY) >= 0.5 else { return }

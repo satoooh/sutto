@@ -25,6 +25,10 @@
 "menu.edit.copy" = "コピー";
 "menu.edit.paste" = "ペースト";
 "menu.edit.selectAll" = "すべてを選択";
+"menu.edit.bold" = "太字";
+"menu.edit.italic" = "斜体";
+"menu.edit.inlineCode" = "インラインコード";
+"menu.edit.insertLink" = "リンクを挿入";
 "menu.edit.find" = "検索…";
 "menu.edit.findAndReplace" = "検索と置換…";
 "menu.edit.findNext" = "次を検索";
@@ -35,6 +39,7 @@
 "menu.view.togglePreview" = "プレビューを切り替え";
 "menu.view.toggleSplit" = "分割表示を切り替え";
 "menu.view.previewAsMarkdown" = "Markdown としてプレビュー";
+"menu.view.quickOutline" = "見出しへ移動…";
 "menu.view.zoomIn" = "拡大";
 "menu.view.zoomOut" = "縮小";
 "menu.view.actualSize" = "実際のサイズ";
@@ -104,3 +109,14 @@
 "drop.attachVideos" = "%d 本の動画を添付";
 "drop.insertMedia" = "%d 件のメディアを挿入";
 "drop.insertMediaAndOpenFiles" = "メディア %d 件を挿入・ファイル %d 件を開く";
+
+/* Quick Outline & v1.6.0 Settings */
+"outline.placeholder" = "見出しを検索して移動…";
+"outline.empty" = "この文書に見出しはありません";
+"settings.editing.syntaxHighlight" = "エディタで Markdown 構文をハイライト";
+"settings.editing.autoReload" = "未編集ファイルが外部で変更されたら自動で再読み込み";
+"settings.section.cli" = "コマンドラインツール";
+"settings.cli.install" = "‘sutto’ コマンドをインストール…";
+"settings.cli.reinstall" = "再インストール";
+"settings.cli.installedAt" = "%@ にインストール済み";
+"settings.cli.notInstalled" = "ターミナルから ‘sutto’ でファイルや標準入力を開けます。";

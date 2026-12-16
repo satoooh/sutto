@@ -65,6 +65,15 @@ public enum PreviewShellHTML {
             --alert-important: #8944ab;
             --alert-warning: #a24e00;
             --alert-caution: #cd0014;
+            --tok-kw: #9b2393;
+            --tok-str: #b02a2a;
+            --tok-num: #1c44b8;
+            --tok-com: #6e6e73;
+            --tok-type: #0f6880;
+            --tok-fn: #326d74;
+            --tok-attr: #78492a;
+            --tok-diff-add: #167532;
+            --tok-diff-del: #cd0014;
             --header-inset: \(safeHeaderInset)px;
             --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
             --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
@@ -88,6 +97,15 @@ public enum PreviewShellHTML {
             --alert-important: #ce73ff;
             --alert-warning: #ff9f0a;
             --alert-caution: #ff6158;
+            --tok-kw: #fc5fa3;
+            --tok-str: #fc6a5d;
+            --tok-num: #d0bf69;
+            --tok-com: #8e8e93;
+            --tok-type: #5dd8ff;
+            --tok-fn: #67b7a4;
+            --tok-attr: #fd8f3f;
+            --tok-diff-add: #30d158;
+            --tok-diff-del: #ff6158;
         }
         @media (prefers-contrast: more) {
             :root {
@@ -127,7 +145,9 @@ public enum PreviewShellHTML {
         }
         .sutto-block > :first-child { margin-top: 0; }
         .sutto-block > :last-child { margin-bottom: 0; }
-        .sutto-block { margin: 0 0 16px 0; }
+        .sutto-block {
+            margin: 0 0 16px 0;
+        }
         h1, h2, h3, h4, h5, h6 {
             position: relative;
             font-weight: 600;
@@ -267,6 +287,15 @@ public enum PreviewShellHTML {
             padding: 0;
             font-size: 0.867em;
         }
+        .tok-kw { color: var(--tok-kw); font-weight: 500; }
+        .tok-str { color: var(--tok-str); }
+        .tok-num { color: var(--tok-num); }
+        .tok-com { color: var(--tok-com); font-style: italic; }
+        .tok-type { color: var(--tok-type); }
+        .tok-fn { color: var(--tok-fn); }
+        .tok-attr { color: var(--tok-attr); }
+        .tok-diff-add { color: var(--tok-diff-add); }
+        .tok-diff-del { color: var(--tok-diff-del); }
         .sutto-code-wrap[data-lang]::before {
             content: attr(data-lang);
             position: absolute;
@@ -396,6 +425,11 @@ public enum PreviewShellHTML {
             border-radius: 4px;
             background: var(--bg);
             opacity: 1;
+            cursor: pointer;
+            transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), transform 110ms var(--ease-out);
+        }
+        li.task-list-item input[type="checkbox"]:active {
+            transform: scale(0.92);
         }
         li.task-list-item input[type="checkbox"]:checked {
             background: var(--accent);
@@ -613,6 +647,7 @@ public enum PreviewShellHTML {
             const metrics = {
                 patchCount: 0,
                 loadedExtensions: [],
+                codeHighlightLoaded: false,
                 mathRenders: 0,
                 mermaidRenders: 0
             };
@@ -669,6 +704,19 @@ public enum PreviewShellHTML {
                 }
                 post({ type: 'userScroll', topBlockIndex: findTopVisibleBlockIndex(), scrollY: Math.max(0, window.scrollY) });
             }, { passive: true });
+
+            root.addEventListener('click', function(ev) {
+                if (!ev.altKey) return;
+                if (ev.target && ev.target.closest('a, button, input, video')) return;
+                const block = ev.target && ev.target.closest('.sutto-block');
+                if (!block || block.parentNode !== root) return;
+                const blockIndex = Array.prototype.indexOf.call(root.children, block);
+                if (blockIndex >= 0) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    post({ type: 'jumpToBlock', generation: currentGeneration, blockIndex: blockIndex });
+                }
+            });
 
             let headerInset = \(safeHeaderInset);
             function findTopVisibleBlockIndex() {
@@ -772,6 +820,74 @@ public enum PreviewShellHTML {
                     if (badgeEl.querySelector('.sutto-image-icon')) return;
                     badgeEl.innerHTML = IMAGE_ICON_SVG;
                 });
+
+                const taskBoxes = el.querySelectorAll('li.task-list-item > input[type="checkbox"]');
+                taskBoxes.forEach((cb) => {
+                    if (cb.dataset.suttoTaskBound === 'true') return;
+                    cb.dataset.suttoTaskBound = 'true';
+                    const relUTF16 = parseInt(cb.dataset.taskRelUtf16 || '-1', 10);
+                    if (Number.isNaN(relUTF16) || relUTF16 < 0) return;
+                    cb.removeAttribute('disabled');
+                    cb.addEventListener('change', function(ev) {
+                        ev.stopPropagation();
+                        const blockEl = cb.closest('.sutto-block');
+                        if (!blockEl || blockEl.parentNode !== root) return;
+                        const blockIndex = Array.prototype.indexOf.call(root.children, blockEl);
+                        if (blockIndex < 0) return;
+                        post({
+                            type: 'toggleTask',
+                            generation: currentGeneration,
+                            blockIndex: blockIndex,
+                            blockHash: blockEl.dataset.hash || '',
+                            relUTF16: relUTF16,
+                            checked: !!cb.checked
+                        });
+                    });
+                });
+            }
+
+            let highlightScriptPromise = null;
+            function loadHighlighterOnce() {
+                if (highlightScriptPromise) return highlightScriptPromise;
+                highlightScriptPromise = new Promise((resolve, reject) => {
+                    const s = document.createElement('script');
+                    s.src = 'sutto-asset:///highlight/sutto-highlight.js';
+                    s.onload = () => {
+                        metrics.codeHighlightLoaded = true;
+                        resolve();
+                    };
+                    s.onerror = () => reject(new Error('Failed to load code highlighter'));
+                    document.head.appendChild(s);
+                });
+                return highlightScriptPromise;
+            }
+
+            function enhanceCodeBlocks(nodes) {
+                const targets = [];
+                for (const block of nodes) {
+                    if (!block.isConnected) continue;
+                    block.querySelectorAll('.sutto-code-wrap[data-lang] > pre > code').forEach(codeEl => {
+                        if (codeEl.dataset.highlighted !== 'true') {
+                            const wrap = codeEl.closest('.sutto-code-wrap');
+                            const lang = wrap ? (wrap.dataset.lang || '') : '';
+                            if (lang) targets.push({ codeEl, lang });
+                        }
+                    });
+                }
+                if (targets.length === 0) return;
+                loadHighlighterOnce().then(async () => {
+                    if (typeof window.__suttoHighlightCode !== 'function') return;
+                    targets.sort((a, b) => (isNearViewport(b.codeEl) ? 1 : 0) - (isNearViewport(a.codeEl) ? 1 : 0));
+                    let sliceStart = performance.now();
+                    for (const t of targets) {
+                        if (!t.codeEl.isConnected) continue;
+                        window.__suttoHighlightCode(t.codeEl, t.lang);
+                        if (performance.now() - sliceStart >= 8) {
+                            await new Promise(r => setTimeout(r, 0));
+                            sliceStart = performance.now();
+                        }
+                    }
+                }).catch(() => {});
             }
 
             function isSoleMeaningfulChild(node, parent) {
@@ -905,7 +1021,8 @@ public enum PreviewShellHTML {
                     || h.indexOf('<pre') !== -1
                     || h.indexOf(' id="') !== -1
                     || h.toLowerCase().indexOf('href="http') !== -1
-                    || h.indexOf('sutto-image-badge') !== -1)
+                    || h.indexOf('sutto-image-badge') !== -1
+                    || h.indexOf('task-list-item') !== -1)
                 {
                     decorateBlockUI(el);
                 }
@@ -1238,6 +1355,9 @@ public enum PreviewShellHTML {
                     metrics.patchCount += 1;
                     const domMs = performance.now() - t0;
 
+                    if (insertedNodes.length > 0) {
+                        enhanceCodeBlocks(insertedNodes);
+                    }
                     if ((payload.texMathEnabled || payload.mermaidEnabled) && insertedNodes.length > 0) {
                         enqueueEnhancement(insertedNodes, {
                             texMathEnabled: !!payload.texMathEnabled,
@@ -1294,6 +1414,14 @@ public enum PreviewShellHTML {
                     headerInset = clamped;
                     document.documentElement.style.setProperty('--header-inset', clamped + 'px');
                 },
+                syncCheckbox: function(blockIndex, relUTF16, checked) {
+                    const blockEl = root.children[blockIndex];
+                    if (!blockEl) return;
+                    const cb = blockEl.querySelector('input[type="checkbox"][data-task-rel-utf16="' + relUTF16 + '"]');
+                    if (cb) {
+                        cb.checked = !!checked;
+                    }
+                },
                 getTopVisibleBlockIndex: function() {
                     return findTopVisibleBlockIndex();
                 },
@@ -1317,6 +1445,7 @@ public enum PreviewShellHTML {
                         hasJavascriptHref: root.querySelectorAll('a[href^="javascript:"]').length,
                         imgTagCount: root.querySelectorAll('img').length,
                         videoTagCount: root.querySelectorAll('video').length,
+                        highlightedCodeCount: root.querySelectorAll('code[data-highlighted="true"]').length,
                         taggedSvgUnchanged: taggedSvgNode !== null && taggedSvgNode === currentFirstSvg && taggedSvgNode.isConnected
                     });
                 }
