@@ -39,14 +39,7 @@ jobs:
           test -f build/Sutto.app/Contents/Resources/LICENSE-Sparkle.txt
           test -x build/Sutto.app/Contents/Resources/sutto-cli
           test -d build/Sutto.app/Contents/PlugIns/SuttoQuickLook.appex
-          python3 -c '
-import json, subprocess, sys
-out = subprocess.check_output(["plutil", "-extract", "NSExtension.NSExtensionAttributes.QLSupportedContentTypes", "json", "-o", "-", "build/Sutto.app/Contents/PlugIns/SuttoQuickLook.appex/Contents/Info.plist"])
-utis = json.loads(out)
-expected = ["net.daringfireball.markdown", "public.markdown", "net.ia.markdown"]
-assert utis == expected, f"Unexpected QLSupportedContentTypes: {utis}"
-print("QL_UTIS_OK:", utis)
-'
+          python3 -c 'import json, subprocess; utis = json.loads(subprocess.check_output(["plutil", "-extract", "NSExtension.NSExtensionAttributes.QLSupportedContentTypes", "json", "-o", "-", "build/Sutto.app/Contents/PlugIns/SuttoQuickLook.appex/Contents/Info.plist"])); expected = ["net.daringfireball.markdown", "public.markdown", "net.ia.markdown"]; assert utis == expected, f"Unexpected QLSupportedContentTypes: {utis}"; print("QL_UTIS_OK:", utis)'
 
       - name: Verify Sparkle 2.11 starts cleanly with packaged Info.plist and disposable key
         run: |
