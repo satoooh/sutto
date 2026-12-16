@@ -216,11 +216,12 @@ jobs:
 
       - name: Update Homebrew Tap Cask (optional)
         env:
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || 'satoooh/homebrew-tap' }}
         run: |
-          if [[ -z "${HOMEBREW_TAP_TOKEN:-}" ]]; then
-            echo "Skipping Homebrew Tap update (HOMEBREW_TAP_TOKEN is not set)"
+          if [[ -z "${HOMEBREW_TAP_DEPLOY_KEY:-}" && -z "${HOMEBREW_TAP_TOKEN:-}" ]]; then
+            echo "Skipping Homebrew Tap update (neither HOMEBREW_TAP_DEPLOY_KEY nor HOMEBREW_TAP_TOKEN is set)"
             exit 0
           fi
           if [[ ! "$TAP_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
@@ -230,23 +231,47 @@ jobs:
 
           umask 077
           ASKPASS="$RUNNER_TEMP/git-askpass.sh"
+          DEPLOY_KEY="$RUNNER_TEMP/tap-deploy-key"
+          KNOWN_HOSTS="$RUNNER_TEMP/tap-known-hosts"
+          SSH_WRAPPER="$RUNNER_TEMP/git-ssh.sh"
           TAP_DIR="$RUNNER_TEMP/homebrew-tap"
-          trap 'rm -rf "$TAP_DIR" "$ASKPASS"' EXIT
+          trap 'rm -rf "$TAP_DIR" "$ASKPASS" "$DEPLOY_KEY" "$KNOWN_HOSTS" "$SSH_WRAPPER"' EXIT
 
-          cat > "$ASKPASS" <<'ASK'
+          export GIT_TERMINAL_PROMPT=0
+          if [[ -n "${HOMEBREW_TAP_DEPLOY_KEY:-}" ]]; then
+            printf '%s\n' "$HOMEBREW_TAP_DEPLOY_KEY" > "$DEPLOY_KEY"
+            chmod 600 "$DEPLOY_KEY"
+            printf 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n' > "$KNOWN_HOSTS"
+            chmod 600 "$KNOWN_HOSTS"
+            cat > "$SSH_WRAPPER" <<'SSH'
+          #!/bin/sh
+          exec ssh -i "$SUTTO_TAP_SSH_KEY" \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$SUTTO_TAP_KNOWN_HOSTS" \
+            -o BatchMode=yes \
+            "$@"
+          SSH
+            chmod 700 "$SSH_WRAPPER"
+            export SUTTO_TAP_SSH_KEY="$DEPLOY_KEY"
+            export SUTTO_TAP_KNOWN_HOSTS="$KNOWN_HOSTS"
+            export GIT_SSH="$SSH_WRAPPER"
+            TAP_URL="git@github.com:${TAP_REPO}.git"
+          else
+            cat > "$ASKPASS" <<'ASK'
           #!/bin/sh
           case "$1" in
             *Username*) printf '%s\n' "x-access-token" ;;
             *) printf '%s\n' "$HOMEBREW_TAP_TOKEN" ;;
           esac
           ASK
-          chmod 700 "$ASKPASS"
-
-          export GIT_ASKPASS="$ASKPASS"
-          export GIT_TERMINAL_PROMPT=0
+            chmod 700 "$ASKPASS"
+            export GIT_ASKPASS="$ASKPASS"
+            TAP_URL="https://github.com/${TAP_REPO}.git"
+          fi
 
           SHA256="$(awk '{print $1}' "build/Sutto-${RELEASE_VERSION}-arm64.zip.sha256")"
-          git -c credential.helper= clone "https://github.com/${TAP_REPO}.git" "$TAP_DIR"
+          git -c credential.helper= clone "$TAP_URL" "$TAP_DIR"
           mkdir -p "$TAP_DIR/Casks"
           cat > "$TAP_DIR/Casks/sutto.rb" <<EOF
           cask "sutto" do
@@ -260,7 +285,7 @@ jobs:
 
             auto_updates true
             depends_on arch: :arm64
-            depends_on macos: ">= :sonoma"
+            depends_on macos: :sonoma
 
             app "Sutto.app"
             binary "#{appdir}/Sutto.app/Contents/Resources/sutto-cli", target: "sutto"
@@ -294,8 +319,18 @@ jobs:
             "$RUNNER_TEMP/AuthKey.p8" \
             "$RUNNER_TEMP/sparkle-tools" \
             "$RUNNER_TEMP/homebrew-tap" \
-            "$RUNNER_TEMP/git-askpass.sh"
-          for leftover in "$KEYCHAIN_PATH" "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/git-askpass.sh"; do
+            "$RUNNER_TEMP/git-askpass.sh" \
+            "$RUNNER_TEMP/tap-deploy-key" \
+            "$RUNNER_TEMP/tap-known-hosts" \
+            "$RUNNER_TEMP/git-ssh.sh"
+          for leftover in \
+            "$KEYCHAIN_PATH" \
+            "$RUNNER_TEMP/developer-id.p12" \
+            "$RUNNER_TEMP/AuthKey.p8" \
+            "$RUNNER_TEMP/git-askpass.sh" \
+            "$RUNNER_TEMP/tap-deploy-key" \
+            "$RUNNER_TEMP/tap-known-hosts" \
+            "$RUNNER_TEMP/git-ssh.sh"; do
             if [[ -e "$leftover" ]]; then
               echo "ERROR: Cleanup failed to remove $leftover" >&2
               exit 1
