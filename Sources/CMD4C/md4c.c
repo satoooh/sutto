@@ -7248,21 +7248,6 @@ abort:
 }
 
 static int
-md_footnote_def_cmp_index(const void* a, const void* b)
-{
-    const MD_FOOTNOTE_DEF* da = (const MD_FOOTNOTE_DEF*) a;
-    const MD_FOOTNOTE_DEF* db = (const MD_FOOTNOTE_DEF*) b;
-
-    /* Unreferenced defs (index == 0) always sort after referenced ones. */
-    if(da->index == 0  &&  db->index == 0) return 0;
-    if(da->index == 0) return +1;
-    if(db->index == 0) return -1;
-    if(da->index < db->index) return -1;
-    if(da->index > db->index) return +1;
-    return 0;
-}
-
-static int
 md_process_footnote_def(MD_CTX* ctx, MD_FOOTNOTE_DEF* def)
 {
     MD_BLOCK_FOOTNOTE_DEF_DETAIL det;
@@ -7286,32 +7271,55 @@ abort:
 }
 
 /* Render footnote definitions that were actually referenced, in reference order.
- * Called from md_process_doc() after md_process_all_blocks(). */
+ * Called from md_process_doc() after md_process_all_blocks().
+ * IMPORTANT: Do not sort footnote_hashtable.defs in-place; buckets hold pointers
+ * into defs[], and nested footnote references inside footnote bodies still look
+ * up definitions in the hash table and may assign new indices dynamically. */
 static int
 md_process_footnote_defs(MD_CTX* ctx)
 {
     unsigned i;
+    unsigned target_index;
+    unsigned n_defs = ctx->footnote_hashtable.n_defs;
+    MD_FOOTNOTE_DEF** by_index = NULL;
     int ret = 0;
 
-    if(ctx->footnote_hashtable.n_defs == 0  ||  ctx->next_footnote_index == 0)
+    if(n_defs == 0  ||  ctx->next_footnote_index == 0)
         return 0;
 
-    /* Sort defs by index so we emit in reference order. */
-    qsort(ctx->footnote_hashtable.defs, ctx->footnote_hashtable.n_defs,
-          sizeof(MD_FOOTNOTE_DEF), md_footnote_def_cmp_index);
+    by_index = (MD_FOOTNOTE_DEF**) calloc(n_defs, sizeof(MD_FOOTNOTE_DEF*));
+    if(by_index == NULL) {
+        MD_LOG("calloc() failed.");
+        return -1;
+    }
+
+    for(i = 0; i < n_defs; i++) {
+        MD_FOOTNOTE_DEF* def = &ctx->footnote_hashtable.footnote_defs[i];
+        if(def->index >= 1  &&  def->index <= n_defs)
+            by_index[def->index - 1] = def;
+    }
 
     MD_ENTER_BLOCK(MD_BLOCK_FOOTNOTE_DEF_SECTION, NULL);
 
-    for(i = 0; i < ctx->footnote_hashtable.n_defs; i++) {
-        MD_FOOTNOTE_DEF* def = &ctx->footnote_hashtable.footnote_defs[i];
-        if(def->index == 0)
+    for(target_index = 1; target_index <= ctx->next_footnote_index && target_index <= n_defs; target_index++) {
+        if(by_index[target_index - 1] == NULL) {
+            /* A prior footnote body referenced a previously unreferenced footnote.
+             * Refresh index mapping without mutating footnote_hashtable.defs. */
+            for(i = 0; i < n_defs; i++) {
+                MD_FOOTNOTE_DEF* def = &ctx->footnote_hashtable.footnote_defs[i];
+                if(def->index >= target_index  &&  def->index <= n_defs)
+                    by_index[def->index - 1] = def;
+            }
+        }
+        if(by_index[target_index - 1] == NULL)
             break;
-        MD_CHECK(md_process_footnote_def(ctx, def));
+        MD_CHECK(md_process_footnote_def(ctx, by_index[target_index - 1]));
     }
 
     MD_LEAVE_BLOCK(MD_BLOCK_FOOTNOTE_DEF_SECTION, NULL);
 
 abort:
+    free(by_index);
     return ret;
 }
 

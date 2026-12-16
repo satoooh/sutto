@@ -63,7 +63,8 @@ public enum SmartMarkdownEditor {
         in text: NSString,
         selectedRange: NSRange,
         isBacktab: Bool,
-        isInsideCodeFence: Bool = false
+        isInsideCodeFence: Bool = false,
+        tabWidth: Int = 2
     ) -> SmartEditResult? {
         guard !isInsideCodeFence, selectedRange.location <= text.length else { return nil }
         let clampedLen = min(selectedRange.length, text.length - selectedRange.location)
@@ -72,7 +73,7 @@ public enum SmartMarkdownEditor {
         let blockStr = text.substring(with: linesRange)
         let lines = splitLinesPreservingEndings(blockStr)
 
-        let listInfos = lines.map { listMarkerWidth(of: $0.content) }
+        let listInfos = lines.map { listMarkerWidth(of: $0.content, defaultIndent: max(2, tabWidth)) }
         guard let firstListWidth = listInfos.compactMap({ $0 }).first else { return nil }
 
         let origStart = safeRange.location
@@ -449,7 +450,330 @@ public enum SmartMarkdownEditor {
         return nil
     }
 
-    private static func listMarkerWidth(of line: String) -> Int? {
+    /// Handles `Tab` / `⇧Tab` inside a Markdown pipe table row (`| a | b |`).
+    /// Moves selection to the next/previous cell; pressing `Tab` in the last cell of the last row
+    /// Handles `Tab` / `Shift+Tab` inside a Markdown pipe table (validated by a contiguous delimiter row):
+    /// moves between data cells, skips the delimiter row in both directions, and on forward `Tab` from
+    /// the last cell of the last row appends a new empty pipe row matching columns and indentation.
+    /// Never activates inside code fences or on plain prose like `|x| + |y|`.
+    public static func handleTableTab(
+        in text: NSString,
+        selectedRange: NSRange,
+        isBacktab: Bool,
+        isInsideCodeFence: Bool = false
+    ) -> SmartEditResult? {
+        guard !isInsideCodeFence, selectedRange.location <= text.length else { return nil }
+        guard let block = parseTableBlock(in: text, atUTF16Offset: selectedRange.location) else {
+            return nil
+        }
+
+        let currentRow = block.rows[block.currentRowIndex]
+        let cells = currentRow.cells
+        guard !cells.isEmpty else { return nil }
+
+        // If caret is on the delimiter row itself, step cleanly to an adjacent data row
+        if currentRow.isDelimiter {
+            if isBacktab {
+                if block.currentRowIndex > 0, let last = block.rows[block.currentRowIndex - 1].cells.last {
+                    return selectionOnlyResult(last.inner)
+                }
+                return nil
+            } else {
+                if block.currentRowIndex + 1 < block.rows.count,
+                   let first = block.rows[block.currentRowIndex + 1].cells.first
+                {
+                    return selectionOnlyResult(first.inner)
+                }
+                return appendEmptyTableRow(after: currentRow, columnCount: cells.count)
+            }
+        }
+
+        let caret = selectedRange.location
+        // Caret before the opening pipe: forward Tab selects cell 0; Backtab leaves table
+        if caret < currentRow.firstPipeUTF16 {
+            if isBacktab { return nil }
+            return selectionOnlyResult(cells[0].inner)
+        }
+
+        let currentIndex = cells.firstIndex { caret <= $0.outerEnd } ?? (cells.count - 1)
+
+        if isBacktab {
+            if currentIndex > 0 {
+                return selectionOnlyResult(cells[currentIndex - 1].inner)
+            }
+            // Jump to last cell of previous non-delimiter table row
+            var targetRowIdx = block.currentRowIndex - 1
+            while targetRowIdx >= 0 && block.rows[targetRowIdx].isDelimiter {
+                targetRowIdx -= 1
+            }
+            if targetRowIdx >= 0, let last = block.rows[targetRowIdx].cells.last {
+                return selectionOnlyResult(last.inner)
+            }
+            return nil
+        }
+
+        // Forward Tab within current row
+        if currentIndex + 1 < cells.count {
+            return selectionOnlyResult(cells[currentIndex + 1].inner)
+        }
+
+        // Jump to first cell of next non-delimiter table row
+        var targetRowIdx = block.currentRowIndex + 1
+        while targetRowIdx < block.rows.count && block.rows[targetRowIdx].isDelimiter {
+            targetRowIdx += 1
+        }
+        if targetRowIdx < block.rows.count, let first = block.rows[targetRowIdx].cells.first {
+            return selectionOnlyResult(first.inner)
+        }
+
+        // At the last cell of the last data row (including header-only + delimiter): append after the last table row
+        let anchorRow = block.rows[block.rows.count - 1]
+        return appendEmptyTableRow(after: anchorRow, columnCount: cells.count)
+    }
+
+    /// Handles `Return` on a Markdown pipe table row (validated by a contiguous delimiter row):
+    /// inserts a fresh empty row (always below the delimiter when triggered from the header),
+    /// or clears an empty trailing body row to exit the table cleanly (e.g. pressing Return twice).
+    public static func handleTableNewline(
+        in text: NSString,
+        selectedRange: NSRange,
+        isInsideCodeFence: Bool = false
+    ) -> SmartEditResult? {
+        guard !isInsideCodeFence, selectedRange.location <= text.length else {
+            return nil
+        }
+        guard let block = parseTableBlock(in: text, atUTF16Offset: selectedRange.location) else {
+            return nil
+        }
+        let currentRow = block.rows[block.currentRowIndex]
+        let cells = currentRow.cells
+        guard !cells.isEmpty else { return nil }
+
+        // Require selection to stay on the current row
+        let selEnd = selectedRange.location + selectedRange.length
+        guard selEnd <= currentRow.lineEndNoNL else { return nil }
+
+        // Allow Return with empty caret on the row, or when a single cell is selected (e.g. right after Tab)
+        if selectedRange.length > 0 {
+            let matchesSingleCell = cells.contains {
+                selectedRange.location >= $0.inner.location && selEnd <= ($0.inner.location + $0.inner.length)
+            }
+            guard matchesSingleCell else { return nil }
+        }
+
+        // On the delimiter row itself, only handle caret at line end to append the first body row
+        if currentRow.isDelimiter {
+            guard selectedRange.length == 0 && selectedRange.location == currentRow.lineEndNoNL else {
+                return nil
+            }
+            return appendEmptyTableRow(after: currentRow, columnCount: cells.count)
+        }
+
+        // Pressing Return on an all-empty trailing body row clears it and exits the table (works from any caret position on that row)
+        let isBodyRow = block.currentRowIndex > block.delimiterRowIndex
+        let isTrailingRow = block.currentRowIndex == block.rows.count - 1
+        let allEmpty = cells.allSatisfy { $0.inner.length == 0 }
+        if isBodyRow && isTrailingRow && allEmpty {
+            return SmartEditResult(
+                replacementRange: NSRange(location: currentRow.lineRange.location, length: currentRow.lineEndNoNL - currentRow.lineRange.location),
+                replacementText: "",
+                newSelectedRange: NSRange(location: currentRow.lineRange.location, length: 0)
+            )
+        }
+
+        // On the header row, insert the new row BELOW the delimiter row so the table structure stays valid
+        if block.currentRowIndex < block.delimiterRowIndex {
+            let delimiterRow = block.rows[block.delimiterRowIndex]
+            return appendEmptyTableRow(after: delimiterRow, columnCount: cells.count)
+        }
+
+        // On a body row, insert a new empty row directly below the current row
+        return appendEmptyTableRow(after: currentRow, columnCount: cells.count)
+    }
+
+    private struct TableCellSpan {
+        let inner: NSRange
+        let outerEnd: Int
+    }
+
+    private struct TableRowInfo {
+        let lineRange: NSRange
+        let lineEndNoNL: Int
+        let firstPipeUTF16: Int
+        let leadingIndent: String
+        let cells: [TableCellSpan]
+        let isDelimiter: Bool
+    }
+
+    private struct TableBlockInfo {
+        let rows: [TableRowInfo]
+        let currentRowIndex: Int
+        let delimiterRowIndex: Int
+    }
+
+    private static func selectionOnlyResult(_ range: NSRange) -> SmartEditResult {
+        SmartEditResult(
+            replacementRange: NSRange(location: range.location, length: 0),
+            replacementText: "",
+            newSelectedRange: range
+        )
+    }
+
+    private static func appendEmptyTableRow(after row: TableRowInfo, columnCount: Int) -> SmartEditResult {
+        let newRow = "\n" + row.leadingIndent + makeEmptyTableRow(columnCount: columnCount)
+        let indentUTF16 = (row.leadingIndent as NSString).length
+        let firstCellCaret = row.lineEndNoNL + 1 + indentUTF16 + 2 // after "\n" + indent + "| "
+        return SmartEditResult(
+            replacementRange: NSRange(location: row.lineEndNoNL, length: 0),
+            replacementText: newRow,
+            newSelectedRange: NSRange(location: firstCellCaret, length: 0)
+        )
+    }
+
+    private static func makeEmptyTableRow(columnCount: Int) -> String {
+        let cols = max(1, columnCount)
+        return "|" + String(repeating: "  |", count: cols)
+    }
+
+    private static func parseTableBlock(in text: NSString, atUTF16Offset offset: Int) -> TableBlockInfo? {
+        let curLineRange = lfLineRange(in: text, for: NSRange(location: offset, length: 0))
+        guard let curRow = parseTableRow(in: text, lineRange: curLineRange) else {
+            return nil
+        }
+
+        // Scan upward for contiguous pipe-table rows (bounded to 200 rows)
+        var upperRows: [TableRowInfo] = []
+        var scanPos = curLineRange.location
+        var steps = 0
+        while scanPos > 0 && steps < 200 {
+            let prevRange = lfLineRange(in: text, for: NSRange(location: scanPos - 1, length: 0))
+            guard let row = parseTableRow(in: text, lineRange: prevRange) else { break }
+            upperRows.append(row)
+            scanPos = prevRange.location
+            steps += 1
+        }
+        upperRows.reverse()
+
+        // Scan downward for contiguous pipe-table rows (bounded to 200 rows)
+        var lowerRows: [TableRowInfo] = []
+        var nextPos = curLineRange.location + curLineRange.length
+        steps = 0
+        while nextPos < text.length && steps < 200 {
+            let nextRange = lfLineRange(in: text, for: NSRange(location: nextPos, length: 0))
+            guard let row = parseTableRow(in: text, lineRange: nextRange) else { break }
+            lowerRows.append(row)
+            let advance = nextRange.location + nextRange.length
+            if advance <= nextPos { break }
+            nextPos = advance
+            steps += 1
+        }
+
+        var rows = upperRows
+        let currentIdx = rows.count
+        rows.append(curRow)
+        rows.append(contentsOf: lowerRows)
+
+        // GFM pipe tables require at least a header row (row 0) followed immediately by a delimiter row (row 1)
+        guard rows.count >= 2, rows[1].isDelimiter else {
+            return nil
+        }
+        return TableBlockInfo(rows: rows, currentRowIndex: currentIdx, delimiterRowIndex: 1)
+    }
+
+    private static func parseTableRow(in text: NSString, lineRange: NSRange) -> TableRowInfo? {
+        let lineEndNoNL = trimmedLineEnd(in: text, lineRange: lineRange)
+        let lineStr = text.substring(with: NSRange(location: lineRange.location, length: lineEndNoNL - lineRange.location))
+        guard let parsed = parseTableCellRanges(in: lineStr, lineStartUTF16: lineRange.location) else {
+            return nil
+        }
+        let indentLen = leadingIndentLength(lineStr)
+        let indent = indentLen > 0 ? String(lineStr.prefix(indentLen)) : ""
+        let delimiter = isDelimiterCells(in: text, cells: parsed.cells)
+        return TableRowInfo(
+            lineRange: lineRange,
+            lineEndNoNL: lineEndNoNL,
+            firstPipeUTF16: parsed.firstPipeUTF16,
+            leadingIndent: indent,
+            cells: parsed.cells,
+            isDelimiter: delimiter
+        )
+    }
+
+    private static func isDelimiterCells(in text: NSString, cells: [TableCellSpan]) -> Bool {
+        guard !cells.isEmpty else { return false }
+        for cell in cells {
+            guard cell.inner.length > 0 else { return false }
+            let raw = text.substring(with: cell.inner)
+            var dashCount = 0
+            let scalars = Array(raw.unicodeScalars)
+            for (idx, sc) in scalars.enumerated() {
+                if sc.value == 0x2D { // '-'
+                    dashCount += 1
+                } else if sc.value == 0x3A { // ':'
+                    if idx != 0 && idx != scalars.count - 1 {
+                        return false
+                    }
+                } else {
+                    return false
+                }
+            }
+            if dashCount == 0 { return false }
+        }
+        return true
+    }
+
+    private static func parseTableCellRanges(in line: String, lineStartUTF16: Int) -> (cells: [TableCellSpan], firstPipeUTF16: Int)? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("|"), trimmed.hasSuffix("|"), trimmed.count >= 3 else {
+            return nil
+        }
+        let ns = line as NSString
+        var pipeOffsets: [Int] = []
+        var escaped = false
+        for i in 0..<ns.length {
+            let ch = ns.character(at: i)
+            if escaped {
+                escaped = false
+                continue
+            }
+            if ch == 0x5C { // '\'
+                escaped = true
+                continue
+            }
+            if ch == 0x7C { // '|'
+                pipeOffsets.append(i)
+            }
+        }
+        guard pipeOffsets.count >= 2 else { return nil }
+        var spans: [TableCellSpan] = []
+        spans.reserveCapacity(pipeOffsets.count - 1)
+        for i in 0..<(pipeOffsets.count - 1) {
+            let leftPipe = pipeOffsets[i]
+            let rightPipe = pipeOffsets[i + 1]
+            var start = leftPipe + 1
+            var end = rightPipe
+            while start < end && (ns.character(at: start) == 0x20 || ns.character(at: start) == 0x09) {
+                start += 1
+            }
+            while end > start && (ns.character(at: end - 1) == 0x20 || ns.character(at: end - 1) == 0x09) {
+                end -= 1
+            }
+            let innerRange: NSRange
+            if start == end {
+                // Empty cell: place caret right after leading space (or after left pipe if tight `||`)
+                let caretPos = (leftPipe + 1 < rightPipe && ns.character(at: leftPipe + 1) == 0x20)
+                    ? (leftPipe + 2)
+                    : (leftPipe + 1)
+                innerRange = NSRange(location: lineStartUTF16 + caretPos, length: 0)
+            } else {
+                innerRange = NSRange(location: lineStartUTF16 + start, length: end - start)
+            }
+            spans.append(TableCellSpan(inner: innerRange, outerEnd: lineStartUTF16 + rightPipe))
+        }
+        return (cells: spans, firstPipeUTF16: lineStartUTF16 + pipeOffsets[0])
+    }
+
+    private static func listMarkerWidth(of line: String, defaultIndent: Int = 2) -> Int? {
         if isThematicBreak(line) { return nil }
         let ns = line as NSString
         let len = ns.length
@@ -463,7 +787,7 @@ public enum SmartMarkdownEditor {
            i + 1 < len,
            ns.character(at: i + 1) == 0x20
         {
-            return 2
+            return max(2, defaultIndent)
         }
         if first >= 0x30 && first <= 0x39 {
             var d = i
@@ -473,7 +797,7 @@ public enum SmartMarkdownEditor {
             if d > i && d + 1 < len {
                 let punct = ns.character(at: d)
                 if (punct == 0x2E || punct == 0x29) && ns.character(at: d + 1) == 0x20 {
-                    return (d - i) + 2 // e.g. "1. " -> 3, "10. " -> 4
+                    return max(defaultIndent, (d - i) + 2)
                 }
             }
         }

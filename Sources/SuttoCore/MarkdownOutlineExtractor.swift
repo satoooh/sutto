@@ -19,14 +19,15 @@ public struct MarkdownHeadingItem: Sendable, Equatable {
 public enum MarkdownOutlineExtractor {
     public static func extractHeadings(from text: String) -> [MarkdownHeadingItem] {
         guard !text.isEmpty else { return [] }
+        let frontmatter = FrontmatterParser.extract(from: text)
         let ns = text as NSString
         let total = ns.length
         var headings: [MarkdownHeadingItem] = []
 
         var fenceChar: unichar = 0
         var fenceLen: Int = 0
-        var lineIndex = 0
-        var pos = 0
+        var lineIndex = frontmatter?.bodyStartLine ?? 0
+        var pos = frontmatter?.bodyStartUTF16 ?? 0
 
         var prevCandidateTitle: String? = nil
         var prevCandidateLine: Int = 0
@@ -63,12 +64,15 @@ public enum MarkdownOutlineExtractor {
                     if let prevTitle = prevCandidateTitle,
                        let setextLevel = matchSetextUnderline(in: ns, start: i, end: endNoNL)
                     {
-                        headings.append(MarkdownHeadingItem(
-                            level: setextLevel,
-                            title: prevTitle,
-                            lineStart: prevCandidateLine,
-                            utf16Start: prevCandidateUTF16
-                        ))
+                        let cleaned = stripFootnoteMarkers(from: prevTitle)
+                        if !cleaned.isEmpty {
+                            headings.append(MarkdownHeadingItem(
+                                level: setextLevel,
+                                title: cleaned,
+                                lineStart: prevCandidateLine,
+                                utf16Start: prevCandidateUTF16
+                            ))
+                        }
                         prevCandidateTitle = nil
                     } else if ch == 0x23 {
                         var h = i
@@ -96,10 +100,11 @@ public enum MarkdownOutlineExtractor {
                                 }
                             }
                             let rawTitle = ns.substring(with: NSRange(location: titleStart, length: max(0, titleEnd - titleStart)))
-                            if !rawTitle.isEmpty {
+                            let cleanedTitle = stripFootnoteMarkers(from: rawTitle)
+                            if !cleanedTitle.isEmpty {
                                 headings.append(MarkdownHeadingItem(
                                     level: level,
-                                    title: rawTitle,
+                                    title: cleanedTitle,
                                     lineStart: lineIndex,
                                     utf16Start: pos
                                 ))
@@ -151,6 +156,42 @@ public enum MarkdownOutlineExtractor {
             i += 1
         }
         return ch == 0x3D ? 1 : 2
+    }
+
+    private static func stripFootnoteMarkers(from title: String) -> String {
+        guard title.contains("[^") else { return title }
+        var out = ""
+        out.reserveCapacity(title.count)
+        var idx = title.startIndex
+        while idx < title.endIndex {
+            if title[idx] == "[",
+               case let next = title.index(after: idx),
+               next < title.endIndex,
+               title[next] == "^"
+            {
+                let labelStart = title.index(after: next)
+                var scan = labelStart
+                var valid = false
+                while scan < title.endIndex {
+                    let ch = title[scan]
+                    if ch == "]" {
+                        valid = (scan > labelStart)
+                        break
+                    }
+                    if ch.isWhitespace || ch == "[" {
+                        break
+                    }
+                    scan = title.index(after: scan)
+                }
+                if valid {
+                    idx = title.index(after: scan)
+                    continue
+                }
+            }
+            out.append(title[idx])
+            idx = title.index(after: idx)
+        }
+        return out.trimmingCharacters(in: .whitespaces)
     }
 
     public static func filter(_ headings: [MarkdownHeadingItem], query: String) -> [MarkdownHeadingItem] {

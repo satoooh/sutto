@@ -22,6 +22,11 @@ public enum PreviewShellHTML {
         copyCodeLabel: String = "Copy code",
         copyHeadingLabel: String = "Copy heading link",
         allowRemoteMediaLabel: String = "Load remote media",
+        emptyTaskLabel: String = "Task item",
+        footnoteBackrefLabel: String = "Back to reference",
+        frontmatterTitleLabel: String = "Frontmatter",
+        frontmatterOnePropLabel: String = "1 property",
+        frontmatterManyPropsTemplate: String = "%d properties",
         allowLocalMedia: Bool = true,
         allowRemoteMedia: Bool = false
     ) -> String {
@@ -39,6 +44,11 @@ public enum PreviewShellHTML {
         let encodedCopyLabel = jsonStringLiteral(copyCodeLabel, fallback: "\"Copy code\"")
         let encodedCopyHeadingLabel = jsonStringLiteral(copyHeadingLabel, fallback: "\"Copy heading link\"")
         let encodedAllowRemoteLabel = jsonStringLiteral(allowRemoteMediaLabel, fallback: "\"Load remote media\"")
+        let encodedEmptyTaskLabel = jsonStringLiteral(emptyTaskLabel, fallback: "\"Task item\"")
+        let encodedFootnoteBackrefLabel = jsonStringLiteral(footnoteBackrefLabel, fallback: "\"Back to reference\"")
+        let encodedFrontmatterTitle = jsonStringLiteral(frontmatterTitleLabel, fallback: "\"Frontmatter\"")
+        let encodedFrontmatterOneProp = jsonStringLiteral(frontmatterOnePropLabel, fallback: "\"1 property\"")
+        let encodedFrontmatterManyProps = jsonStringLiteral(frontmatterManyPropsTemplate, fallback: "\"%d properties\"")
         return """
         <!DOCTYPE html>
         <html lang="\(safeLang)" data-theme="\(theme)">
@@ -139,12 +149,121 @@ public enum PreviewShellHTML {
             -webkit-user-select: text;
         }
         #sutto-root {
-            max-width: 40em;
+            max-width: calc(var(--column-max-width, 680px) * var(--font-scale, 1));
             margin: 0 auto;
             padding: var(--header-inset) 32px 96px 32px;
             text-align: left;
             overflow-wrap: break-word;
             word-break: normal;
+        }
+        /* YAML Frontmatter disclosure card */
+        .sutto-frontmatter {
+            margin: 0 0 20px 0;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: var(--surface);
+            font-size: 0.867em;
+            line-height: 1.5;
+        }
+        .sutto-frontmatter-summary {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 8px 12px;
+            cursor: pointer;
+            color: var(--fg);
+            font-weight: 500;
+            list-style: none;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        .sutto-frontmatter-summary::-webkit-details-marker { display: none; }
+        .sutto-frontmatter-summary::before {
+            content: "▸";
+            font-size: 0.9em;
+            color: var(--muted);
+            margin-right: 4px;
+            transition: transform 140ms var(--ease-out);
+        }
+        .sutto-frontmatter[open] > .sutto-frontmatter-summary::before {
+            transform: rotate(90deg);
+        }
+        .sutto-frontmatter-title {
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .sutto-frontmatter-count {
+            font-size: 0.9em;
+            color: var(--muted);
+            font-variant-numeric: tabular-nums;
+        }
+        .sutto-frontmatter-grid {
+            display: grid;
+            grid-template-columns: minmax(90px, auto) 1fr;
+            gap: 4px 16px;
+            margin: 0;
+            padding: 8px 12px 10px 12px;
+            border-top: 1px solid var(--border);
+        }
+        .sutto-frontmatter-grid dt {
+            color: var(--muted);
+            font-weight: 500;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 0.92em;
+        }
+        .sutto-frontmatter-grid dd {
+            margin: 0;
+            color: var(--fg);
+            overflow-wrap: anywhere;
+        }
+        /* GFM Footnotes */
+        .sutto-footnote-ref {
+            font-size: 0.78em;
+            line-height: 1;
+            vertical-align: super;
+            scroll-margin-top: var(--header-inset);
+            transition: background-color 700ms var(--ease-out);
+            border-radius: 3px;
+        }
+        .sutto-footnote-ref a {
+            padding: 0 2px;
+            text-decoration: none;
+            font-variant-numeric: tabular-nums;
+        }
+        .sutto-footnotes {
+            margin-top: 32px;
+            font-size: 0.867em;
+            color: var(--muted);
+        }
+        .sutto-footnotes > hr {
+            margin: 0 0 16px 0;
+        }
+        .sutto-footnotes > ol {
+            padding-left: 20px;
+            margin: 0;
+        }
+        .sutto-footnote-item {
+            margin: 6px 0;
+            scroll-margin-top: var(--header-inset);
+            border-radius: 4px;
+            transition: background-color 700ms var(--ease-out);
+        }
+        .sutto-footnote-item p {
+            display: inline;
+            margin: 0;
+        }
+        .sutto-footnote-backref {
+            text-decoration: none;
+            margin-left: 4px;
+            font-size: 0.95em;
+            color: var(--muted);
+        }
+        .sutto-footnote-backref:hover {
+            color: var(--link);
         }
         .sutto-block > :first-child { margin-top: 0; }
         .sutto-block > :last-child { margin-bottom: 0; }
@@ -717,6 +836,26 @@ public enum PreviewShellHTML {
             const COPY_LABEL = \(encodedCopyLabel);
             const COPY_HEADING_LABEL = \(encodedCopyHeadingLabel);
             const ALLOW_REMOTE_LABEL = \(encodedAllowRemoteLabel);
+            const EMPTY_TASK_LABEL = \(encodedEmptyTaskLabel);
+            const FOOTNOTE_BACKREF_LABEL = \(encodedFootnoteBackrefLabel);
+            const FRONTMATTER_TITLE_LABEL = \(encodedFrontmatterTitle);
+            const FRONTMATTER_ONE_PROP_LABEL = \(encodedFrontmatterOneProp);
+            const FRONTMATTER_MANY_PROPS_TEMPLATE = \(encodedFrontmatterManyProps);
+            let isDocumentReadOnly = false;
+            const printAutoOpenedDetails = [];
+            window.addEventListener('beforeprint', function() {
+                printAutoOpenedDetails.length = 0;
+                root.querySelectorAll('details.sutto-frontmatter:not([open])').forEach(d => {
+                    d.open = true;
+                    printAutoOpenedDetails.push(d);
+                });
+            });
+            window.addEventListener('afterprint', function() {
+                while (printAutoOpenedDetails.length > 0) {
+                    const d = printAutoOpenedDetails.pop();
+                    if (d && d.isConnected) d.open = false;
+                }
+            });
             const COPY_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>';
             const CHECK_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.25 8.5 6.5 11.75 12.75 4.5"/></svg>';
             const LINK_SVG = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.75 9.25 9.25 6.75"/><path d="M9 10.75 7.5 12.25a2.5 2.5 0 0 1-3.54-3.54L5.46 7.21"/><path d="M7 5.25 8.5 3.75a2.5 2.5 0 0 1 3.54 3.54l-1.5 1.5"/></svg>';
@@ -886,13 +1025,28 @@ public enum PreviewShellHTML {
 
                 const taskBoxes = el.querySelectorAll('li.task-list-item > input[type="checkbox"]');
                 taskBoxes.forEach((cb) => {
-                    if (cb.dataset.suttoTaskBound === 'true') return;
+                    if (cb.dataset.suttoTaskBound === 'true') {
+                        cb.disabled = isDocumentReadOnly;
+                        return;
+                    }
                     cb.dataset.suttoTaskBound = 'true';
+                    const li = cb.parentElement;
+                    let resolvedLabel = '';
+                    if (li) {
+                        const clone = li.cloneNode(true);
+                        clone.querySelectorAll('ul, ol, input').forEach(n => n.remove());
+                        resolvedLabel = (clone.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 120);
+                    }
+                    cb.setAttribute('aria-label', resolvedLabel || EMPTY_TASK_LABEL);
                     const relUTF16 = parseInt(cb.dataset.taskRelUtf16 || '-1', 10);
                     if (Number.isNaN(relUTF16) || relUTF16 < 0) return;
-                    cb.removeAttribute('disabled');
+                    cb.disabled = isDocumentReadOnly;
                     cb.addEventListener('change', function(ev) {
                         ev.stopPropagation();
+                        if (isDocumentReadOnly) {
+                            cb.checked = !cb.checked;
+                            return;
+                        }
                         const blockEl = cb.closest('.sutto-block');
                         if (!blockEl || blockEl.parentNode !== root) return;
                         const blockIndex = Array.prototype.indexOf.call(root.children, blockEl);
@@ -906,6 +1060,30 @@ public enum PreviewShellHTML {
                             checked: !!cb.checked
                         });
                     });
+                });
+
+                el.querySelectorAll('a.sutto-footnote-backref').forEach(a => {
+                    const fnId = a.dataset.fnId || '';
+                    const fnOcc = a.dataset.fnOcc || '';
+                    if (fnId) {
+                        const suffix = fnOcc ? (' ' + fnId + ' (' + fnOcc + ')') : (' ' + fnId);
+                        a.setAttribute('aria-label', FOOTNOTE_BACKREF_LABEL + suffix);
+                    }
+                });
+
+                el.querySelectorAll('details.sutto-frontmatter').forEach(d => {
+                    const hasTitle = d.dataset.fmHasTitle === 'true';
+                    const count = parseInt(d.dataset.fmCount || '0', 10);
+                    if (!hasTitle) {
+                        const titleEl = d.querySelector('.sutto-frontmatter-title');
+                        if (titleEl) titleEl.textContent = FRONTMATTER_TITLE_LABEL;
+                    }
+                    const countEl = d.querySelector('.sutto-frontmatter-count');
+                    if (countEl && count > 0) {
+                        countEl.textContent = count === 1
+                            ? FRONTMATTER_ONE_PROP_LABEL
+                            : FRONTMATTER_MANY_PROPS_TEMPLATE.replace('%d', String(count));
+                    }
                 });
             }
 
@@ -1163,6 +1341,7 @@ public enum PreviewShellHTML {
             let mermaidInitializedTheme = null;
             let mermaidRenderSeq = 0;
             let enhanceChain = Promise.resolve();
+            let enhancePending = 0;
             let taggedSvgNode = null;
 
             function mermaidConfigForTheme(currentTheme) {
@@ -1276,7 +1455,13 @@ public enum PreviewShellHTML {
             }
 
             function enqueueEnhancement(nodes, opts) {
-                enhanceChain = enhanceChain.then(() => enhanceExtensions(nodes, opts)).catch(() => {});
+                enhancePending += 1;
+                enhanceChain = enhanceChain
+                    .then(() => enhanceExtensions(nodes, opts))
+                    .catch(() => {})
+                    .finally(() => {
+                        enhancePending = Math.max(0, enhancePending - 1);
+                    });
                 return enhanceChain;
             }
 
@@ -1457,6 +1642,13 @@ public enum PreviewShellHTML {
                     }
                 }
                 if (scrollToCurrent) {
+                    const containerEl = currentRange.startContainer.nodeType === Node.ELEMENT_NODE
+                        ? currentRange.startContainer
+                        : currentRange.startContainer.parentElement;
+                    const closedDetails = containerEl && containerEl.closest ? containerEl.closest('details.sutto-frontmatter:not([open])') : null;
+                    if (closedDetails) {
+                        closedDetails.open = true;
+                    }
                     const rect = currentRange.getBoundingClientRect();
                     if (rect && (rect.top < headerInset + 16 || rect.bottom > window.innerHeight - 24)) {
                         const targetY = Math.max(0, window.scrollY + rect.top - Math.max(headerInset + 40, window.innerHeight * 0.35));
@@ -1466,8 +1658,10 @@ public enum PreviewShellHTML {
                         }
                     }
                 }
-                return { current: activeFindIndex + 1, total: total };
+                return { current: activeFindIndex + 1, total: total, capped: activeFindCapped };
             }
+
+            let activeFindCapped = false;
 
             function locateTextOffset(segments, offset) {
                 let lo = 0, hi = segments.length - 1;
@@ -1487,19 +1681,20 @@ public enum PreviewShellHTML {
 
             function recomputeFind(query, scrollToCurrent) {
                 activeFindQuery = String(query || '');
+                activeFindCapped = false;
                 clearFindHighlights();
                 if (!activeFindQuery) {
-                    return { current: 0, total: 0 };
+                    return { current: 0, total: 0, capped: false };
                 }
                 let regex;
                 try {
                     regex = new RegExp(escapeFindRegExp(activeFindQuery), 'giu');
                 } catch (_) {
-                    return { current: 0, total: 0 };
+                    return { current: 0, total: 0, capped: false };
                 }
                 const MAX_MATCHES = 5000;
                 const blocks = root.children;
-                for (let b = 0; b < blocks.length && findRanges.length < MAX_MATCHES; b++) {
+                for (let b = 0; b < blocks.length && !activeFindCapped; b++) {
                     const block = blocks[b];
                     const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT, {
                         acceptNode: function(node) {
@@ -1520,10 +1715,14 @@ public enum PreviewShellHTML {
                     if (!concat) continue;
                     regex.lastIndex = 0;
                     let m;
-                    while ((m = regex.exec(concat)) !== null && findRanges.length < MAX_MATCHES) {
+                    while ((m = regex.exec(concat)) !== null) {
                         if (m[0].length === 0) {
                             regex.lastIndex += 1;
                             continue;
+                        }
+                        if (findRanges.length >= MAX_MATCHES) {
+                            activeFindCapped = true;
+                            break;
                         }
                         const startLoc = locateTextOffset(segments, m.index);
                         const endLoc = locateTextOffset(segments, m.index + m[0].length);
@@ -1614,7 +1813,7 @@ public enum PreviewShellHTML {
                                 activeFindIndex = Math.min(prevIdx, findRanges.length - 1);
                                 counts = paintFindHighlights(false);
                             }
-                            post({ type: 'findCountUpdated', current: counts.current, total: counts.total });
+                            post({ type: 'findCountUpdated', current: counts.current, total: counts.total, capped: !!counts.capped });
                         } catch (_) {}
                     }
 
@@ -1636,12 +1835,16 @@ public enum PreviewShellHTML {
                 },
                 scrollToFragment: function(fragmentId) {
                     if (!fragmentId || fragmentId === 'sutto-root') return false;
-                    const isHeading = el => el && root.contains(el) && /^H[1-6]$/.test(el.tagName);
+                    const isAllowedAnchor = el => el && root.contains(el) && (
+                        /^H[1-6]$/.test(el.tagName)
+                        || el.classList.contains('sutto-footnote-item')
+                        || el.classList.contains('sutto-footnote-ref')
+                    );
                     let el = document.getElementById(fragmentId);
-                    if (!isHeading(el)) {
+                    if (!isAllowedAnchor(el)) {
                         el = document.getElementById(String(fragmentId).toLowerCase());
                     }
-                    if (!isHeading(el)) return false;
+                    if (!isAllowedAnchor(el)) return false;
                     const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
                     el.scrollIntoView({ behavior: reduceMotion ? 'instant' : 'smooth', block: 'start' });
                     el.classList.add('sutto-anchor-flash');
@@ -1667,6 +1870,23 @@ public enum PreviewShellHTML {
                     headerInset = clamped;
                     document.documentElement.style.setProperty('--header-inset', clamped + 'px');
                 },
+                setColumnWidth: function(px) {
+                    const clamped = Math.max(480, Math.min(1100, Math.round(Number(px) || 680)));
+                    document.documentElement.style.setProperty('--column-max-width', clamped + 'px');
+                },
+                setReadOnly: function(flag) {
+                    isDocumentReadOnly = !!flag;
+                    root.querySelectorAll('li.task-list-item > input[type="checkbox"]').forEach(cb => {
+                        cb.disabled = isDocumentReadOnly;
+                    });
+                },
+                isExtensionsIdle: function() {
+                    return {
+                        idle: enhancePending === 0,
+                        pending: enhancePending,
+                        generation: currentGeneration
+                    };
+                },
                 syncCheckbox: function(blockIndex, relUTF16, checked) {
                     const blockEl = root.children[blockIndex];
                     if (!blockEl) return;
@@ -1680,15 +1900,16 @@ public enum PreviewShellHTML {
                 },
                 findStep: function(delta) {
                     if (!activeFindQuery || findRanges.length === 0) {
-                        return { current: 0, total: 0 };
+                        return { current: 0, total: 0, capped: false };
                     }
                     activeFindIndex = (activeFindIndex + delta + findRanges.length) % findRanges.length;
                     return paintFindHighlights(true);
                 },
                 clearFind: function() {
                     activeFindQuery = '';
+                    activeFindCapped = false;
                     clearFindHighlights();
-                    return { current: 0, total: 0 };
+                    return { current: 0, total: 0, capped: false };
                 },
                 getTopVisibleBlockIndex: function() {
                     return findTopVisibleBlockIndex();

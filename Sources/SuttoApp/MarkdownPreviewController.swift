@@ -373,7 +373,7 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
     public var onMermaidWatchdogTriggered: ((String) -> Void)?
     public var onToggleTask: ((UInt64, Int, String, Int, Bool) -> Void)?
     public var onJumpToBlock: ((UInt64, Int) -> Void)?
-    public var onFindCountUpdated: ((Int, Int) -> Void)?
+    public var onFindCountUpdated: ((Int, Int, Bool) -> Void)?
     public var onOpenRelativeMarkdown: ((MediaAttachmentPolicy.ResolvedRelativeMarkdownLink) -> Void)?
 
     public private(set) var webView: WKWebView?
@@ -399,6 +399,8 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
     private var currentThemeIsDark: Bool = false
     private var currentAccentHex: String = "#007aff"
     private var currentHeaderInset: CGFloat = 64.0
+    private var currentColumnMaxPx: Int = AppPreferences.defaults.editorLineWidth.previewColumnMaxPx
+    private var currentReadOnly: Bool = false
     private var currentSettings: ExtensionSettings = .defaults
     private var cachedTopBlockIndex: Int = 0
     private var isMarkedHidden = false
@@ -585,6 +587,11 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         let copyLabel = L10n.tr("preview.copyCode", fallback: "Copy code")
         let copyHeadingLabel = L10n.tr("preview.copyHeadingLink", fallback: "Copy heading link")
         let allowRemoteLabel = L10n.tr("preview.allowRemoteMediaOnce", fallback: "Load remote media")
+        let emptyTaskLabel = L10n.tr("preview.taskItemFallback", fallback: "Task item")
+        let footnoteBackrefLabel = L10n.tr("preview.footnoteBackref", fallback: "Back to reference")
+        let frontmatterTitleLabel = L10n.tr("preview.frontmatter.title", fallback: "Frontmatter")
+        let frontmatterOnePropLabel = L10n.tr("preview.frontmatter.oneProperty", fallback: "1 property")
+        let frontmatterManyPropsTemplate = L10n.tr("preview.frontmatter.manyProperties", fallback: "%d properties")
         let shellHTML = PreviewShellHTML.makeShell(
             nonce: nonce,
             isDark: isDark,
@@ -595,6 +602,11 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
             copyCodeLabel: copyLabel,
             copyHeadingLabel: copyHeadingLabel,
             allowRemoteMediaLabel: allowRemoteLabel,
+            emptyTaskLabel: emptyTaskLabel,
+            footnoteBackrefLabel: footnoteBackrefLabel,
+            frontmatterTitleLabel: frontmatterTitleLabel,
+            frontmatterOnePropLabel: frontmatterOnePropLabel,
+            frontmatterManyPropsTemplate: frontmatterManyPropsTemplate,
             allowLocalMedia: true,
             allowRemoteMedia: effectiveRemoteMediaEnabled
         )
@@ -719,6 +731,19 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         wv.evaluateJavaScript("window.__sutto && window.__sutto.setHeaderInset(\(Int(clamped)));", completionHandler: nil)
     }
 
+    public func updateColumnWidth(maxPx: Int) {
+        let clamped = max(480, min(1100, maxPx))
+        currentColumnMaxPx = clamped
+        guard isWebViewReady, let wv = webView else { return }
+        wv.evaluateJavaScript("window.__sutto && window.__sutto.setColumnWidth(\(clamped));", completionHandler: nil)
+    }
+
+    public func setReadOnly(_ readOnly: Bool) {
+        currentReadOnly = readOnly
+        guard isWebViewReady, let wv = webView else { return }
+        wv.evaluateJavaScript("window.__sutto && window.__sutto.setReadOnly(\(readOnly ? "true" : "false"));", completionHandler: nil)
+    }
+
     public func syncCheckbox(blockIndex: Int, relUTF16: Int, checked: Bool) {
         guard isWebViewReady, let wv = webView else { return }
         wv.evaluateJavaScript(
@@ -727,48 +752,52 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         )
     }
 
-    public func findInPreview(query: String, completion: @escaping @MainActor (Int, Int) -> Void) {
+    public func findInPreview(query: String, completion: @escaping @MainActor (Int, Int, Bool) -> Void) {
         guard isWebViewReady, let wv = webView else {
-            completion(0, 0)
+            completion(0, 0, false)
             return
         }
         wv.callAsyncJavaScript(
-            "return window.__sutto ? window.__sutto.find(q) : { current: 0, total: 0 };",
+            "return window.__sutto ? window.__sutto.find(q) : { current: 0, total: 0, capped: false };",
             arguments: ["q": query],
             in: nil,
             in: .page
         ) { result in
             var cur = 0
             var total = 0
+            var capped = false
             if case .success(let val) = result, let dict = val as? [String: Any] {
                 cur = (dict["current"] as? NSNumber)?.intValue ?? 0
                 total = (dict["total"] as? NSNumber)?.intValue ?? 0
+                capped = (dict["capped"] as? NSNumber)?.boolValue ?? false
             }
             Task { @MainActor in
-                completion(cur, total)
+                completion(cur, total, capped)
             }
         }
     }
 
-    public func stepFindInPreview(delta: Int, completion: @escaping @MainActor (Int, Int) -> Void) {
+    public func stepFindInPreview(delta: Int, completion: @escaping @MainActor (Int, Int, Bool) -> Void) {
         guard isWebViewReady, let wv = webView else {
-            completion(0, 0)
+            completion(0, 0, false)
             return
         }
         wv.callAsyncJavaScript(
-            "return window.__sutto ? window.__sutto.findStep(d) : { current: 0, total: 0 };",
+            "return window.__sutto ? window.__sutto.findStep(d) : { current: 0, total: 0, capped: false };",
             arguments: ["d": delta],
             in: nil,
             in: .page
         ) { result in
             var cur = 0
             var total = 0
+            var capped = false
             if case .success(let val) = result, let dict = val as? [String: Any] {
                 cur = (dict["current"] as? NSNumber)?.intValue ?? 0
                 total = (dict["total"] as? NSNumber)?.intValue ?? 0
+                capped = (dict["capped"] as? NSNumber)?.boolValue ?? false
             }
             Task { @MainActor in
-                completion(cur, total)
+                completion(cur, total, capped)
             }
         }
     }
@@ -887,6 +916,8 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
             updateAppearance(isDark: currentThemeIsDark, accentHex: currentAccentHex)
             updateZoom(scale: currentZoomScale)
             updateHeaderInset(currentHeaderInset)
+            updateColumnWidth(maxPx: currentColumnMaxPx)
+            setReadOnly(currentReadOnly)
             onScrollOffsetChanged?(0)
             if let pending = queuedOutput {
                 queuedOutput = nil
@@ -945,7 +976,8 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
             if let cur = (body["current"] as? NSNumber)?.intValue,
                let total = (body["total"] as? NSNumber)?.intValue
             {
-                onFindCountUpdated?(cur, total)
+                let capped = (body["capped"] as? NSNumber)?.boolValue ?? false
+                onFindCountUpdated?(cur, total, capped)
             }
         case "allowRemoteMediaOnce":
             enableRemoteMediaForCurrentDocument()

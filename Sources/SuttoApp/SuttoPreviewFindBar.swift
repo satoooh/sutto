@@ -176,7 +176,7 @@ final class SuttoPreviewFindBar: NSView, NSTextFieldDelegate {
         }
     }
 
-    func updateMatchCount(current: Int, total: Int) {
+    func updateMatchCount(current: Int, total: Int, capped: Bool = false) {
         guard !searchField.stringValue.isEmpty else {
             countLabel.stringValue = ""
             prevButton.isEnabled = false
@@ -188,7 +188,7 @@ final class SuttoPreviewFindBar: NSView, NSTextFieldDelegate {
             prevButton.isEnabled = false
             nextButton.isEnabled = false
         } else {
-            countLabel.stringValue = "\(current)/\(total)"
+            countLabel.stringValue = capped ? "\(current)/\(total)+" : "\(current)/\(total)"
             prevButton.isEnabled = true
             nextButton.isEnabled = true
         }

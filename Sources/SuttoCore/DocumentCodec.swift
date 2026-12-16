@@ -297,8 +297,79 @@ public struct FileFingerprint: Codable, Sendable, Equatable {
     }
 }
 
+public enum FallbackTextEncoding: String, CaseIterable, Sendable, Equatable {
+    case shiftJIS = "Shift_JIS"
+    case eucJP = "EUC-JP"
+    case utf16LE = "UTF-16 LE"
+    case utf16BE = "UTF-16 BE"
+    case isoLatin1 = "ISO-8859-1"
+
+    public var displayName: String { rawValue }
+
+    public var stringEncoding: String.Encoding {
+        switch self {
+        case .shiftJIS: return .shiftJIS
+        case .eucJP: return .japaneseEUC
+        case .utf16LE: return .utf16LittleEndian
+        case .utf16BE: return .utf16BigEndian
+        case .isoLatin1: return .isoLatin1
+        }
+    }
+}
+
 public enum DocumentCodec {
     private static let utf8BOM: [UInt8] = [0xEF, 0xBB, 0xBF]
+
+    /// Decodes a non-UTF-8 file explicitly for **read-only inspection** using the user-selected legacy encoding.
+    /// Never modifies original bytes; strips matching UTF-16 BOM and normalizes line endings for display.
+    public static func decodeFallback(_ rawData: Data, encoding: FallbackTextEncoding) -> String? {
+        var payload = rawData
+        switch encoding {
+        case .utf16LE:
+            if payload.count >= 2 {
+                let i0 = payload.startIndex
+                let i1 = payload.index(after: i0)
+                if payload[i0] == 0xFF && payload[i1] == 0xFE {
+                    payload = payload.dropFirst(2)
+                }
+            }
+            if payload.count % 2 != 0 { return nil }
+        case .utf16BE:
+            if payload.count >= 2 {
+                let i0 = payload.startIndex
+                let i1 = payload.index(after: i0)
+                if payload[i0] == 0xFE && payload[i1] == 0xFF {
+                    payload = payload.dropFirst(2)
+                }
+            }
+            if payload.count % 2 != 0 { return nil }
+        case .shiftJIS, .eucJP, .isoLatin1:
+            break
+        }
+        guard let decoded = String(data: payload, encoding: encoding.stringEncoding) else {
+            return nil
+        }
+        return normalizeToLF(decoded)
+    }
+
+    /// Suggests the most plausible starting encoding in the read-only picker:
+    /// honors UTF-16 BOMs first, then picks the first legacy encoding that actually decodes cleanly
+    /// so non-Japanese (e.g. ISO-8859-1) files never fail on the default choice.
+    /// Still requires explicit user confirmation before displaying.
+    public static func suggestedFallbackEncoding(for rawData: Data) -> FallbackTextEncoding {
+        if rawData.count >= 2 {
+            let i0 = rawData.startIndex
+            let i1 = rawData.index(after: i0)
+            if rawData[i0] == 0xFF && rawData[i1] == 0xFE { return .utf16LE }
+            if rawData[i0] == 0xFE && rawData[i1] == 0xFF { return .utf16BE }
+        }
+        for candidate: FallbackTextEncoding in [.shiftJIS, .eucJP, .isoLatin1] {
+            if decodeFallback(rawData, encoding: candidate) != nil {
+                return candidate
+            }
+        }
+        return .isoLatin1
+    }
 
     public static func decode(_ rawData: Data) throws -> DecodedDocument {
         let hasBOM: Bool

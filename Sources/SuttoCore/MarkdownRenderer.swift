@@ -12,6 +12,8 @@ public enum BlockKind: UInt32, Sendable, Equatable, Codable {
     case alert = 7
     case math = 8
     case other = 9
+    case footnoteSection = 10
+    case frontmatter = 11
 
     init(cKind: SuttoBlockKind) {
         self = BlockKind(rawValue: cKind.rawValue) ?? .other
@@ -95,6 +97,39 @@ public enum MarkdownRenderer {
             return .empty
         }
 
+        let frontmatter = FrontmatterParser.extract(from: markdown)
+        let parseInput = frontmatter?.bodyMarkdown ?? markdown
+        let byteOffset = frontmatter?.bodyStartByte ?? 0
+        let utf16Offset = frontmatter?.bodyStartUTF16 ?? 0
+        let lineOffset = frontmatter?.bodyStartLine ?? 0
+
+        var prefixBlocks: [RenderedBlock] = []
+        if let fm = frontmatter {
+            let fmHTML = FrontmatterParser.renderHTML(for: fm)
+            let fmHash = fnv1aHash(kind: BlockKind.frontmatter.rawValue, html: fmHTML)
+            prefixBlocks.append(
+                RenderedBlock(
+                    kind: .frontmatter,
+                    srcByteStart: 0,
+                    srcByteEnd: fm.bodyStartByte,
+                    lineStart: 0,
+                    lineEnd: max(0, fm.bodyStartLine - 1),
+                    utf16Start: 0,
+                    utf16End: fm.bodyStartUTF16,
+                    contentHash: fmHash,
+                    hasMath: false,
+                    hasMermaid: false,
+                    hasAlert: false,
+                    hasMedia: false,
+                    html: fmHTML
+                )
+            )
+        }
+
+        if parseInput.isEmpty {
+            return RenderedDocument(blocks: prefixBlocks, hasMath: false, hasMermaid: false, hasAlerts: false, didFail: false)
+        }
+
         var flags: UInt32 = 0
         if settings.githubAlertsEnabled {
             flags |= SUTTO_OPT_GITHUB_ALERTS.rawValue
@@ -106,9 +141,11 @@ public enum MarkdownRenderer {
             flags |= SUTTO_OPT_MERMAID.rawValue
         }
 
-        var utf8 = markdown
+        var utf8 = parseInput
         return utf8.withUTF8 { buffer -> RenderedDocument in
-            guard let base = buffer.baseAddress else { return .empty }
+            guard let base = buffer.baseAddress else {
+                return RenderedDocument(blocks: prefixBlocks, hasMath: false, hasMermaid: false, hasAlerts: false, didFail: false)
+            }
             let rawPtr = UnsafeRawPointer(base).assumingMemoryBound(to: CChar.self)
             var cResult = sutto_md4c_render(rawPtr, buffer.count, flags)
             defer { sutto_md4c_free(&cResult) }
@@ -117,11 +154,11 @@ public enum MarkdownRenderer {
                 return .failed
             }
             guard cResult.block_count > 0, let cBlocks = cResult.blocks else {
-                return .empty
+                return RenderedDocument(blocks: prefixBlocks, hasMath: false, hasMermaid: false, hasAlerts: false, didFail: false)
             }
 
-            var blocks: [RenderedBlock] = []
-            blocks.reserveCapacity(cResult.block_count)
+            var blocks: [RenderedBlock] = prefixBlocks
+            blocks.reserveCapacity(prefixBlocks.count + cResult.block_count)
 
             for i in 0..<cResult.block_count {
                 let b = cBlocks[i]
@@ -138,12 +175,12 @@ public enum MarkdownRenderer {
                 blocks.append(
                     RenderedBlock(
                         kind: BlockKind(cKind: b.kind),
-                        srcByteStart: Int(b.src_byte_start),
-                        srcByteEnd: Int(b.src_byte_end),
-                        lineStart: Int(b.line_start),
-                        lineEnd: Int(b.line_end),
-                        utf16Start: Int(b.utf16_start),
-                        utf16End: Int(b.utf16_end),
+                        srcByteStart: Int(b.src_byte_start) + byteOffset,
+                        srcByteEnd: Int(b.src_byte_end) + byteOffset,
+                        lineStart: Int(b.line_start) + lineOffset,
+                        lineEnd: Int(b.line_end) + lineOffset,
+                        utf16Start: Int(b.utf16_start) + utf16Offset,
+                        utf16End: Int(b.utf16_end) + utf16Offset,
                         contentHash: b.content_hash,
                         hasMath: (b.flags & SUTTO_BLOCK_FLAG_HAS_MATH.rawValue) != 0,
                         hasMermaid: (b.flags & SUTTO_BLOCK_FLAG_HAS_MERMAID.rawValue) != 0,
@@ -162,6 +199,17 @@ public enum MarkdownRenderer {
                 didFail: false
             )
         }
+    }
+
+    private static func fnv1aHash(kind: UInt32, html: String) -> UInt64 {
+        var h: UInt64 = 14695981039346656037
+        h ^= UInt64(kind)
+        h &*= 1099511628211
+        for byte in html.utf8 {
+            h ^= UInt64(byte)
+            h &*= 1099511628211
+        }
+        return h
     }
 
     public struct RenderedHeadingTarget: Sendable, Equatable {

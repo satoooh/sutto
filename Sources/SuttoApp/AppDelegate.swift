@@ -945,6 +945,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         splitItem.image = Self.menuSymbol("rectangle.split.2x1")
         let asMarkdownItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.previewAsMarkdown", fallback: "Preview as Markdown"), action: #selector(SuttoWindowController.togglePreviewAsMarkdown(_:)), keyEquivalent: "")
         asMarkdownItem.image = Self.menuSymbol("text.badge.checkmark")
+        let wrapLinesItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.wrapLines", fallback: "Wrap Lines"), action: #selector(SuttoWindowController.toggleWrapLines(_:)), keyEquivalent: "")
+        wrapLinesItem.image = Self.menuSymbol("arrow.turn.down.left")
         let outlineItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.quickOutline", fallback: "Jump to Heading…"), action: #selector(SuttoWindowController.showQuickOutline(_:)), keyEquivalent: "O")
         outlineItem.keyEquivalentModifierMask = [.command, .shift]
         outlineItem.image = Self.menuSymbol("list.bullet.indent")

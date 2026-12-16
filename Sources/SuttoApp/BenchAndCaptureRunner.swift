@@ -774,22 +774,22 @@ enum BenchAndCaptureRunner {
                 if findReadyOK { break }
             }
             let (f1Cur, f1Total) = await withCheckedContinuation { cont in
-                wc.markdownPreview.findInPreview(query: "Alpha target") { cur, total in
+                wc.markdownPreview.findInPreview(query: "Alpha target") { cur, total, _ in
                     cont.resume(returning: (cur, total))
                 }
             }
             let (f2Cur, f2Total) = await withCheckedContinuation { cont in
-                wc.markdownPreview.findInPreview(query: "x") { cur, total in
+                wc.markdownPreview.findInPreview(query: "x") { cur, total, _ in
                     cont.resume(returning: (cur, total))
                 }
             }
             let (f3Cur, f3Total) = await withCheckedContinuation { cont in
-                wc.markdownPreview.findInPreview(query: "target") { cur, total in
+                wc.markdownPreview.findInPreview(query: "target") { cur, total, _ in
                     cont.resume(returning: (cur, total))
                 }
             }
             let (f4Cur, f4Total) = await withCheckedContinuation { cont in
-                wc.markdownPreview.stepFindInPreview(delta: 1) { cur, total in
+                wc.markdownPreview.stepFindInPreview(delta: 1) { cur, total, _ in
                     cont.resume(returning: (cur, total))
                 }
             }
@@ -936,6 +936,140 @@ enum BenchAndCaptureRunner {
             let relMdLinkOK = relMdLinkVisibleOK && relMdOpenedAndJumpedOK
             let relMdAndPerDocOK = goToLineOK && perDocRemoteOK && relMdLinkOK
 
+            // 21. v1.9.0: Footnotes + YAML Frontmatter + Task aria-label + Edit-mode KaTeX PDF parity + Non-UTF-8 read-only copy + Wrap Lines TK2
+            let v19MD = """
+            ---
+            title: Sutto v1.9.0 Spec
+            tags: [markdown, macos]
+            ---
+
+            # Overview
+
+            See footnote[^1] and equation $E = mc^2$.
+
+            ```mermaid
+            graph TD
+              Round-->Square
+            ```
+
+            - [ ] Accessible task item
+
+            [^1]: Footnote body text.
+            """
+            // Switch to Editor-only mode and verify Edit-mode PDF export renders BOTH KaTeX and Mermaid cleanly!
+            if wc.currentDisplayMode != .editor {
+                wc.togglePreview(nil)
+                if wc.currentDisplayMode != .editor { wc.togglePreview(nil) }
+            }
+            let v19ExtStore = ExtensionSettingsStore()
+            var extV19 = v19ExtStore.load()
+            extV19.texMathEnabled = true
+            extV19.mermaidEnabled = true
+            v19ExtStore.save(extV19)
+            NotificationCenter.default.post(name: AppDelegate.extensionSettingsDidChangeNotification, object: nil)
+            wc.loadInitialText(v19MD)
+            let editModeMathPDF = await wc.generateExportPDFDataForTesting()
+            let editModeMathPDFOK: Bool = {
+                guard let data = editModeMathPDF, data.count > 2000,
+                      let pdfDoc = PDFDocument(data: data),
+                      pdfDoc.pageCount >= 1
+                else { return false }
+                let pdfText = pdfDoc.string ?? ""
+                let hasOverview = pdfText.contains("Overview")
+                let hasNoRawMermaidSource = !pdfText.contains("graph TD") && !pdfText.contains("Round-->Square")
+                let hasNoRawMathDelimiters = !pdfText.contains("$E = mc^2$")
+                return hasOverview && hasNoRawMermaidSource && hasNoRawMathDelimiters
+            }()
+
+            wc.toggleSplitView(nil)
+            var v19PreviewOK = false
+            for _ in 0..<25 {
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                v19PreviewOK = await evalJSBool(
+                    webView: wc.markdownPreview.webView,
+                    script: """
+                    (() => {
+                        const fm = document.querySelector('details.sutto-frontmatter');
+                        const fnRef = document.querySelector('#sutto-fnref-1-1 a[href="#sutto-fn-1"]');
+                        const fnItem = document.querySelector('#sutto-fn-1');
+                        const cb = document.querySelector('li.task-list-item > input[type="checkbox"]');
+                        const ariaOK = !!(cb && (cb.getAttribute('aria-label') || '').includes('Accessible task item'));
+                        const fnScrollOK = !!(window.__sutto && window.__sutto.scrollToFragment('sutto-fn-1'));
+                        return !!fm && !!fnRef && !!fnItem && ariaOK && fnScrollOK;
+                    })()
+                    """
+                ) ?? false
+                if v19PreviewOK { break }
+            }
+
+            // Wrap lines toggle preserves TextKit 2 AND genuinely enables/disables horizontal scrolling
+            wc.textView.wrapLinesEnabled = false
+            let unwrappedTK2 = wc.textView.isUsingTextKit2
+                && wc.textView.isHorizontallyResizable == true
+                && wc.textView.enclosingScrollView?.hasHorizontalScroller == true
+            wc.textView.wrapLinesEnabled = true
+            let wrapToggleOK = unwrappedTK2
+                && wc.textView.isUsingTextKit2
+                && wc.textView.isHorizontallyResizable == false
+                && wc.textView.enclosingScrollView?.hasHorizontalScroller == false
+
+            // Non-UTF-8 read-only inspection: hard-block Save, Save As, same-file copy, and symlink copy while allowing separate UTF-8 copy
+            let sjisOrigURL = tempDir.appendingPathComponent("legacy-sjis.txt")
+            let sjisLinkURL = tempDir.appendingPathComponent("legacy-sjis-link.txt")
+            let sjisBytes = "こんにちはSutto".data(using: .shiftJIS)!
+            try? sjisBytes.write(to: sjisOrigURL)
+            try? FileManager.default.removeItem(at: sjisLinkURL)
+            try? FileManager.default.createSymbolicLink(at: sjisLinkURL, withDestinationURL: sjisOrigURL)
+            let utf8CopyURL = tempDir.appendingPathComponent("legacy-sjis-utf8.txt")
+            let roDoc = SuttoDocument()
+            roDoc.makeWindowControllers()
+            let roOpened = roDoc.openReadOnlyFallbackForTesting(
+                rawData: sjisBytes,
+                encoding: .shiftJIS,
+                fileName: sjisOrigURL.lastPathComponent,
+                fileURL: sjisOrigURL
+            )
+            let roNotEditable = (roDoc.windowControllers.first as? SuttoWindowController)?.textView.isEditable == false
+            let roSaveAsBlocked: Bool = await withCheckedContinuation { cont in
+                roDoc.save(to: sjisOrigURL, ofType: "public.plain-text", for: .saveAsOperation) { err in
+                    cont.resume(returning: err != nil)
+                }
+            }
+            let roSameFileCopyBlocked: Bool = {
+                do {
+                    try roDoc.writeUTF8Copy(to: sjisOrigURL)
+                    return false
+                } catch {
+                    return true
+                }
+            }()
+            let roSymlinkCopyBlocked: Bool = {
+                do {
+                    try roDoc.writeUTF8Copy(to: sjisLinkURL)
+                    return false
+                } catch {
+                    return true
+                }
+            }()
+            // Switching to an invalid encoding (odd-byte UTF-16LE) must keep Shift_JIS active
+            roDoc.switchReadOnlyEncoding(to: .utf16LE)
+            let roInvalidSwitchReverted = roDoc.readOnlyFallbackEncoding == .shiftJIS
+            let roCopyWrote = (try? roDoc.writeUTF8Copy(to: utf8CopyURL)) != nil
+            let roCopyValid = (try? String(contentsOf: utf8CopyURL, encoding: .utf8)) == "こんにちはSutto"
+            let roOrigIntact = (try? Data(contentsOf: sjisOrigURL)) == sjisBytes
+            roDoc.close()
+            let readOnlyEncodingOK = roOpened
+                && roNotEditable
+                && roSaveAsBlocked
+                && roSameFileCopyBlocked
+                && roSymlinkCopyBlocked
+                && roInvalidSwitchReverted
+                && roCopyWrote
+                && roCopyValid
+                && roOrigIntact
+
+            let v19ChecksOK = editModeMathPDFOK && v19PreviewOK && wrapToggleOK && readOnlyEncodingOK
+
             let pass = imePreviewOK
                 && imeSaveOK
                 && imeSplitNoLeakOK
@@ -960,7 +1094,8 @@ enum BenchAndCaptureRunner {
                 && settingsUIValidOK
                 && quietCompactModeOK
                 && relMdAndPerDocOK
-            print("SUTTO_E2E_GUI ime_preview=\(imePreviewOK) ime_save=\(imeSaveOK) ime_split_no_leak=\(imeSplitNoLeakOK) ime_plain_no_leak=\(imePlainSplitNoLeakOK) first_load_zoom=\(firstLoadZoomOK) external_single_sheet=\(externalSingleSheetOK) top_scroll_y=\(String(format: "%.1f", initialPreviewScrollY ?? -1)) fragment_scroll=\(fragmentScrollOK) scroll_y=\(String(format: "%.1f", scrollY)) watchdog_recovery=\(watchdogRecoveryOK) headings_survived=\(headingsSurvived) a11y=\(a11yOK) height26=\(height26OK) kbd_focus=\(keyboardModeFocusOK) autosave=\(autosaveOK) appearance=\(appearanceSwitchOK) media_dnd_csp=\(mediaDropAndCSPOK) syntax_smart=\(syntaxAndSmartOK) task_code_hl=\(taskAndCodeHLOK) auto_reload=\(autoReloadOK) export_copy=\(exportCopyOK) pdf_export=\(pdfExportOK) preview_find=\(previewFindOK) clip_image_paste=\(clipboardImagePasteOK) settings_ui=\(settingsUIValidOK) compact_quiet_mode=\(quietCompactModeOK) gotoline=\(goToLineOK) per_doc_remote=\(perDocRemoteOK) rel_md=\(relMdLinkOK) verdict=\(pass ? "PASS" : "FAIL")")
+                && v19ChecksOK
+            print("SUTTO_E2E_GUI ime_preview=\(imePreviewOK) ime_save=\(imeSaveOK) ime_split_no_leak=\(imeSplitNoLeakOK) ime_plain_no_leak=\(imePlainSplitNoLeakOK) first_load_zoom=\(firstLoadZoomOK) external_single_sheet=\(externalSingleSheetOK) top_scroll_y=\(String(format: "%.1f", initialPreviewScrollY ?? -1)) fragment_scroll=\(fragmentScrollOK) scroll_y=\(String(format: "%.1f", scrollY)) watchdog_recovery=\(watchdogRecoveryOK) headings_survived=\(headingsSurvived) a11y=\(a11yOK) height26=\(height26OK) kbd_focus=\(keyboardModeFocusOK) autosave=\(autosaveOK) appearance=\(appearanceSwitchOK) media_dnd_csp=\(mediaDropAndCSPOK) syntax_smart=\(syntaxAndSmartOK) task_code_hl=\(taskAndCodeHLOK) auto_reload=\(autoReloadOK) export_copy=\(exportCopyOK) pdf_export=\(pdfExportOK) preview_find=\(previewFindOK) clip_image_paste=\(clipboardImagePasteOK) settings_ui=\(settingsUIValidOK) compact_quiet_mode=\(quietCompactModeOK) gotoline=\(goToLineOK) per_doc_remote=\(perDocRemoteOK) rel_md=\(relMdLinkOK) v19_pdf_parity=\(editModeMathPDFOK) v19_fm_fn_aria=\(v19PreviewOK) v19_wrap=\(wrapToggleOK) v19_ro_enc=\(readOnlyEncodingOK) verdict=\(pass ? "PASS" : "FAIL")")
             cleanupAndExit(pass ? 0 : 1)
         }
     }
