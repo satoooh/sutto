@@ -5,6 +5,7 @@ public struct BlockPatchItem: Sendable, Equatable, Codable {
     public let hasMath: Bool
     public let hasMermaid: Bool
     public let hasMedia: Bool
+    public let hasMarkmap: Bool
     public let html: String
 
     public init(block: RenderedBlock) {
@@ -12,6 +13,7 @@ public struct BlockPatchItem: Sendable, Equatable, Codable {
         self.hasMath = block.hasMath
         self.hasMermaid = block.hasMermaid
         self.hasMedia = block.hasMedia
+        self.hasMarkmap = block.hasMarkmap
         self.html = block.html
     }
 }
@@ -133,6 +135,7 @@ public enum BlockDiffer {
             && a.hasMath == b.hasMath
             && a.hasMermaid == b.hasMermaid
             && a.hasAlert == b.hasAlert
+            && a.hasMarkmap == b.hasMarkmap
             && a.html == b.html
     }
 }

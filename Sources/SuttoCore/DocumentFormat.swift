@@ -55,6 +55,11 @@ public enum PreviewInterpretation: String, Codable, Sendable, Equatable {
     case plainText
 }
 
+public enum PreviewPresentation: String, Sendable, Equatable, Codable {
+    case document
+    case mindmap
+}
+
 public enum SingleDisplayMode: String, Codable, Sendable, Equatable {
     case editor
     case preview

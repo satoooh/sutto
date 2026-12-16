@@ -7,7 +7,8 @@ public enum PreviewSecurityPolicy {
         "/katex/katex.min.css",
         "/katex/katex.min.js",
         "/mermaid/mermaid.min.js",
-        "/highlight/sutto-highlight.js"
+        "/highlight/sutto-highlight.js",
+        "/markmap/sutto-markmap.js"
     ]
 
     public static func isAllowedAssetPath(_ path: String) -> Bool {

@@ -35,6 +35,27 @@ public struct MarkdownFenceIndex: Sendable, Equatable {
         public let contentEnd: Int
         public let fenceChar: UInt16
         public let fenceCount: Int
+        public let infoLanguage: String
+
+        public var isMarkdownBodyFence: Bool {
+            infoLanguage == "markmap"
+        }
+
+        public init(
+            openerLineStart: Int,
+            contentStart: Int,
+            contentEnd: Int,
+            fenceChar: UInt16,
+            fenceCount: Int,
+            infoLanguage: String = ""
+        ) {
+            self.openerLineStart = openerLineStart
+            self.contentStart = contentStart
+            self.contentEnd = contentEnd
+            self.fenceChar = fenceChar
+            self.fenceCount = fenceCount
+            self.infoLanguage = infoLanguage
+        }
     }
 
     public let regions: [FenceRegion]
@@ -54,6 +75,7 @@ public struct MarkdownFenceIndex: Sendable, Equatable {
         var activeContentStart = -1
         var activeChar: unichar = 0
         var activeCount = 0
+        var activeInfoLanguage = ""
 
         var nextTick = text.range(of: "```", options: [], range: NSRange(location: 0, length: total)).location
         var nextTilde = text.range(of: "~~~", options: [], range: NSRange(location: 0, length: total)).location
@@ -108,7 +130,8 @@ public struct MarkdownFenceIndex: Sendable, Equatable {
                                 contentStart: activeContentStart,
                                 contentEnd: lineStart,
                                 fenceChar: activeChar,
-                                fenceCount: activeCount
+                                fenceCount: activeCount,
+                                infoLanguage: activeInfoLanguage
                             ))
                             activeOpenerStart = -1
                         }
@@ -117,6 +140,7 @@ public struct MarkdownFenceIndex: Sendable, Equatable {
                         activeContentStart = lineEndWithNL
                         activeChar = fence.char
                         activeCount = fence.count
+                        activeInfoLanguage = fence.infoLanguage
                     }
                 }
                 pos = lineEndWithNL
@@ -141,14 +165,15 @@ public struct MarkdownFenceIndex: Sendable, Equatable {
                 contentStart: activeContentStart,
                 contentEnd: total,
                 fenceChar: activeChar,
-                fenceCount: activeCount
+                fenceCount: activeCount,
+                infoLanguage: activeInfoLanguage
             ))
         }
         self.regions = found
     }
 
-    /// Returns the active fence state immediately BEFORE `utf16Offset`, or `nil` if outside a code fence.
-    public func openFence(atUTF16Offset offset: Int) -> (char: unichar, count: Int)? {
+    /// Returns the active fence region immediately BEFORE `utf16Offset`, or `nil` if outside a code fence.
+    public func openFenceRegion(atUTF16Offset offset: Int) -> FenceRegion? {
         guard !regions.isEmpty else { return nil }
         var lo = 0
         var hi = regions.count
@@ -163,13 +188,24 @@ public struct MarkdownFenceIndex: Sendable, Equatable {
         guard lo < regions.count else { return nil }
         let r = regions[lo]
         if offset >= r.contentStart && offset < r.contentEnd {
-            return (r.fenceChar, r.fenceCount)
+            return r
         }
         return nil
     }
 
+    /// Returns the active fence state immediately BEFORE `utf16Offset`, or `nil` if outside a code fence.
+    public func openFence(atUTF16Offset offset: Int) -> (char: unichar, count: Int)? {
+        guard let r = openFenceRegion(atUTF16Offset: offset) else { return nil }
+        return (r.fenceChar, r.fenceCount)
+    }
+
     public func isInsideCodeFence(atUTF16Offset offset: Int) -> Bool {
-        openFence(atUTF16Offset: offset) != nil
+        openFenceRegion(atUTF16Offset: offset) != nil
+    }
+
+    public func isInsideNonMarkdownCodeFence(atUTF16Offset offset: Int) -> Bool {
+        guard let region = openFenceRegion(atUTF16Offset: offset) else { return false }
+        return !region.isMarkdownBodyFence
     }
 }
 
@@ -202,7 +238,10 @@ public enum MarkdownSyntaxHighlighter {
         let expandedEnd = min(totalLen, min(rawLineEnd, expandedStart + maxViewportScanUTF16))
 
         let resolvedIndex = fenceIndex ?? MarkdownFenceIndex(text: text)
-        var fenceState = resolvedIndex.openFence(atUTF16Offset: expandedStart)
+        var fenceState: (char: unichar, count: Int, isMarkdownBody: Bool, nestedCode: (char: unichar, count: Int)?)? =
+            resolvedIndex.openFenceRegion(atUTF16Offset: expandedStart).map {
+                ($0.fenceChar, $0.fenceCount, $0.isMarkdownBodyFence, nil)
+            }
 
         var spans: [MarkdownHighlightSpan] = []
         spans.reserveCapacity(64)
@@ -221,17 +260,33 @@ public enum MarkdownSyntaxHighlighter {
             let contentRange = NSRange(location: pos, length: max(0, scanEnd - pos))
 
             if isFullLineStart, let fence = parseFenceLine(in: text, start: pos, end: scanEnd) {
-                if let active = fenceState {
+                if var active = fenceState {
                     spans.append(MarkdownHighlightSpan(range: contentRange, kind: .codeFence))
                     if fence.char == active.char && fence.count >= active.count && fence.isClosingOnly {
                         fenceState = nil
+                    } else if active.isMarkdownBody {
+                        if let nested = active.nestedCode {
+                            if fence.char == nested.char && fence.count >= nested.count && fence.isClosingOnly {
+                                active.nestedCode = nil
+                                fenceState = active
+                            }
+                        } else {
+                            active.nestedCode = (fence.char, fence.count)
+                            fenceState = active
+                        }
                     }
                 } else {
-                    fenceState = (fence.char, fence.count)
+                    fenceState = (fence.char, fence.count, fence.infoLanguage == "markmap", nil)
                     spans.append(MarkdownHighlightSpan(range: contentRange, kind: .codeFence))
                 }
-            } else if fenceState != nil {
-                if contentRange.length > 0 {
+            } else if let active = fenceState {
+                if active.isMarkdownBody && active.nestedCode == nil {
+                    if isFullLineStart {
+                        highlightNormalLine(in: text, range: contentRange, into: &spans)
+                    } else {
+                        highlightInlineSpans(in: text, start: contentRange.location, end: contentRange.location + contentRange.length, into: &spans)
+                    }
+                } else if contentRange.length > 0 {
                     spans.append(MarkdownHighlightSpan(range: contentRange, kind: .codeBlock))
                 }
             } else if isFullLineStart {
@@ -251,6 +306,7 @@ public enum MarkdownSyntaxHighlighter {
         let char: unichar
         let count: Int
         let isClosingOnly: Bool
+        let infoLanguage: String
     }
 
     internal static func parseFenceLine(in text: NSString, start: Int, end: Int) -> FenceMatch? {
@@ -269,18 +325,32 @@ public enum MarkdownSyntaxHighlighter {
             count += 1
         }
         guard count >= 3 else { return nil }
-        var closingOnly = true
+        while i < end && (text.character(at: i) == 0x20 || text.character(at: i) == 0x09) {
+            i += 1
+        }
+        let tokenStart = i
+        var tokenEnd = i
         while i < end {
             let c = text.character(at: i)
-            if c != 0x20 && c != 0x09 {
-                closingOnly = false
-                if ch == 0x60 && c == 0x60 {
-                    return nil
-                }
+            if ch == 0x60 && c == 0x60 {
+                return nil
+            }
+            if c == 0x20 || c == 0x09 {
+                break
+            }
+            tokenEnd = i + 1
+            i += 1
+        }
+        while i < end {
+            if ch == 0x60 && text.character(at: i) == 0x60 {
+                return nil
             }
             i += 1
         }
-        return FenceMatch(char: ch, count: count, isClosingOnly: closingOnly)
+        let infoLanguage = tokenEnd > tokenStart
+            ? text.substring(with: NSRange(location: tokenStart, length: tokenEnd - tokenStart)).lowercased()
+            : ""
+        return FenceMatch(char: ch, count: count, isClosingOnly: infoLanguage.isEmpty, infoLanguage: infoLanguage)
     }
 
     private static func findLineStart(in text: NSString, beforeOrAt offset: Int) -> Int {
