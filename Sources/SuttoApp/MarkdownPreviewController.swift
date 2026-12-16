@@ -356,6 +356,7 @@ private struct PatchEnvelope: Encodable {
     let isFullRefresh: Bool
     let texMathEnabled: Bool
     let mermaidEnabled: Bool
+    let markmapEnabled: Bool
     let loadRemoteMediaEnabled: Bool
     let blockedMermaidHashes: [String]
     let mediaMap: [String: MediaDescriptor]
@@ -373,6 +374,7 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
     public var onMermaidWatchdogTriggered: ((String) -> Void)?
     public var onToggleTask: ((UInt64, Int, String, Int, Bool) -> Void)?
     public var onJumpToBlock: ((UInt64, Int) -> Void)?
+    public var onJumpToLine: ((Int, Int) -> Void)?
     public var onFindCountUpdated: ((Int, Int, Bool) -> Void)?
     public var onOpenRelativeMarkdown: ((MediaAttachmentPolicy.ResolvedRelativeMarkdownLink) -> Void)?
 
@@ -402,6 +404,8 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
     private var currentColumnMaxPx: Int = AppPreferences.defaults.editorLineWidth.previewColumnMaxPx
     private var currentReadOnly: Bool = false
     private var currentSettings: ExtensionSettings = .defaults
+    private var currentPresentation: PreviewPresentation = .document
+    private var currentMindMapTreeJSON: String?
     private var cachedTopBlockIndex: Int = 0
     private var isMarkedHidden = false
     private var isVisible = false
@@ -592,6 +596,12 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         let frontmatterTitleLabel = L10n.tr("preview.frontmatter.title", fallback: "Frontmatter")
         let frontmatterOnePropLabel = L10n.tr("preview.frontmatter.oneProperty", fallback: "1 property")
         let frontmatterManyPropsTemplate = L10n.tr("preview.frontmatter.manyProperties", fallback: "%d properties")
+        let markmapFitLabel = L10n.tr("markmap.hud.fit", fallback: "Fit to view")
+        let markmapZoomInLabel = L10n.tr("markmap.hud.zoomIn", fallback: "Zoom in")
+        let markmapZoomOutLabel = L10n.tr("markmap.hud.zoomOut", fallback: "Zoom out")
+        let markmapExpandAllLabel = L10n.tr("markmap.hud.expandAll", fallback: "Expand all")
+        let markmapCollapseAllLabel = L10n.tr("markmap.hud.collapseAll", fallback: "Collapse all")
+        let markmapToggleLayoutLabel = L10n.tr("markmap.hud.toggleLayout", fallback: "Switch layout")
         let shellHTML = PreviewShellHTML.makeShell(
             nonce: nonce,
             isDark: isDark,
@@ -607,6 +617,12 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
             frontmatterTitleLabel: frontmatterTitleLabel,
             frontmatterOnePropLabel: frontmatterOnePropLabel,
             frontmatterManyPropsTemplate: frontmatterManyPropsTemplate,
+            markmapFitLabel: markmapFitLabel,
+            markmapZoomInLabel: markmapZoomInLabel,
+            markmapZoomOutLabel: markmapZoomOutLabel,
+            markmapExpandAllLabel: markmapExpandAllLabel,
+            markmapCollapseAllLabel: markmapCollapseAllLabel,
+            markmapToggleLayoutLabel: markmapToggleLayoutLabel,
             allowLocalMedia: true,
             allowRemoteMedia: effectiveRemoteMediaEnabled
         )
@@ -744,6 +760,68 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         wv.evaluateJavaScript("window.__sutto && window.__sutto.setReadOnly(\(readOnly ? "true" : "false"));", completionHandler: nil)
     }
 
+    public func setMindMapMode(active: Bool, treeJSON: String?, completion: (@MainActor () -> Void)? = nil) {
+        currentPresentation = active ? .mindmap : .document
+        currentMindMapTreeJSON = active ? treeJSON : nil
+        guard isWebViewReady, let wv = webView else {
+            completion?()
+            return
+        }
+        wv.callAsyncJavaScript(
+            "return window.__sutto ? window.__sutto.setMindMapMode(active, treeJSON) : null;",
+            arguments: ["active": active, "treeJSON": treeJSON ?? ""],
+            in: nil,
+            in: .page
+        ) { _ in
+            Task { @MainActor in
+                completion?()
+            }
+        }
+    }
+
+    public func prepareForPrint() async {
+        guard isWebViewReady, let wv = webView else { return }
+        await Self.prepareForPrint(in: wv)
+    }
+
+    public func restoreAfterPrint() async {
+        guard isWebViewReady, let wv = webView else { return }
+        await Self.restoreAfterPrint(in: wv)
+    }
+
+    public static func prepareForPrint(in webView: WKWebView) async {
+        await withCheckedContinuation { cont in
+            webView.evaluateJavaScript("window.__sutto && window.__sutto.prepareForPrint();") { _, _ in
+                cont.resume()
+            }
+        }
+    }
+
+    public static func restoreAfterPrint(in webView: WKWebView) async {
+        await withCheckedContinuation { cont in
+            webView.evaluateJavaScript("window.__sutto && window.__sutto.restoreAfterPrint();") { _, _ in
+                cont.resume()
+            }
+        }
+    }
+
+    public static func getMindMapBounds(in webView: WKWebView) async -> (width: Double, height: Double)? {
+        await withCheckedContinuation { cont in
+            webView.evaluateJavaScript("window.__sutto ? window.__sutto.getMindMapBounds() : null;") { val, err in
+                guard err == nil,
+                      let dict = val as? [String: Any],
+                      let w = (dict["width"] as? NSNumber)?.doubleValue,
+                      let h = (dict["height"] as? NSNumber)?.doubleValue,
+                      w > 0, h > 0
+                else {
+                    cont.resume(returning: nil)
+                    return
+                }
+                cont.resume(returning: (w, h))
+            }
+        }
+    }
+
     public func syncCheckbox(blockIndex: Int, relUTF16: Int, checked: Bool) {
         guard isWebViewReady, let wv = webView else { return }
         wv.evaluateJavaScript(
@@ -855,6 +933,7 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
             isFullRefresh: needsFullRefresh,
             texMathEnabled: output.settings.texMathEnabled,
             mermaidEnabled: output.settings.mermaidEnabled,
+            markmapEnabled: output.settings.markmapEnabled,
             loadRemoteMediaEnabled: effectiveRemoteMediaEnabled,
             blockedMermaidHashes: mermaidWatchdog.sortedBlockedHashes,
             mediaMap: mediaMap,
@@ -929,6 +1008,9 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
                 pendingScrollTarget = nil
                 scrollToTarget(scroll)
             }
+            if currentPresentation == .mindmap {
+                setMindMapMode(active: true, treeJSON: currentMindMapTreeJSON)
+            }
         case "userScroll":
             if let idx = body["topBlockIndex"] as? Int {
                 cachedTopBlockIndex = idx
@@ -971,6 +1053,12 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
                let blockIndex = body["blockIndex"] as? Int
             {
                 onJumpToBlock?(genNum.uint64Value, blockIndex)
+            }
+        case "jumpToLine":
+            if let lineStart = (body["lineStart"] as? NSNumber)?.intValue,
+               let utf16Start = (body["utf16Start"] as? NSNumber)?.intValue
+            {
+                onJumpToLine?(lineStart, utf16Start)
             }
         case "findCountUpdated":
             if let cur = (body["current"] as? NSNumber)?.intValue,
