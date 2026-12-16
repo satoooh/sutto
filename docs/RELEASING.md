@@ -77,7 +77,8 @@ GitHub リポジトリの **Settings > Environments > New environment** で `rel
 | `APPLE_NOTARY_ISSUER_ID` | App Store Connect Team Issuer ID（UUID） |
 | `SPARKLE_EDDSA_PRIVATE_KEY` | Sparkle Ed25519 秘密鍵 |
 | `SPARKLE_EDDSA_PUBLIC_KEY` | Sparkle Ed25519 公開鍵（Base64 32 バイト） |
-| `HOMEBREW_TAP_TOKEN`（任意） | `satoooh/homebrew-tap` のみに Contents Read/Write 権限を持つ Fine-grained PAT |
+| `HOMEBREW_TAP_DEPLOY_KEY`（任意・推奨） | `satoooh/homebrew-tap` のみに書き込み権限を持つ専用 SSH Deploy Key（秘密鍵） |
+| `HOMEBREW_TAP_TOKEN`（任意・代替） | `satoooh/homebrew-tap` のみに Contents Read/Write 権限を持つ Fine-grained PAT |
 
 *(PR で動く `.github/workflows/ci.yml` は `contents: read` のみで `release` Environment を参照しないため、PR ビルドから Secrets にアクセスされることはありません。)*
 
@@ -101,7 +102,7 @@ GitHub Actions が 2 段階ジョブで実行されます。
    - Apple Notarization へ提出（JSON で `status == Accepted` を検証）→ ステープル → `spctl --assess` 検証
    - Sparkle `2.11.0` の `sign_update`（SHA-256 検証済み）で zip と `appcast.xml` に EdDSA 署名を付与し、`Sutto.app` 内の実際の `SUPublicEDKey` で zip 署名を CryptoKit 検証
    - GitHub Release を `--verify-tag` で新規作成し、`Sutto-<ver>-arm64.zip`、`Sutto-<ver>-arm64.zip.sha256`、`appcast.xml` を公開（既存リリースへの上書きは拒否）
-   - `HOMEBREW_TAP_TOKEN` が設定されていれば、`GIT_ASKPASS` 経由（ディスクへトークンを書き出さない方式）で `satoooh/homebrew-tap` の `Casks/sutto.rb` を更新
+   - `HOMEBREW_TAP_DEPLOY_KEY`（推奨・専用 SSH Deploy Key）または `HOMEBREW_TAP_TOKEN` が設定されていれば、`satoooh/homebrew-tap` の `Casks/sutto.rb` を自動更新
    - 最終ステップ（`if: always()`）で固定パスの一時キーチェーン・秘密鍵ファイル・一時ディレクトリを破棄し、残存がないことを検証
 
 ---
