@@ -8,7 +8,9 @@ APP_DIR="$BUILD_DIR/Sutto.app"
 CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 FRAMEWORKS_DIR="$CONTENTS_DIR/Frameworks"
+PLUGINS_DIR="$CONTENTS_DIR/PlugIns"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
+QL_APPEX_DIR="$PLUGINS_DIR/SuttoQuickLook.appex"
 ZIP_PATH="$BUILD_DIR/Sutto-${VERSION}-arm64.zip"
 SHA_PATH="${ZIP_PATH}.sha256"
 
@@ -69,13 +71,19 @@ PY
 
 mkdir -p "$BUILD_DIR"
 
-echo "==> Building Sutto (Release, arm64) version ${VERSION}"
+echo "==> Building Sutto and SuttoQuickLook (Release, arm64) version ${VERSION}"
 swift build --package-path "$ROOT_DIR" -c release --arch arm64 --product Sutto
+swift build --package-path "$ROOT_DIR" -c release --arch arm64 --product SuttoQuickLook
 
 BIN_DIR="$(swift build --package-path "$ROOT_DIR" -c release --arch arm64 --show-bin-path)"
 BIN_PATH="$BIN_DIR/Sutto"
+QL_BIN_PATH="$BIN_DIR/SuttoQuickLook"
 if [[ ! -x "$BIN_PATH" ]]; then
   echo "ERROR: Built binary not found at $BIN_PATH" >&2
+  exit 1
+fi
+if [[ ! -x "$QL_BIN_PATH" ]]; then
+  echo "ERROR: Built Quick Look binary not found at $QL_BIN_PATH" >&2
   exit 1
 fi
 
@@ -95,11 +103,27 @@ if [[ ! -f "$SPARKLE_LICENSE" ]]; then
 fi
 
 rm -rf "$APP_DIR"
-mkdir -p "$MACOS_DIR" "$FRAMEWORKS_DIR" "$RESOURCES_DIR"
+mkdir -p "$MACOS_DIR" "$FRAMEWORKS_DIR" "$PLUGINS_DIR" "$RESOURCES_DIR" "$QL_APPEX_DIR/Contents/MacOS"
 
 cp "$BIN_PATH" "$MACOS_DIR/Sutto"
 chmod +x "$MACOS_DIR/Sutto"
 strip -x "$MACOS_DIR/Sutto" 2>/dev/null || true
+
+cp "$QL_BIN_PATH" "$QL_APPEX_DIR/Contents/MacOS/SuttoQuickLook"
+chmod +x "$QL_APPEX_DIR/Contents/MacOS/SuttoQuickLook"
+strip -x "$QL_APPEX_DIR/Contents/MacOS/SuttoQuickLook" 2>/dev/null || true
+
+# Strip any leftover build-machine LC_RPATH entries from SuttoQuickLook
+QL_RPATHS="$(otool -l "$QL_APPEX_DIR/Contents/MacOS/SuttoQuickLook" | awk '/cmd LC_RPATH/{f=1; next} f && /^[[:space:]]*path /{sub(/^[[:space:]]*path /, ""); sub(/ \(offset [0-9]+\)$/, ""); print; f=0}')"
+while IFS= read -r rp; do
+  [[ -z "$rp" ]] && continue
+  install_name_tool -delete_rpath "$rp" "$QL_APPEX_DIR/Contents/MacOS/SuttoQuickLook"
+done <<< "$QL_RPATHS"
+FINAL_QL_RPATHS="$(otool -l "$QL_APPEX_DIR/Contents/MacOS/SuttoQuickLook" | awk '/cmd LC_RPATH/{f=1; next} f && /^[[:space:]]*path /{sub(/^[[:space:]]*path /, ""); sub(/ \(offset [0-9]+\)$/, ""); print; f=0}')"
+if [[ -n "$FINAL_QL_RPATHS" ]]; then
+  echo "ERROR: Unexpected final LC_RPATH entries in SuttoQuickLook: $FINAL_QL_RPATHS" >&2
+  exit 1
+fi
 
 echo "==> Embedding Sparkle.framework"
 ditto "$SPARKLE_FRAMEWORK" "$FRAMEWORKS_DIR/Sparkle.framework"
@@ -131,7 +155,10 @@ if [[ ! -d "$ROOT_DIR/Resources/Extensions" ]]; then
 fi
 
 cp -R "$ROOT_DIR/Resources/"* "$RESOURCES_DIR/"
-rm -f "$RESOURCES_DIR/Sutto.entitlements" "$RESOURCES_DIR/SparklePublicKey.txt"
+rm -f "$RESOURCES_DIR/Sutto.entitlements" "$RESOURCES_DIR/SuttoQuickLook.entitlements" "$RESOURCES_DIR/SparklePublicKey.txt"
+if [[ -f "$RESOURCES_DIR/sutto-cli" ]]; then
+  chmod 0755 "$RESOURCES_DIR/sutto-cli"
+fi
 cp "$ROOT_DIR/Sources/CMD4C/LICENSE-MD4C.md" "$RESOURCES_DIR/LICENSE-MD4C.md"
 cp "$SPARKLE_LICENSE" "$RESOURCES_DIR/LICENSE-Sparkle.txt"
 
@@ -272,6 +299,55 @@ EOF
 
 plutil -lint "$CONTENTS_DIR/Info.plist" >/dev/null
 
+cat > "$QL_APPEX_DIR/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Sutto Quick Look</string>
+	<key>CFBundleExecutable</key>
+	<string>SuttoQuickLook</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.satoooh.Sutto.QuickLook</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>SuttoQuickLook</string>
+	<key>CFBundlePackageType</key>
+	<string>XPC!</string>
+	<key>CFBundleShortVersionString</key>
+	<string>${VERSION}</string>
+	<key>CFBundleVersion</key>
+	<string>${VERSION}</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionAttributes</key>
+		<dict>
+			<key>QLIsDataBasedPreview</key>
+			<true/>
+			<key>QLSupportedContentTypes</key>
+			<array>
+				<string>net.daringfireball.markdown</string>
+			</array>
+			<key>QLSupportsSearchableItems</key>
+			<false/>
+		</dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.quicklook.preview</string>
+		<key>NSExtensionPrincipalClass</key>
+		<string>SuttoQuickLookPreviewProvider</string>
+	</dict>
+</dict>
+</plist>
+EOF
+
+plutil -lint "$QL_APPEX_DIR/Contents/Info.plist" >/dev/null
+
 sign_bundle_inside_out() {
   local identity="$1"
   shift
@@ -290,6 +366,10 @@ sign_bundle_inside_out() {
     fi
     codesign --force --sign "$identity" "$@" "$target"
   done
+
+  codesign --force --sign "$identity" "$@" \
+    --entitlements "$ROOT_DIR/Resources/SuttoQuickLook.entitlements" \
+    "$QL_APPEX_DIR"
 
   if [[ -n "${DEVELOPER_ID_IDENTITY:-}" ]]; then
     codesign --force --sign "$identity" "$@" \

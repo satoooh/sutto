@@ -8,7 +8,13 @@ enum CLIInstallStatus: Equatable {
 
 enum CLIInstaller {
     static let maxStdinBytes = 10 * 1024 * 1024
-    static let stdinStagingExtension = "sutto-stdin"
+    static let stdinStagingPrefix = "stdin-"
+
+    private static let statusCheckPaths: [String] = [
+        "/opt/homebrew/bin/sutto",
+        "/usr/local/bin/sutto",
+        (NSHomeDirectory() as NSString).appendingPathComponent(".local/bin/sutto")
+    ]
 
     private static let candidatePaths: [String] = [
         "/usr/local/bin/sutto",
@@ -24,12 +30,34 @@ enum CLIInstaller {
     }
 
     static func currentStatus() -> CLIInstallStatus {
-        for path in candidatePaths {
-            if isOwnedSuttoLauncher(atPath: path) {
+        for path in statusCheckPaths {
+            if isOwnedSuttoLauncher(atPath: path) || isBundledHomebrewSuttoSymlink(atPath: path) {
                 return .installed(path: path)
             }
         }
         return .notInstalled
+    }
+
+    private static func isBundledHomebrewSuttoSymlink(atPath path: String) -> Bool {
+        var lst = stat()
+        guard Darwin.lstat(path, &lst) == 0,
+              (lst.st_mode & S_IFMT) == S_IFLNK
+        else { return false }
+        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
+        let allowedTargets: [URL] = [
+            URL(fileURLWithPath: resolveAppBundlePath()).appendingPathComponent("Contents/Resources/sutto-cli").resolvingSymlinksInPath().standardizedFileURL,
+            URL(fileURLWithPath: "/Applications/Sutto.app/Contents/Resources/sutto-cli").resolvingSymlinksInPath().standardizedFileURL
+        ]
+        guard allowedTargets.contains(resolved) else { return false }
+        var st = stat()
+        guard Darwin.lstat(resolved.path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              (st.st_mode & 0o111) != 0,
+              st.st_size > 0,
+              st.st_size <= 65536,
+              let content = try? String(contentsOfFile: resolved.path, encoding: .utf8)
+        else { return false }
+        return content.contains("SUTTO_CLI_LAUNCHER")
     }
 
     /// Returns true ONLY when `path` is a regular non-symlink executable owned by the current user
@@ -126,12 +154,13 @@ enum CLIInstaller {
     /// Sutto's private `cli-stdin` cache directory. Reads its contents and unlinks ONLY that
     /// verified regular file. Never deletes or modifies arbitrary paths, symlinks, or directories.
     static func consumeAuthorizedStdinStagingFile(at url: URL) -> Data? {
-        guard url.isFileURL,
-              url.pathExtension == stdinStagingExtension
-        else { return nil }
+        guard url.isFileURL else { return nil }
 
         let filename = url.lastPathComponent
-        guard filename.hasPrefix("stdin-"), !filename.contains("/") else { return nil }
+        guard filename.hasPrefix(stdinStagingPrefix),
+              !filename.contains("/"),
+              !filename.contains("..")
+        else { return nil }
 
         let canonicalDir = stdinStagingDirectoryURL().resolvingSymlinksInPath().standardizedFileURL
         let parentDir = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
@@ -234,21 +263,36 @@ enum CLIInstaller {
             ;;
         esac
 
-        if [ "$#" -eq 0 ] && [ ! -t 0 ] || [ "${1:-}" = "-" ]; then
+        if [ "$#" -eq 0 ] && [ ! -t 0 ] || [ "$#" -eq 1 ] && [ "${1:-}" = "-" ]; then
           umask 077
           STAGE_DIR="$HOME/Library/Caches/io.github.satoooh.Sutto/cli-stdin"
+          if [ -L "$STAGE_DIR" ]; then
+            echo "sutto: refusing to use symlinked staging directory" >&2
+            exit 1
+          fi
           /bin/mkdir -p "$STAGE_DIR"
+          if [ -L "$STAGE_DIR" ] || [ ! -d "$STAGE_DIR" ]; then
+            echo "sutto: invalid staging directory" >&2
+            exit 1
+          fi
           /bin/chmod 700 "$STAGE_DIR"
-          TMP_FILE="$(/usr/bin/mktemp "$STAGE_DIR/stdin-$$-XXXXXXXX.\(stdinStagingExtension)")"
+          TMP_FILE="$(/usr/bin/mktemp "$STAGE_DIR/stdin-$$-XXXXXXXX")"
           /bin/chmod 600 "$TMP_FILE"
-          /usr/bin/head -c 10485761 > "$TMP_FILE"
+          if ! /usr/bin/head -c 10485761 > "$TMP_FILE"; then
+            /bin/rm -f "$TMP_FILE"
+            exit 1
+          fi
           BYTE_COUNT="$(/usr/bin/wc -c < "$TMP_FILE" | /usr/bin/tr -d '[:space:]')"
           if [ "$BYTE_COUNT" -gt 10485760 ]; then
             /bin/rm -f "$TMP_FILE"
             echo "sutto: piped input exceeds 10 MiB limit" >&2
             exit 1
           fi
-          exec /usr/bin/open -a "$APP_PATH" -- "$TMP_FILE"
+          if ! /usr/bin/open -a "$APP_PATH" -- "$TMP_FILE"; then
+            /bin/rm -f "$TMP_FILE"
+            exit 1
+          fi
+          exit 0
         fi
 
         if [ "$#" -eq 0 ]; then

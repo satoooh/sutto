@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import PDFKit
 import QuartzCore
 import SuttoCore
 import WebKit
@@ -697,6 +698,140 @@ enum BenchAndCaptureRunner {
             }
             doc.allowAutoReloadInAutomatedTests = false
 
+            // 13. Copy as Rich Text / HTML (isolated pasteboard) + Document Stats pill
+            let testPB = NSPasteboard.withUniqueName()
+            wc.loadInitialText("# Heading\n\nHello **Sutto** ![img](https://example.com/a.png) world.\n")
+            wc.copyAsRichText(to: testPB)
+            let hasRichHTML = (testPB.data(forType: .html)?.isEmpty == false)
+            let hasRichRTF = (testPB.data(forType: .rtf)?.isEmpty == false)
+            wc.copyAsHTML(to: testPB)
+            let copiedHTMLStr = testPB.string(forType: .string) ?? ""
+            let copyHTMLOK = copiedHTMLStr.contains("<strong>Sutto</strong>")
+                && copiedHTMLStr.contains("<img src=\"https://example.com/a.png\" alt=\"img\">")
+            testPB.releaseGlobally()
+            wc.showDocumentStats(nil)
+            let exportCopyOK = hasRichHTML && hasRichRTF && copyHTMLOK
+
+            // 14. Export PDF:
+            //   (a) Editor-mode PDF after Preview was visited MUST reflect NEW editor text (never stale hidden WebView!)
+            //   (b) Long Markdown PDF MUST paginate across multiple pages with @media print (not 1 giant screen sheet!)
+            //   (c) Plain-text PDF MUST contain full document L1..L160 (not just visible TextKit 2 viewport!)
+            wc.loadInitialText("# StalePreviewOnly\n")
+            if !wc.currentDisplayMode.showsPreview {
+                wc.togglePreview(nil)
+            }
+            for _ in 0..<20 {
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                let ready = await evalJSBool(
+                    webView: wc.markdownPreview.webView,
+                    script: "document.body.textContent.includes('StalePreviewOnly')"
+                ) ?? false
+                if ready { break }
+            }
+            if wc.currentDisplayMode != .editor {
+                wc.togglePreview(nil)
+                if wc.currentDisplayMode != .editor {
+                    wc.togglePreview(nil)
+                }
+            }
+            var longMD = "# FreshEditorHeading\n\n"
+            for i in 1...120 {
+                longMD += "Paragraph \(i): Sutto paginated PDF verification sentence with clean wrapping.\n\n"
+            }
+            wc.loadInitialText(longMD)
+            let editorPDFData = await wc.generateExportPDFDataForTesting()
+            let editorPDFDoc = editorPDFData.flatMap { PDFDocument(data: $0) }
+            let editorPDFText = editorPDFDoc?.string ?? ""
+            let editorPDFOK = (editorPDFDoc?.pageCount ?? 0) >= 2
+                && editorPDFText.contains("FreshEditorHeading")
+                && !editorPDFText.contains("StalePreviewOnly")
+                && editorPDFText.contains("Paragraph 120")
+
+            // Plain-text full-document PDF check (L1..L160)
+            let plainLines = (1...160).map { "PlainLine\($0): full layout verification." }.joined(separator: "\n")
+            wc.loadInitialText(plainLines)
+            wc.togglePreviewAsMarkdown(nil) // switch to plainText interpretation
+            let plainPDFData = await wc.generateExportPDFDataForTesting()
+            let plainPDFDoc = plainPDFData.flatMap { PDFDocument(data: $0) }
+            let plainPDFText = plainPDFDoc?.string ?? ""
+            let plainPDFOK = (plainPDFDoc?.pageCount ?? 0) >= 2
+                && plainPDFText.contains("PlainLine1:")
+                && plainPDFText.contains("PlainLine160:")
+            wc.togglePreviewAsMarkdown(nil) // restore Markdown interpretation
+
+            // 15. Preview Find (`⌘F` / next / clear) including Unicode `İx` (U+0130) & cross-inline `some **test**`
+            wc.loadInitialText("# Preview Find\n\nAlpha **target** one.\n\nİx Beta target two.\n")
+            wc.togglePreview(nil)
+            var findReadyOK = false
+            for _ in 0..<25 {
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                findReadyOK = await evalJSBool(
+                    webView: wc.markdownPreview.webView,
+                    script: "document.body.textContent.includes('Beta target two')"
+                ) ?? false
+                if findReadyOK { break }
+            }
+            let (f1Cur, f1Total) = await withCheckedContinuation { cont in
+                wc.markdownPreview.findInPreview(query: "Alpha target") { cur, total in
+                    cont.resume(returning: (cur, total))
+                }
+            }
+            let (f2Cur, f2Total) = await withCheckedContinuation { cont in
+                wc.markdownPreview.findInPreview(query: "x") { cur, total in
+                    cont.resume(returning: (cur, total))
+                }
+            }
+            let (f3Cur, f3Total) = await withCheckedContinuation { cont in
+                wc.markdownPreview.findInPreview(query: "target") { cur, total in
+                    cont.resume(returning: (cur, total))
+                }
+            }
+            let (f4Cur, f4Total) = await withCheckedContinuation { cont in
+                wc.markdownPreview.stepFindInPreview(delta: 1) { cur, total in
+                    cont.resume(returning: (cur, total))
+                }
+            }
+            wc.markdownPreview.clearFindInPreview()
+            let livePDFData = await wc.generateExportPDFDataForTesting()
+            let livePDFDoc = livePDFData.flatMap { PDFDocument(data: $0) }
+            let livePDFOK = (livePDFDoc?.pageCount ?? 0) >= 1 && (livePDFDoc?.string?.contains("Preview Find") == true)
+            let previewFindOK = findReadyOK
+                && f1Cur == 1 && f1Total == 1
+                && f2Cur == 1 && f2Total >= 1
+                && f3Cur == 1 && f3Total == 2
+                && f4Cur == 2 && f4Total == 2
+            let pdfExportOK = editorPDFOK && plainPDFOK && livePDFOK
+
+            // 16. Clipboard PNG paste via pasteFromPasteboard (isolated pasteboard) saves to assets/ & renders in Split Preview
+            let clipDocURL = tempDir.appendingPathComponent("clip-paste.md")
+            doc.undoManager?.removeAllActions()
+            wc.loadInitialText("# Clip Paste\n")
+            await withCheckedContinuation { cont in
+                doc.save(to: clipDocURL, ofType: "net.daringfireball.markdown", for: .saveAsOperation) { _ in
+                    cont.resume()
+                }
+            }
+            if wc.currentDisplayMode != .split(previousSingle: .editor) && !wc.currentDisplayMode.showsEditor {
+                wc.toggleSplitView(nil)
+            }
+            wc.textView.setSelectedRange(NSRange(location: (wc.textView.string as NSString).length, length: 0))
+            let imgPB = NSPasteboard.withUniqueName()
+            imgPB.clearContents()
+            imgPB.setData(tinyPNGBytes, forType: .png)
+            wc.textView.pasteFromPasteboard(imgPB)
+            imgPB.releaseGlobally()
+            let pastedRefOK = wc.textView.string.contains("![](assets/sutto-")
+            var pastedImgRenderedOK = false
+            for _ in 0..<25 {
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                pastedImgRenderedOK = await evalJSBool(
+                    webView: wc.markdownPreview.webView,
+                    script: "(() => { const imgs = Array.from(document.querySelectorAll('img')); return imgs.length === 1 && imgs[0].complete && imgs[0].naturalWidth === 1; })()"
+                ) ?? false
+                if pastedImgRenderedOK { break }
+            }
+            let clipboardImagePasteOK = pastedRefOK && pastedImgRenderedOK
+
             let pass = imePreviewOK
                 && imeSaveOK
                 && imeSplitNoLeakOK
@@ -714,7 +849,11 @@ enum BenchAndCaptureRunner {
                 && syntaxAndSmartOK
                 && taskAndCodeHLOK
                 && autoReloadOK
-            print("SUTTO_E2E_GUI ime_preview=\(imePreviewOK) ime_save=\(imeSaveOK) ime_split_no_leak=\(imeSplitNoLeakOK) ime_plain_no_leak=\(imePlainSplitNoLeakOK) first_load_zoom=\(firstLoadZoomOK) external_single_sheet=\(externalSingleSheetOK) top_scroll_y=\(String(format: "%.1f", initialPreviewScrollY ?? -1)) fragment_scroll=\(fragmentScrollOK) scroll_y=\(String(format: "%.1f", scrollY)) watchdog_recovery=\(watchdogRecoveryOK) headings_survived=\(headingsSurvived) a11y=\(a11yOK) height26=\(height26OK) kbd_focus=\(keyboardModeFocusOK) autosave=\(autosaveOK) appearance=\(appearanceSwitchOK) media_dnd_csp=\(mediaDropAndCSPOK) syntax_smart=\(syntaxAndSmartOK) task_code_hl=\(taskAndCodeHLOK) auto_reload=\(autoReloadOK) verdict=\(pass ? "PASS" : "FAIL")")
+                && exportCopyOK
+                && pdfExportOK
+                && previewFindOK
+                && clipboardImagePasteOK
+            print("SUTTO_E2E_GUI ime_preview=\(imePreviewOK) ime_save=\(imeSaveOK) ime_split_no_leak=\(imeSplitNoLeakOK) ime_plain_no_leak=\(imePlainSplitNoLeakOK) first_load_zoom=\(firstLoadZoomOK) external_single_sheet=\(externalSingleSheetOK) top_scroll_y=\(String(format: "%.1f", initialPreviewScrollY ?? -1)) fragment_scroll=\(fragmentScrollOK) scroll_y=\(String(format: "%.1f", scrollY)) watchdog_recovery=\(watchdogRecoveryOK) headings_survived=\(headingsSurvived) a11y=\(a11yOK) height26=\(height26OK) kbd_focus=\(keyboardModeFocusOK) autosave=\(autosaveOK) appearance=\(appearanceSwitchOK) media_dnd_csp=\(mediaDropAndCSPOK) syntax_smart=\(syntaxAndSmartOK) task_code_hl=\(taskAndCodeHLOK) auto_reload=\(autoReloadOK) export_copy=\(exportCopyOK) pdf_export=\(pdfExportOK) preview_find=\(previewFindOK) clip_image_paste=\(clipboardImagePasteOK) verdict=\(pass ? "PASS" : "FAIL")")
             cleanupAndExit(pass ? 0 : 1)
         }
     }

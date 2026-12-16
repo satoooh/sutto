@@ -373,6 +373,7 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
     public var onMermaidWatchdogTriggered: ((String) -> Void)?
     public var onToggleTask: ((UInt64, Int, String, Int, Bool) -> Void)?
     public var onJumpToBlock: ((UInt64, Int) -> Void)?
+    public var onFindCountUpdated: ((Int, Int) -> Void)?
 
     public private(set) var webView: WKWebView?
     public private(set) var renderedBlocks: [RenderedBlock] = []
@@ -680,6 +681,57 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         )
     }
 
+    public func findInPreview(query: String, completion: @escaping @MainActor (Int, Int) -> Void) {
+        guard isWebViewReady, let wv = webView else {
+            completion(0, 0)
+            return
+        }
+        wv.callAsyncJavaScript(
+            "return window.__sutto ? window.__sutto.find(q) : { current: 0, total: 0 };",
+            arguments: ["q": query],
+            in: nil,
+            in: .page
+        ) { result in
+            var cur = 0
+            var total = 0
+            if case .success(let val) = result, let dict = val as? [String: Any] {
+                cur = (dict["current"] as? NSNumber)?.intValue ?? 0
+                total = (dict["total"] as? NSNumber)?.intValue ?? 0
+            }
+            Task { @MainActor in
+                completion(cur, total)
+            }
+        }
+    }
+
+    public func stepFindInPreview(delta: Int, completion: @escaping @MainActor (Int, Int) -> Void) {
+        guard isWebViewReady, let wv = webView else {
+            completion(0, 0)
+            return
+        }
+        wv.callAsyncJavaScript(
+            "return window.__sutto ? window.__sutto.findStep(d) : { current: 0, total: 0 };",
+            arguments: ["d": delta],
+            in: nil,
+            in: .page
+        ) { result in
+            var cur = 0
+            var total = 0
+            if case .success(let val) = result, let dict = val as? [String: Any] {
+                cur = (dict["current"] as? NSNumber)?.intValue ?? 0
+                total = (dict["total"] as? NSNumber)?.intValue ?? 0
+            }
+            Task { @MainActor in
+                completion(cur, total)
+            }
+        }
+    }
+
+    public func clearFindInPreview() {
+        guard isWebViewReady, let wv = webView else { return }
+        wv.evaluateJavaScript("window.__sutto && window.__sutto.clearFind();", completionHandler: nil)
+    }
+
     public func fetchMetrics(completion: @escaping @MainActor ([String: Any]?) -> Void) {
         guard isWebViewReady, let wv = webView else {
             completion(nil)
@@ -841,6 +893,12 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
                let blockIndex = body["blockIndex"] as? Int
             {
                 onJumpToBlock?(genNum.uint64Value, blockIndex)
+            }
+        case "findCountUpdated":
+            if let cur = (body["current"] as? NSNumber)?.intValue,
+               let total = (body["total"] as? NSNumber)?.intValue
+            {
+                onFindCountUpdated?(cur, total)
             }
         default:
             break

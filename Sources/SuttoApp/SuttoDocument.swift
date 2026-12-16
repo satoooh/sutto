@@ -359,6 +359,14 @@ public final class SuttoDocument: NSDocument {
         super.save(sender)
     }
 
+    public override func printDocument(_ sender: Any?) {
+        if let wc = primaryWindowController {
+            wc.printDocument(sender)
+            return
+        }
+        super.printDocument(sender)
+    }
+
     public override func save(
         withDelegate delegate: Any?,
         didSave didSaveSelector: Selector?,
@@ -504,7 +512,15 @@ public final class SuttoDocument: NSDocument {
         completionHandler: @escaping (Error?) -> Void
     ) {
         let expected = isSaveAs ? nil : fileFingerprint
-        let textToSave = currentText
+        var textToSave = currentText
+        var migratedImageURLs: [URL] = []
+        if saveOperation != .saveToOperation && fileURL == nil {
+            let migrated = ClipboardImagePolicy.migrateUntitledPastedImages(in: textToSave, toDocumentURL: url)
+            if !migrated.migratedURLs.isEmpty {
+                textToSave = migrated.updatedText
+                migratedImageURLs = migrated.migratedURLs
+            }
+        }
         let snapshotRevision = editRevision
 
         do {
@@ -524,6 +540,12 @@ public final class SuttoDocument: NSDocument {
                 self.documentFormat = DocumentFileFormat.detect(from: url)
                 self.fileType = Self.documentTypeIdentifier(for: self.documentFormat)
                 self.initialText = textToSave
+                if !migratedImageURLs.isEmpty {
+                    self.primaryWindowController?.applyMigratedUntitledImages(
+                        updatedText: textToSave,
+                        migratedURLs: migratedImageURLs
+                    )
+                }
                 if self.editRevision == snapshotRevision {
                     self.hasPendingTextEdit = false
                     self.updateChangeCount(.changeCleared)

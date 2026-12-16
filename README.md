@@ -8,7 +8,7 @@ Plain-text and Markdown editor for Apple Silicon Macs.
 
 [![Platform](https://img.shields.io/badge/macOS-14.0%2B%20Apple%20Silicon-000000?style=flat-square&logo=apple&logoColor=white)](https://github.com/satoooh/sutto/releases)
 [![Swift](https://img.shields.io/badge/Swift-6%20%7C%20TextKit%202-F05138?style=flat-square&logo=swift&logoColor=white)](#architecture)
-[![Bundle](https://img.shields.io/badge/Archive-4.56%20MiB%20arm64-0969DA?style=flat-square)](https://github.com/satoooh/sutto/releases)
+[![Bundle](https://img.shields.io/badge/Archive-4.87%20MiB%20arm64-0969DA?style=flat-square)](https://github.com/satoooh/sutto/releases)
 
 <br>
 
@@ -35,18 +35,19 @@ Plain-text and Markdown editor for Apple Silicon Macs.
 One window holds one file. The titlebar shows only the file name and a view mode switcher. There is no sidebar, status bar, formatting bar, or note database.
 
 - **Opens straight into an editor with viewport-only Markdown highlighting.** Launch puts the cursor in a blank TextKit 2 view. Markdown syntax highlighting renders purely via TextKit 2 color rendering attributes over the visible viewport (never mutating `NSTextStorage` or Undo, and using a fast fence index across arbitrarily long code blocks), paired with non-intrusive smart editing (list/quote Enter continuation, `Tab`/`⇧Tab` list indent, `⌘B`/`⌘I`/`⌘E`/`⌘K` formatting, delimiter wrapping, and guarded URL paste linkification).
-- **Switches view with one shortcut.** Press `⌘R` to switch between Edit and Preview. Press `⇧⌘R` to open or close Split View. Press `⇧⌘O` from any Markdown view to jump to any ATX or Setext heading via a floating Quick Outline. Click task checkboxes in Preview to toggle them in the source (exact parser-backed offsets, Undo-able), or `⌥+Click` a paragraph in Preview to jump straight to its source block. Code blocks in Preview highlight offline with a ~12 KiB (~3.5 KiB gzipped) lazy-loaded, time-sliced tokenizer.
+- **Switches view with one shortcut.** Press `⌘R` to switch between Edit and Preview. Press `⇧⌘R` to open or close Split View. Press `⇧⌘O` from any Markdown view to jump to any ATX or Setext heading via a floating Quick Outline, `⇧⌘I` for a transient character/word/reading-time pill, or `⌘F` directly inside Preview to highlight matches with the CSS Custom Highlight API. Click task checkboxes in Preview to toggle them in the source (exact parser-backed offsets, Undo-able), or `⌥+Click` a paragraph in Preview to jump straight to its source block. Code blocks in Preview highlight offline with a ~12 KiB (~3.5 KiB gzipped) lazy-loaded, time-sliced tokenizer.
+- **Exports cleanly without extra chrome.** Press `⌘P` to print or `⇧⌘E` to export clean vector PDFs (with light-paper `@media print` pagination even when editing in Dark Mode). Press `⌥⌘C` to copy selection or full Markdown as Rich Text (RTF + HTML for Slack, Google Docs, Mail, and Notes) or `⇧⌥⌘C` for clean semantic HTML.
 - **Follows macOS interface conventions.** The layout uses a 4 pt / 8 pt spacing grid, the macOS type ramp (`26 / 22 / 17 / 15 / 13 / 12 pt`), and a transparent `.fullSizeContentView` titlebar that blends with the document at scroll `y = 0` and reveals a frosted titlebar backdrop when you scroll. Keyboard switches (`⌘R`, `⇧⌘R`, arrow keys) snap in `0 ms` and preserve focus. Pointer clicks on the 26 pt mode switcher animate with a spring. Hovering the 1 pt split divider shows a 4 × 32 pt grip, and double-clicking resets the split to 50/50. Zooming (`⌘+`, `⌘-`, `⌘0`) shows a 28 pt percentage badge and posts a VoiceOver announcement. Colors follow `NSColor.controlAccentColor`, Increase Contrast, Reduce Transparency, Reduce Motion, and WCAG AA contrast ratios.
 - **Preserves original files, autosaves, and auto-reloads cleanly.** Untitled windows stay unsaved until your first `⌘S` (backed by a local crash-recovery draft). Once a file exists on disk, Sutto autosaves edits after a short idle pause off the main thread without blocking typing or Japanese IME. Unmodified files changed externally (e.g. `git checkout` or external tools) reload automatically while preserving scroll position; dirty files pause autosave and trigger a conflict sheet on explicit save instead of overwriting. Saves keep UTF-8 BOM, LF / CRLF / CR / mixed line endings, trailing newline state, symlinks, POSIX permissions, and extended attributes using `NSFileCoordinator` and `F_FULLFSYNC`.
-- **Renders dropped and remote media safely.** Drag images or videos onto the editor to insert clean relative Markdown at the drop caret; drop text or code files to open them in new windows. Local images and videos inside the document folder (or dropped during the session) stream from `sutto-asset:///doc-media/` with HTTP 206 byte-range support and file-identity checks. Remote HTTPS images and embedded videos (`![alt](https://…)`) render with `referrerpolicy="no-referrer"` and can be disabled in **Settings (`⌘,`)** for strictly offline preview.
-- **Works from Terminal too.** Install the `sutto` CLI launcher from **Settings (`⌘,`)** to open files (`sutto README.md`) or piped UTF-8 stdin (`git diff | sutto`).
+- **Renders dropped, pasted, and remote media safely.** Drag images or videos onto the editor — or press `⌘V` with a screenshot on the clipboard — to save locally (`assets/sutto-*.png` with `O_EXCL` collision safety) and insert clean relative Markdown at the caret; drop text or code files to open them in new windows. Local images and videos inside the document folder (or dropped/pasted during the session) stream from `sutto-asset:///doc-media/` with HTTP 206 byte-range support and file-identity checks. Remote HTTPS images and embedded videos (`![alt](https://…)`) render with `referrerpolicy="no-referrer"` and can be disabled in **Settings (`⌘,`)** for strictly offline preview.
+- **Integrates with Finder and Terminal.** Includes a sandboxed macOS Quick Look Preview Extension (`SuttoQuickLook.appex`) for instant Spacebar Markdown previews in Finder, and the `sutto` CLI launcher (`sutto README.md`, `git diff | sutto`) installed automatically via Homebrew Cask or with one click in **Settings (`⌘,`)**.
 - **Handles Japanese IME directly.** Marked text defers `⌘R`, `⇧⌘R`, `⌘S`, autosave, clean auto-reload, and live split updates until composition commits, and suppresses smart-editing triggers, Quick Outline, and preview task/jump actions while composing. Menus, alerts, and Settings (`⌘,`) are localized in Japanese and English (`ja.lproj`, `en.lproj`), with live System / Light / Dark appearance switching.
 
 ---
 
 ## Performance
 
-Measured on Apple M5 Max (`arm64`), 120 Hz display, local SSD, Release build (`v1.6.0`). Launch, editor memory, and 60 s idle CPU come from `v1.1.0`; typing latency, rendering, fast path, first preview, split update, split memory, and archive size are measured on `v1.6.0`.
+Measured on Apple M5 Max (`arm64`), 120 Hz display, local SSD, Release build. Launch, editor memory, and 60 s idle CPU come from `v1.1.0`; typing latency, rendering, fast path, first preview, split update, and split memory are measured on `v1.6.0`; archive size is measured on `v1.7.0`.
 
 | Metric | Target | Measured |
 | --- | ---: | ---: |
@@ -61,18 +62,26 @@ Measured on Apple M5 Max (`arm64`), 120 Hz display, local SSD, Release build (`v
 | Incremental DOM patch (single block, p95) | <= 3 ms | **1.00 ms** (p50 0.00 ms) |
 | Split memory (app + 3 WebKit helpers) | <= 150 MiB | **138.5 MiB** |
 | Idle CPU after split render (60 s window) | < 0.50% | **0.23%** |
-| Distribution archive (`Sutto-1.6.0-arm64.zip`, with Sparkle 2) | <= 20 MiB | **4.56 MiB** |
+| Distribution archive (`Sutto-1.7.0-arm64.zip`, with Sparkle 2 + Quick Look) | <= 20 MiB | **4.87 MiB** |
 
 Run the full acceptance suite locally:
 
 ```sh
-bash scripts/build-app.sh 1.6.0
+bash scripts/build-app.sh 1.7.0
 bash scripts/bench-v10.sh 60
 ```
 
 ---
 
 ## Install and build
+
+### Install via Homebrew
+
+```sh
+brew install --cask satoooh/tap/sutto
+```
+
+Installs both `/Applications/Sutto.app` (with Quick Look preview extension) and the `sutto` CLI on your `PATH`.
 
 ### Download from GitHub Releases
 
@@ -87,7 +96,7 @@ See [docs/RELEASING.md](docs/RELEASING.md) for Developer ID signing, Apple Notar
 Requires an Apple Silicon Mac (`arm64`), macOS 14.0+, and Xcode / Swift 6.
 
 ```sh
-bash scripts/verify.sh 1.6.0
+bash scripts/verify.sh 1.7.0
 open build/Sutto.app
 ```
 
@@ -114,12 +123,14 @@ Preview runs under a strict CSP (`default-src 'none'; connect-src 'none'; script
 | `⌘,` | Open Settings (Appearance, Autosave, Preview, Updates) |
 | `⌘N` / `⌘O` | New document / Open file |
 | `⌘S` / `⇧⌘S` | Save / Save As (`.md` default, `.txt` supported) |
+| `⇧⌘E` / `⌘P` | Export as PDF / Print |
+| `⌥⌘C` / `⇧⌥⌘C` | Copy as Rich Text / Copy as HTML |
 | `⌘R` | Toggle Edit and Preview (from Split, switch to Preview) |
 | `⇧⌘R` | Toggle Split View (returns to previous single view) |
-| `⇧⌘O` | Quick Outline — jump to any heading |
+| `⇧⌘O` / `⇧⌘I` | Quick Outline / Document Statistics |
 | `⌘B` / `⌘I` / `⌘E` / `⌘K` | Bold / Italic / Inline Code / Insert Link |
 | `⌥+Click` (in Preview) | Jump from Preview paragraph to Editor source line |
-| `⌘F` / `⌥⌘F` | Find / Find and Replace |
+| `⌘F` / `⌥⌘F` | Find (Editor & Preview) / Find and Replace |
 | `⌘+` / `⌘-` / `⌘0` | Zoom In / Zoom Out / Actual Size |
 
 ---

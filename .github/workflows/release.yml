@@ -263,6 +263,7 @@ jobs:
             depends_on macos: ">= :sonoma"
 
             app "Sutto.app"
+            binary "#{appdir}/Sutto.app/Contents/Resources/sutto-cli", target: "sutto"
 
             zap trash: [
               "~/Library/Application Support/Sutto",
