@@ -52,7 +52,11 @@ var errorCount = 0
 let iterations = 30
 
 let baseline100K = MarkdownRenderer.render(doc100K)
-let edited100K = doc100K.replacingOccurrences(of: "スッと開いて", with: "スッと開いて即座に")
+var edited100K = doc100K.replacingOccurrences(of: "スッと開いて", with: "スッと開いて即座に")
+edited100K.makeContiguousUTF8()
+// Warm up caches before measuring steady-state render latency
+_ = MarkdownRenderer.render(edited100K)
+_ = MarkdownRenderer.render(edited100K)
 
 for _ in 0..<iterations {
     let t0 = DispatchTime.now().uptimeNanoseconds
