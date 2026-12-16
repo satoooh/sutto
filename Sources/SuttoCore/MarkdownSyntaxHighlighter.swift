@@ -433,6 +433,7 @@ public enum MarkdownSyntaxHighlighter {
         var noClosingSingleStar = false
         var noClosingParenForLink = false
         var noClosingBacktickLen1 = false
+        var remainingLinkScanBudget = (end - start) * 2
 
         var i = start
         while i < end {
@@ -529,9 +530,11 @@ public enum MarkdownSyntaxHighlighter {
             }
 
             // Image or link: ![alt](url) or [label](url)
-            if !noClosingParenForLink && (ch == 0x5B || (ch == 0x21 && i + 1 < end && text.character(at: i + 1) == 0x5B)) {
+            if !noClosingParenForLink && remainingLinkScanBudget > 0
+                && (ch == 0x5B || (ch == 0x21 && i + 1 < end && text.character(at: i + 1) == 0x5B))
+            {
                 let openBracket = (ch == 0x21) ? i + 1 : i
-                switch parseInlineLink(in: text, openBracket: openBracket, end: end) {
+                switch parseInlineLink(in: text, openBracket: openBracket, end: end, budget: &remainingLinkScanBudget) {
                 case .matched(let labelEnd, let urlEnd):
                     spans.append(MarkdownHighlightSpan(range: NSRange(location: i, length: (openBracket + 1) - i), kind: .syntaxMarker))
                     if labelEnd > openBracket + 1 {
@@ -616,10 +619,13 @@ public enum MarkdownSyntaxHighlighter {
     private static func parseInlineLink(
         in text: NSString,
         openBracket: Int,
-        end: Int
+        end: Int,
+        budget: inout Int
     ) -> InlineLinkOutcome {
         var j = openBracket + 1
         while j < end {
+            budget -= 1
+            if budget <= 0 { return .noClosingParenInRemainder }
             let c = text.character(at: j)
             if c == 0x5C {
                 j += 2
@@ -640,7 +646,10 @@ public enum MarkdownSyntaxHighlighter {
 
         var k = j + 2
         var parenDepth = 0
+        var sawCloseParen = false
         while k < end {
+            budget -= 1
+            if budget <= 0 { return .noClosingParenInRemainder }
             let c = text.character(at: k)
             if c == 0x5C {
                 k += 2
@@ -649,6 +658,7 @@ public enum MarkdownSyntaxHighlighter {
             if c == 0x28 {
                 parenDepth += 1
             } else if c == 0x29 {
+                sawCloseParen = true
                 if parenDepth == 0 {
                     return .matched(labelEnd: j, urlEnd: k)
                 }
@@ -657,6 +667,6 @@ public enum MarkdownSyntaxHighlighter {
             k += 1
         }
         // Reached end of line with no unmatched closing ')' -> no later link opener on this line can close either
-        return parenDepth == 0 ? .noClosingParenInRemainder : .notALink
+        return (!sawCloseParen || parenDepth == 0) ? .noClosingParenInRemainder : .notALink
     }
 }
