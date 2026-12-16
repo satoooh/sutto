@@ -19,28 +19,48 @@ public struct ExtensionSettings: Codable, Sendable, Equatable {
 }
 
 public final class ExtensionSettingsStore: @unchecked Sendable {
-    public nonisolated(unsafe) static var activeDefaults: UserDefaults = .standard
+    public static var activeDefaults: UserDefaults {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _activeDefaults
+        }
+        set {
+            lock.lock()
+            _activeDefaults = newValue
+            lock.unlock()
+        }
+    }
 
-    private let defaults: UserDefaults
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var _activeDefaults: UserDefaults = .standard
+
+    private let defaultsOverride: UserDefaults?
     private let alertsKey = "sutto.extension.githubAlerts"
     private let mathKey = "sutto.extension.texMath"
     private let mermaidKey = "sutto.extension.mermaid"
 
+    private var defaults: UserDefaults {
+        defaultsOverride ?? Self.activeDefaults
+    }
+
     public init(defaults: UserDefaults? = nil) {
-        self.defaults = defaults ?? Self.activeDefaults
+        self.defaultsOverride = defaults
     }
 
     public func load() -> ExtensionSettings {
-        ExtensionSettings(
-            githubAlertsEnabled: defaults.bool(forKey: alertsKey),
-            texMathEnabled: defaults.bool(forKey: mathKey),
-            mermaidEnabled: defaults.bool(forKey: mermaidKey)
+        let store = defaults
+        return ExtensionSettings(
+            githubAlertsEnabled: store.bool(forKey: alertsKey),
+            texMathEnabled: store.bool(forKey: mathKey),
+            mermaidEnabled: store.bool(forKey: mermaidKey)
         )
     }
 
     public func save(_ settings: ExtensionSettings) {
-        defaults.set(settings.githubAlertsEnabled, forKey: alertsKey)
-        defaults.set(settings.texMathEnabled, forKey: mathKey)
-        defaults.set(settings.mermaidEnabled, forKey: mermaidKey)
+        let store = defaults
+        store.set(settings.githubAlertsEnabled, forKey: alertsKey)
+        store.set(settings.texMathEnabled, forKey: mathKey)
+        store.set(settings.mermaidEnabled, forKey: mermaidKey)
     }
 }

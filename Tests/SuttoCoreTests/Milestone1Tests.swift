@@ -400,4 +400,33 @@ struct ExtensionSettingsTests {
         #expect(reloaded.texMathEnabled == false)
         #expect(reloaded.mermaidEnabled == true)
     }
+
+    @Test("ExtensionSettingsStore dynamically follows activeDefaults changes after construction")
+    func activeDefaultsDynamicResolution() {
+        let suiteA = "sutto.test.a.\(UUID().uuidString)"
+        let suiteB = "sutto.test.b.\(UUID().uuidString)"
+        let defaultsA = UserDefaults(suiteName: suiteA)!
+        let defaultsB = UserDefaults(suiteName: suiteB)!
+        let original = ExtensionSettingsStore.activeDefaults
+        defer {
+            ExtensionSettingsStore.activeDefaults = original
+            defaultsA.removePersistentDomain(forName: suiteA)
+            defaultsB.removePersistentDomain(forName: suiteB)
+        }
+
+        ExtensionSettingsStore.activeDefaults = defaultsA
+        let store = ExtensionSettingsStore()
+        let pinned = ExtensionSettingsStore(defaults: defaultsA)
+        store.save(ExtensionSettings(githubAlertsEnabled: true, texMathEnabled: false, mermaidEnabled: false))
+
+        ExtensionSettingsStore.activeDefaults = defaultsB
+        #expect(store.load().githubAlertsEnabled == false)
+        #expect(pinned.load().githubAlertsEnabled == true)
+        store.save(ExtensionSettings(githubAlertsEnabled: false, texMathEnabled: true, mermaidEnabled: true))
+        #expect(store.load() == ExtensionSettings(githubAlertsEnabled: false, texMathEnabled: true, mermaidEnabled: true))
+
+        ExtensionSettingsStore.activeDefaults = defaultsA
+        #expect(store.load() == ExtensionSettings(githubAlertsEnabled: true, texMathEnabled: false, mermaidEnabled: false))
+        #expect(pinned.load() == ExtensionSettings(githubAlertsEnabled: true, texMathEnabled: false, mermaidEnabled: false))
+    }
 }

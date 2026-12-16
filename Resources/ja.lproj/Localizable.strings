@@ -81,7 +81,6 @@
 "preview.copyHeadingLink" = "見出しリンクをコピー";
 
 /* Settings */
-"settings.window.title" = "設定";
 "settings.section.appearance" = "外観";
 "settings.appearance.label" = "外観モード";
 "settings.appearance.system" = "システム";
@@ -90,14 +89,13 @@
 "settings.section.editing" = "編集と保存";
 "settings.autosave.title" = "保存済みファイルの変更を自動保存";
 "settings.autosave.caption" = "名称未設定の文書は、最初に ⌘S で保存するまで自動保存されません。";
-"settings.section.preview" = "プレビュー";
 "settings.preview.remoteMedia" = "リモートの HTTPS 画像・動画を表示";
-"settings.preview.remoteMediaCaption" = "文書フォルダ内やこのセッションでドロップしたローカル素材は、読み取り可能な場合にローカル表示されます。";
+"settings.preview.remoteMediaCaption" = "文書フォルダ内やドロップした素材はオフラインで表示します。";
 "settings.section.updates" = "ソフトウェアアップデート";
 "settings.updates.autoCheck" = "アップデートを自動的に確認";
 "settings.updates.autoDownload" = "アップデートを自動的にダウンロードしてインストール";
 "settings.updates.checkNow" = "今すぐ確認…";
-"settings.updates.unconfigured" = "自動アップデートは署名済みリリースビルドで有効になります。";
+"settings.updates.unconfigured" = "バージョン %@ · このビルドでは自動更新は利用できません。";
 "settings.updates.version" = "バージョン %@";
 
 /* Drag & Drop Intent */
@@ -116,10 +114,10 @@
 "settings.editing.syntaxHighlight" = "エディタで Markdown 構文をハイライト";
 "settings.editing.autoReload" = "未編集ファイルが外部で変更されたら自動で再読み込み";
 "settings.section.cli" = "コマンドラインツール";
-"settings.cli.install" = "‘sutto’ コマンドをインストール…";
+"settings.cli.install" = "インストール…";
 "settings.cli.reinstall" = "再インストール";
 "settings.cli.installedAt" = "%@ にインストール済み";
-"settings.cli.notInstalled" = "ターミナルから ‘sutto’ でファイルや標準入力を開けます。";
+"settings.cli.notInstalled" = "ターミナルからファイルや標準入力を開けます。";
 
 /* Export, Print, Preview Find, and Document Statistics */
 "menu.file.exportPDF" = "PDF として書き出す…";
@@ -140,3 +138,21 @@
 "error.clipboardImage.dirFailed" = "画像保存フォルダを作成できませんでした: %@";
 "error.clipboardImage.symlink" = "シンボリックリンク経由での画像保存は拒否されました: %@";
 "error.clipboardImage.writeFailed" = "貼り付けた画像を保存できませんでした（POSIX エラー %d）。";
+
+/* Settings Tabs & Subtitles (v1.7.1) */
+"settings.tab.general" = "一般";
+"settings.tab.preview" = "プレビュー";
+"settings.tab.system" = "システム";
+"settings.section.media" = "メディア";
+"settings.section.extensions" = "拡張機能";
+"settings.editing.syntaxHighlight.subtitle" = "見出し・強調・リンク・コードをエディタ上で色分けします。";
+"settings.editing.autoReload.subtitle" = "未編集のファイルが他アプリで更新されたら自動で反映します。";
+"settings.preview.alerts.subtitle" = "[!NOTE]・[!TIP]・[!WARNING] などの引用コールアウトを描画します。";
+"settings.preview.math.subtitle" = "行内 $…$ とブロック $$…$$ の数式をオフラインで描画します。";
+"settings.preview.mermaid.subtitle" = "mermaid コードブロックをオフラインで図として描画します。";
+"settings.cli.title" = "‘sutto’ コマンド";
+"settings.cli.hint" = "sutto README.md  ·  cat notes.md | sutto";
+"settings.updates.currentVersion" = "現在のバージョン";
+
+/* Outline Empty State (v1.7.1) */
+"outline.noMatches" = "一致する見出しはありません";

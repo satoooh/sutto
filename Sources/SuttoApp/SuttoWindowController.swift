@@ -961,6 +961,9 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         if textView.onEditDelta == nil {
             documentGeneration &+= 1
         }
+        if modeStateMachine.mode == .editor {
+            modeControl.setWritingQuietMode(true, animated: true)
+        }
         if let doc = document as? SuttoDocument {
             doc.editorTextDidChange()
         }
@@ -1304,6 +1307,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     }
 
     private func syncModeControl(animated: Bool) {
+        modeControl.setWritingQuietMode(false, animated: animated)
         switch modeStateMachine.mode {
         case .editor:
             modeControl.setSelectedSegment(0, animated: animated)

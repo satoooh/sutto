@@ -161,20 +161,20 @@ final class SuttoOutlineOverlayView: NSView, NSTextFieldDelegate, NSTableViewDat
         }
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearanceColors()
+    }
+
     func present(headings: [MarkdownHeadingItem], currentLine: Int) {
         previousFirstResponder = window?.firstResponder
         allHeadings = headings
         searchField.stringValue = ""
         applyFilter(query: "", preferredLine: currentLine)
         updateAppearanceColors()
-        isHidden = false
-        layer?.opacity = 0
-        let duration: CFTimeInterval = SuttoTheme.shouldReduceMotion ? 0.0 : 0.12
-        CATransaction.begin()
-        CATransaction.setAnimationDuration(duration)
-        CATransaction.setAnimationTimingFunction(SuttoTheme.easeOutTimingFunction)
+        // Frequency-gated motion: high-frequency keyboard panels open instantly (0 ms)
         layer?.opacity = 1
-        CATransaction.commit()
+        isHidden = false
         window?.makeFirstResponder(searchField)
     }
 
@@ -208,7 +208,15 @@ final class SuttoOutlineOverlayView: NSView, NSTextFieldDelegate, NSTableViewDat
     private func applyFilter(query: String, preferredLine: Int? = nil) {
         filteredHeadings = MarkdownOutlineExtractor.filter(allHeadings, query: query)
         tableView.reloadData()
-        emptyLabel.isHidden = !filteredHeadings.isEmpty
+        if filteredHeadings.isEmpty {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            emptyLabel.stringValue = (trimmed.isEmpty || allHeadings.isEmpty)
+                ? L10n.tr("outline.empty", fallback: "No headings in this document")
+                : L10n.tr("outline.noMatches", fallback: "No matching headings")
+            emptyLabel.isHidden = false
+        } else {
+            emptyLabel.isHidden = true
+        }
         updateCardHeight()
 
         if !filteredHeadings.isEmpty {

@@ -81,7 +81,6 @@
 "preview.copyHeadingLink" = "Copy heading link";
 
 /* Settings */
-"settings.window.title" = "Settings";
 "settings.section.appearance" = "Appearance";
 "settings.appearance.label" = "Appearance";
 "settings.appearance.system" = "System";
@@ -90,14 +89,13 @@
 "settings.section.editing" = "Editing & Saving";
 "settings.autosave.title" = "Automatically save changes to saved files";
 "settings.autosave.caption" = "Untitled documents aren’t saved to a file until you press ⌘S (a local recovery draft protects unsaved text).";
-"settings.section.preview" = "Preview";
 "settings.preview.remoteMedia" = "Load remote HTTPS images and videos";
-"settings.preview.remoteMediaCaption" = "Local media in the document folder or dropped during this session renders locally when available.";
+"settings.preview.remoteMediaCaption" = "Document-folder and dropped media render offline.";
 "settings.section.updates" = "Software Updates";
 "settings.updates.autoCheck" = "Automatically check for updates";
 "settings.updates.autoDownload" = "Automatically download and install updates";
 "settings.updates.checkNow" = "Check Now…";
-"settings.updates.unconfigured" = "Automatic updates are enabled in signed release builds.";
+"settings.updates.unconfigured" = "Version %@ · Automatic updates unavailable in this build.";
 "settings.updates.version" = "Version %@";
 
 /* Drag & Drop Intent */
@@ -116,10 +114,10 @@
 "settings.editing.syntaxHighlight" = "Highlight Markdown syntax in editor";
 "settings.editing.autoReload" = "Reload unmodified files automatically when changed externally";
 "settings.section.cli" = "Command Line Tool";
-"settings.cli.install" = "Install ‘sutto’…";
+"settings.cli.install" = "Install…";
 "settings.cli.reinstall" = "Reinstall";
 "settings.cli.installedAt" = "Installed at %@";
-"settings.cli.notInstalled" = "Open files or piped stdin from Terminal via ‘sutto’.";
+"settings.cli.notInstalled" = "Open files or piped stdin via ‘sutto’.";
 
 /* Export, Print, Preview Find, and Document Statistics */
 "menu.file.exportPDF" = "Export as PDF…";
@@ -140,3 +138,21 @@
 "error.clipboardImage.dirFailed" = "Could not create image folder at %@.";
 "error.clipboardImage.symlink" = "Refused to write pasted image through a symbolic link at %@.";
 "error.clipboardImage.writeFailed" = "Could not save pasted image (POSIX error %d).";
+
+/* Settings Tabs & Subtitles (v1.7.1) */
+"settings.tab.general" = "General";
+"settings.tab.preview" = "Preview";
+"settings.tab.system" = "System";
+"settings.section.media" = "Media";
+"settings.section.extensions" = "Extensions";
+"settings.editing.syntaxHighlight.subtitle" = "Color headings, emphasis, links, and code in the editor.";
+"settings.editing.autoReload.subtitle" = "Refresh clean files when another app edits them on disk.";
+"settings.preview.alerts.subtitle" = "Render [!NOTE], [!TIP], [!WARNING], and other callouts.";
+"settings.preview.math.subtitle" = "Render inline $…$ and block $$…$$ equations offline with KaTeX.";
+"settings.preview.mermaid.subtitle" = "Render fenced mermaid code blocks as SVG diagrams offline.";
+"settings.cli.title" = "‘sutto’ Command";
+"settings.cli.hint" = "sutto README.md  ·  cat notes.md | sutto";
+"settings.updates.currentVersion" = "Current Version";
+
+/* Outline Empty State (v1.7.1) */
+"outline.noMatches" = "No matching headings";
