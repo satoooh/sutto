@@ -208,6 +208,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     public func application(_ sender: NSApplication, openFiles filenames: [String]) {
         for filename in filenames {
             let url = URL(fileURLWithPath: filename)
+            if let stagedData = CLIInstaller.consumeAuthorizedStdinStagingFile(at: url) {
+                openUntitledFromStagedStdin(data: stagedData)
+                continue
+            }
             NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, error in
                 if let error {
                     Task { @MainActor in
@@ -217,6 +221,40 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             }
         }
         sender.reply(toOpenOrPrint: .success)
+    }
+
+    private func openUntitledFromStagedStdin(data: Data) {
+        guard let decoded = try? DocumentCodec.decode(data) else {
+            return
+        }
+        do {
+            // Reuse a lone pristine blank document if one was just created on launch
+            let existingDocs = NSDocumentController.shared.documents
+            let targetDoc: SuttoDocument?
+            if existingDocs.count == 1,
+               let first = existingDocs.first as? SuttoDocument,
+               first.fileURL == nil,
+               !first.isDocumentEdited,
+               first.currentText.isEmpty
+            {
+                targetDoc = first
+            } else {
+                targetDoc = try NSDocumentController.shared.openUntitledDocumentAndDisplay(true) as? SuttoDocument
+            }
+
+            if let doc = targetDoc,
+               let wc = doc.windowControllers.first as? SuttoWindowController
+            {
+                wc.loadInitialText(decoded.text)
+                if !decoded.text.isEmpty {
+                    doc.updateChangeCount(.changeDone)
+                }
+                wc.window?.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        } catch {
+            fputs("SUTTO_STDIN_OPEN_ERROR: \(error)\n", stderr)
+        }
     }
 
     @objc public func openSettings(_ sender: Any?) {
@@ -690,6 +728,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         editMenu.addItem(withTitle: L10n.tr("menu.edit.selectAll", fallback: "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenu.addItem(.separator())
 
+        let boldItem = editMenu.addItem(withTitle: L10n.tr("menu.edit.bold", fallback: "Bold"), action: #selector(SuttoTextView.toggleBold(_:)), keyEquivalent: "b")
+        boldItem.image = Self.menuSymbol("bold")
+        let italicItem = editMenu.addItem(withTitle: L10n.tr("menu.edit.italic", fallback: "Italic"), action: #selector(SuttoTextView.toggleItalic(_:)), keyEquivalent: "i")
+        italicItem.image = Self.menuSymbol("italic")
+        let codeItem = editMenu.addItem(withTitle: L10n.tr("menu.edit.inlineCode", fallback: "Inline Code"), action: #selector(SuttoTextView.toggleInlineCode(_:)), keyEquivalent: "e")
+        codeItem.image = Self.menuSymbol("chevron.left.forwardslash.chevron.right")
+        let linkItem = editMenu.addItem(withTitle: L10n.tr("menu.edit.insertLink", fallback: "Insert Link"), action: #selector(SuttoTextView.insertMarkdownLink(_:)), keyEquivalent: "k")
+        linkItem.image = Self.menuSymbol("link")
+        editMenu.addItem(.separator())
+
         let findItem = editMenu.addItem(withTitle: L10n.tr("menu.edit.find", fallback: "Find…"), action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "f")
         findItem.tag = Int(NSTextFinder.Action.showFindInterface.rawValue)
         let replaceItem = editMenu.addItem(withTitle: L10n.tr("menu.edit.findAndReplace", fallback: "Find and Replace…"), action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "f")
@@ -712,6 +760,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         splitItem.image = Self.menuSymbol("rectangle.split.2x1")
         let asMarkdownItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.previewAsMarkdown", fallback: "Preview as Markdown"), action: #selector(SuttoWindowController.togglePreviewAsMarkdown(_:)), keyEquivalent: "")
         asMarkdownItem.image = Self.menuSymbol("text.badge.checkmark")
+        let outlineItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.quickOutline", fallback: "Jump to Heading…"), action: #selector(SuttoWindowController.showQuickOutline(_:)), keyEquivalent: "O")
+        outlineItem.keyEquivalentModifierMask = [.command, .shift]
+        outlineItem.image = Self.menuSymbol("list.bullet.indent")
         viewMenu.addItem(.separator())
         let zoomInItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.zoomIn", fallback: "Zoom In"), action: #selector(SuttoWindowController.zoomIn(_:)), keyEquivalent: "+")
         zoomInItem.image = Self.menuSymbol("plus.magnifyingglass")

@@ -14,7 +14,7 @@ public final class WebViewPoolManager {
 
     private var policy = WebViewEvictionPolicy(maxHiddenWebViews: 1, idleTimeoutSeconds: 30.0)
     private var owners: [UUID: WeakOwner] = [:]
-    private var evictionTimer: Timer?
+    private var evictionTask: Task<Void, Never>?
     private var memoryPressureSource: DispatchSourceMemoryPressure?
 
     private struct WeakOwner {
@@ -27,7 +27,7 @@ public final class WebViewPoolManager {
             queue: .main
         )
         source.setEventHandler { [weak self] in
-            MainActor.assumeIsolated {
+            Task { @MainActor [weak self] in
                 self?.handleMemoryPressure()
             }
         }
@@ -75,18 +75,24 @@ public final class WebViewPoolManager {
     }
 
     private func rescheduleIdleTimer() {
-        evictionTimer?.invalidate()
-        evictionTimer = nil
+        evictionTask?.cancel()
+        evictionTask = nil
 
         guard let oldest = policy.hiddenRecords.first else {
             return
         }
         let elapsed = Date().timeIntervalSince(oldest.hiddenAt)
         let remaining = max(0.1, policy.idleTimeoutSeconds - elapsed)
-        evictionTimer = Timer.scheduledTimer(withTimeInterval: remaining, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.fireIdleEviction()
+        let delayNs = UInt64(remaining * 1_000_000_000)
+        evictionTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: delayNs)
+            } catch {
+                return
             }
+            guard let self, !Task.isCancelled else { return }
+            self.evictionTask = nil
+            self.fireIdleEviction()
         }
     }
 

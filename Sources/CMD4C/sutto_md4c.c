@@ -776,7 +776,16 @@ static int on_enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
         case MD_BLOCK_LI: {
             const MD_BLOCK_LI_DETAIL *d = (const MD_BLOCK_LI_DETAIL *)detail;
             if (d && d->is_task) {
+                uint32_t block_line = 0, block_utf16 = 0;
+                uint32_t task_line = 0, task_utf16 = 0;
+                line_index_lookup(&r->line_index, r->cur_top.src_byte_start, &block_line, &block_utf16);
+                line_index_lookup(&r->line_index, d->task_mark_offset, &task_line, &task_utf16);
                 buf_append_cstr(&r->arena, "<li class=\"task-list-item\"><input type=\"checkbox\" disabled");
+                if (task_utf16 >= block_utf16) {
+                    char attr[48];
+                    snprintf(attr, sizeof(attr), " data-task-rel-utf16=\"%u\"", task_utf16 - block_utf16);
+                    buf_append_cstr(&r->arena, attr);
+                }
                 if (d->task_mark == 'x' || d->task_mark == 'X') {
                     buf_append_cstr(&r->arena, " checked");
                 }

@@ -51,6 +51,81 @@ enum SuttoTheme {
             : NSColor(srgbRed: 0.431, green: 0.431, blue: 0.451, alpha: 1.0) // #6E6E73 (macOS secondaryLabel)
     }
 
+    static let syntaxMarkerInk = NSColor(name: nil) { appearance in
+        let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        if appearance.isDarkAppearance {
+            return highContrast
+                ? NSColor(srgbRed: 0.680, green: 0.680, blue: 0.700, alpha: 1.0)
+                : NSColor(srgbRed: 0.480, green: 0.480, blue: 0.510, alpha: 1.0)
+        }
+        return highContrast
+            ? NSColor(srgbRed: 0.340, green: 0.340, blue: 0.370, alpha: 1.0)
+            : NSColor(srgbRed: 0.545, green: 0.545, blue: 0.575, alpha: 1.0)
+    }
+
+    static let syntaxCodeBackground = NSColor(name: nil) { appearance in
+        appearance.isDarkAppearance
+            ? NSColor(srgbRed: 0.165, green: 0.165, blue: 0.180, alpha: 1.0)
+            : NSColor(srgbRed: 0.949, green: 0.949, blue: 0.961, alpha: 1.0)
+    }
+
+    static let syntaxCodeBlockInk = NSColor(name: nil) { appearance in
+        appearance.isDarkAppearance
+            ? NSColor(srgbRed: 0.820, green: 0.835, blue: 0.860, alpha: 1.0)
+            : NSColor(srgbRed: 0.230, green: 0.240, blue: 0.265, alpha: 1.0)
+    }
+
+    static let syntaxLinkInk = NSColor(name: nil) { appearance in
+        appearance.isDarkAppearance
+            ? NSColor(srgbRed: 0.251, green: 0.612, blue: 1.000, alpha: 1.0) // #409CFF
+            : NSColor(srgbRed: 0.000, green: 0.400, blue: 0.800, alpha: 1.0) // #0066CC
+    }
+
+    // TextKit 2 rendering attributes apply `.foregroundColor` and `.backgroundColor` cleanly without
+    // mutating `NSTextStorage` or triggering layout reflow; distinct color tokens keep every
+    // Markdown construct legible in both Light and Dark appearances.
+    static let syntaxHeadingInk = NSColor(name: nil) { appearance in
+        let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        if appearance.isDarkAppearance {
+            return highContrast
+                ? NSColor(srgbRed: 0.480, green: 0.780, blue: 1.000, alpha: 1.0)
+                : NSColor(srgbRed: 0.392, green: 0.710, blue: 1.000, alpha: 1.0) // Apple HIG systemBlue (Dark)
+        }
+        return highContrast
+            ? NSColor(srgbRed: 0.000, green: 0.255, blue: 0.620, alpha: 1.0)
+            : NSColor(srgbRed: 0.000, green: 0.365, blue: 0.745, alpha: 1.0)
+    }
+
+    static let syntaxStrongInk = NSColor(name: nil) { appearance in
+        let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        if appearance.isDarkAppearance {
+            return highContrast
+                ? NSColor(srgbRed: 1.000, green: 0.820, blue: 0.420, alpha: 1.0)
+                : NSColor(srgbRed: 0.996, green: 0.765, blue: 0.365, alpha: 1.0) // Warm amber accent
+        }
+        return highContrast
+            ? NSColor(srgbRed: 0.560, green: 0.240, blue: 0.000, alpha: 1.0)
+            : NSColor(srgbRed: 0.675, green: 0.310, blue: 0.020, alpha: 1.0)
+    }
+
+    static let syntaxEmphasisInk = NSColor(name: nil) { appearance in
+        let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        if appearance.isDarkAppearance {
+            return highContrast
+                ? NSColor(srgbRed: 0.820, green: 0.680, blue: 1.000, alpha: 1.0)
+                : NSColor(srgbRed: 0.750, green: 0.610, blue: 0.975, alpha: 1.0) // Subtle purple tint
+        }
+        return highContrast
+            ? NSColor(srgbRed: 0.350, green: 0.145, blue: 0.620, alpha: 1.0)
+            : NSColor(srgbRed: 0.435, green: 0.215, blue: 0.690, alpha: 1.0)
+    }
+
+    static let syntaxStrikeBackground = NSColor(name: nil) { appearance in
+        appearance.isDarkAppearance
+            ? NSColor(srgbRed: 1.0, green: 0.40, blue: 0.40, alpha: 0.12)
+            : NSColor(srgbRed: 0.85, green: 0.18, blue: 0.18, alpha: 0.08)
+    }
+
     static let segmentedTrack = NSColor(name: nil) { appearance in
         let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         if appearance.isDarkAppearance {

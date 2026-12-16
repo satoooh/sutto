@@ -25,7 +25,7 @@ public final class SuttoDocument: NSDocument {
     public private(set) var documentFormat: DocumentFileFormat = .untitled
     public private(set) var initialText: String = ""
 
-    private var recoveryTimer: Timer?
+    private var recoveryTask: Task<Void, Never>?
     private var firstPendingRecoveryDate: Date?
     private var lastPendingEditDate: Date?
     private static let isAutomatedBenchMode: Bool = CommandLine.arguments.contains {
@@ -37,12 +37,18 @@ public final class SuttoDocument: NSDocument {
     private var autosaveTask: Task<Void, Never>?
     private var activeAutosaveWriteTask: Task<Void, Never>?
     private var activeAutosaveGate: AtomicSaveCancellationGate?
+    private var fileWatcher: ExternalFileWatcher?
     private var isAutosaveInFlight = false
+    private var isExternalReadInFlight = false
+    private var needsAnotherExternalRead = false
+    private var externalReadGeneration: UInt64 = 0
     private var isClosed = false
     private var hasPendingTextEdit = false
     private var editRevision: UInt64 = 0
     public var allowAutosaveInAutomatedTests: Bool = false
+    public var allowAutoReloadInAutomatedTests: Bool = false
     public var autosaveIdleDelayOverride: TimeInterval?
+    public private(set) var externalAutoReloadCount: Int = 0
 
     private var pendingSaveRequest: PendingSaveRequest?
     private weak var primaryWindowController: SuttoWindowController?
@@ -105,6 +111,115 @@ public final class SuttoDocument: NSDocument {
                 self?.scheduleAutosaveIfNeeded()
             }
         }
+        fileWatcher = ExternalFileWatcher { [weak self] in
+            self?.handleExternalFileChangeEvent()
+        }
+        if let url = fileURL {
+            fileWatcher?.watch(url: url)
+        }
+    }
+
+    private func handleExternalFileChangeEvent() {
+        guard !isClosed,
+              let url = fileURL,
+              let knownFP = fileFingerprint,
+              !(Self.isAutomatedBenchMode && !allowAutoReloadInAutomatedTests)
+        else { return }
+
+        if isAutosaveInFlight || isExternalReadInFlight {
+            needsAnotherExternalRead = true
+            return
+        }
+
+        isExternalReadInFlight = true
+        needsAnotherExternalRead = false
+        externalReadGeneration &+= 1
+        let readGen = externalReadGeneration
+        let resolvedURL = url.resolvingSymlinksInPath()
+
+        Task { @MainActor [weak self] in
+            enum DiskReadOutcome: Sendable {
+                case missing
+                case unchanged(Date?)
+                case invalidUTF8
+                case decoded(DecodedDocument, FileFingerprint)
+            }
+
+            let outcome: DiskReadOutcome = await Task.detached(priority: .utility) {
+                guard let data = try? Data(contentsOf: resolvedURL) else {
+                    return .missing
+                }
+                let values = try? resolvedURL.resourceValues(forKeys: [.contentModificationDateKey])
+                let fp = FileFingerprint.compute(for: data, modificationDate: values?.contentModificationDate)
+                if fp.matchesContent(of: knownFP) {
+                    return .unchanged(fp.modificationDate)
+                }
+                guard let decoded = try? DocumentCodec.decode(data) else {
+                    return .invalidUTF8
+                }
+                return .decoded(decoded, fp)
+            }.value
+
+            guard let self else { return }
+            self.isExternalReadInFlight = false
+
+            guard !self.isClosed,
+                  self.externalReadGeneration == readGen,
+                  self.fileURL == url,
+                  self.fileFingerprint == knownFP
+            else {
+                if !self.isClosed && self.needsAnotherExternalRead {
+                    self.needsAnotherExternalRead = false
+                    self.handleExternalFileChangeEvent()
+                }
+                return
+            }
+
+            switch outcome {
+            case .missing:
+                self.autosavePolicy.suspendForExternalConflict()
+            case .unchanged(let modDate):
+                self.fileModificationDate = modDate
+                if !(self.isDocumentEdited || self.hasPendingTextEdit) {
+                    self.autosavePolicy.clearExternalConflictSuspension()
+                }
+            case .invalidUTF8:
+                self.autosavePolicy.suspendForExternalConflict()
+            case .decoded(let decoded, let diskFP):
+                let isDirty = self.isDocumentEdited || self.hasPendingTextEdit
+                let isIME = self.primaryWindowController?.textView.hasMarkedText() == true
+                let autoReloadEnabled = self.preferencesStore.load().autoReloadCleanFilesEnabled
+
+                if isIME && !isDirty && autoReloadEnabled {
+                    // Defer clean reload until IME composition ends so active preedit is never clobbered
+                    self.needsAnotherExternalRead = true
+                    self.autosavePolicy.suspendForExternalConflict()
+                } else if isDirty || isIME || !autoReloadEnabled {
+                    self.autosavePolicy.suspendForExternalConflict()
+                } else {
+                    self.editRevision &+= 1
+                    self.hasPendingTextEdit = false
+                    self.cancelPendingAndInFlightAutosave()
+                    self.autosavePolicy.clearExternalConflictSuspension()
+                    self.initialText = decoded.text
+                    self.textMetadata = decoded.metadata
+                    self.fileFingerprint = diskFP
+                    self.fileModificationDate = diskFP.modificationDate
+                    self.undoManager?.removeAllActions()
+                    self.updateChangeCount(.changeCleared)
+                    self.clearRecoveryDraft()
+                    self.externalAutoReloadCount += 1
+                    self.primaryWindowController?.applyExternalCleanReload(decoded.text)
+                }
+            }
+
+            if self.needsAnotherExternalRead,
+               self.primaryWindowController?.textView.hasMarkedText() != true
+            {
+                self.needsAnotherExternalRead = false
+                self.handleExternalFileChangeEvent()
+            }
+        }
     }
 
     private func cancelPendingAndInFlightAutosave() {
@@ -157,6 +272,7 @@ public final class SuttoDocument: NSDocument {
             self.fileFingerprint = fingerprint
             self.documentFormat = format
             self.saveFormatChoice = format == .plainText ? .plainText : .markdown
+            self.fileWatcher?.watch(url: url)
             self.primaryWindowController?.loadInitialText(decoded.text)
         }
     }
@@ -313,6 +429,10 @@ public final class SuttoDocument: NSDocument {
             }
             return
         }
+        if needsAnotherExternalRead {
+            needsAnotherExternalRead = false
+            handleExternalFileChangeEvent()
+        }
         scheduleAutosaveIfNeeded()
     }
 
@@ -411,6 +531,7 @@ public final class SuttoDocument: NSDocument {
                 }
                 self.primaryWindowController?.documentFormatDidUpdate(self.documentFormat)
                 self.primaryWindowController?.synchronizeWindowTitleWithDocumentName()
+                self.fileWatcher?.watch(url: url)
             }
             completionHandler(nil)
         } catch let saveError as FileSaveError {
@@ -620,15 +741,25 @@ public final class SuttoDocument: NSDocument {
             if self.activeAutosaveGate === gate {
                 self.activeAutosaveGate = nil
             }
+            let shouldDrainExternalRead = self.needsAnotherExternalRead
+            if shouldDrainExternalRead {
+                self.needsAnotherExternalRead = false
+            }
 
             switch result {
             case .failure(let error):
                 if let saveError = error as? FileSaveError, case .cancelled = saveError {
+                    if shouldDrainExternalRead && !self.isClosed {
+                        self.handleExternalFileChangeEvent()
+                    }
                     return
                 }
                 guard !self.isClosed else { return }
                 self.autosavePolicy.suspendForExternalConflict()
                 if let saveError = error as? FileSaveError, case .externalModificationDetected = saveError {
+                    if shouldDrainExternalRead {
+                        self.handleExternalFileChangeEvent()
+                    }
                     return
                 }
                 fputs("Sutto autosave failed: \(error)\n", stderr)
@@ -655,6 +786,9 @@ public final class SuttoDocument: NSDocument {
                     if divergesFromDisk {
                         self.scheduleAutosaveIfNeeded()
                     }
+                }
+                if shouldDrainExternalRead {
+                    self.handleExternalFileChangeEvent()
                 }
             }
         }
@@ -694,29 +828,39 @@ public final class SuttoDocument: NSDocument {
             persistRecoveryDraftIfNeeded()
             return
         }
-        if recoveryTimer?.isValid == true {
+        if recoveryTask != nil {
             return
         }
         let delay: TimeInterval = min(1.0, max(0.05, 5.0 - elapsed))
-        recoveryTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.handleRecoveryTimerFired()
+        let delayNs = UInt64(delay * 1_000_000_000)
+        recoveryTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: delayNs)
+            } catch {
+                return
             }
+            guard let self, !Task.isCancelled else { return }
+            self.handleRecoveryTimerFired()
         }
     }
 
     private func handleRecoveryTimerFired() {
-        recoveryTimer?.invalidate()
-        recoveryTimer = nil
+        recoveryTask?.cancel()
+        recoveryTask = nil
         let now = Date()
         let sinceFirst = now.timeIntervalSince(firstPendingRecoveryDate ?? now)
         let sinceLast = now.timeIntervalSince(lastPendingEditDate ?? now)
         if sinceLast < 0.95 && sinceFirst < 4.95 {
             let nextDelay = min(max(0.05, 1.0 - sinceLast), max(0.05, 5.0 - sinceFirst))
-            recoveryTimer = Timer.scheduledTimer(withTimeInterval: nextDelay, repeats: false) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.handleRecoveryTimerFired()
+            let delayNs = UInt64(nextDelay * 1_000_000_000)
+            recoveryTask = Task { @MainActor [weak self] in
+                do {
+                    try await Task.sleep(nanoseconds: delayNs)
+                } catch {
+                    return
                 }
+                guard let self, !Task.isCancelled else { return }
+                self.handleRecoveryTimerFired()
             }
             return
         }
@@ -724,8 +868,8 @@ public final class SuttoDocument: NSDocument {
     }
 
     public func persistRecoveryDraftIfNeeded() {
-        recoveryTimer?.invalidate()
-        recoveryTimer = nil
+        recoveryTask?.cancel()
+        recoveryTask = nil
         firstPendingRecoveryDate = nil
         lastPendingEditDate = nil
 
@@ -761,8 +905,8 @@ public final class SuttoDocument: NSDocument {
     }
 
     public func clearRecoveryDraft() {
-        recoveryTimer?.invalidate()
-        recoveryTimer = nil
+        recoveryTask?.cancel()
+        recoveryTask = nil
         firstPendingRecoveryDate = nil
         lastPendingEditDate = nil
         recoveryStore.removeDraft(id: documentID)
@@ -771,6 +915,8 @@ public final class SuttoDocument: NSDocument {
     public override func close() {
         isClosed = true
         pendingSaveRequest = nil
+        fileWatcher?.stop()
+        fileWatcher = nil
         cancelPendingAndInFlightAutosave()
         observerBag.invalidateAll()
         clearRecoveryDraft()

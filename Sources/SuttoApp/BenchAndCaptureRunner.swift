@@ -594,6 +594,109 @@ enum BenchAndCaptureRunner {
             }
             let mediaDropAndCSPOK = localImgDecoded && localVidMounted && blockedStayedPlaceholder && cspRemoteOffOK && cspRemoteOnOK
 
+            // 10. Viewport Markdown syntax highlighting (zero dirty/TK1 side-effect) + Smart Markdown Editing
+            if wc.currentDisplayMode != .editor {
+                wc.togglePreview(nil)
+                if wc.currentDisplayMode != .editor {
+                    wc.togglePreview(nil)
+                }
+            }
+            let smartURL = tempDir.appendingPathComponent("smart-edit.md")
+            doc.undoManager?.removeAllActions()
+            wc.loadInitialText("# Title\n\n- First item")
+            await withCheckedContinuation { cont in
+                doc.save(to: smartURL, ofType: "net.daringfireball.markdown", for: .saveAsOperation) { _ in
+                    cont.resume()
+                }
+            }
+            doc.undoManager?.removeAllActions()
+            wc.textView.applyViewportSyntaxHighlightNow()
+            let hlCleanTK2 = !doc.isDocumentEdited && wc.textView.isUsingTextKit2
+            doc.undoManager?.groupsByEvent = false
+            doc.undoManager?.beginUndoGrouping()
+            wc.textView.setSelectedRange(NSRange(location: (wc.textView.string as NSString).length, length: 0))
+            wc.textView.insertNewline(nil)
+            doc.undoManager?.endUndoGrouping()
+            let listContinuedOK = wc.textView.string == "# Title\n\n- First item\n- "
+            doc.undoManager?.beginUndoGrouping()
+            wc.textView.setSelectedRange(NSRange(location: 2, length: 5)) // "Title"
+            wc.textView.toggleBold(nil)
+            doc.undoManager?.endUndoGrouping()
+            let boldWrappedOK = wc.textView.string == "# **Title**\n\n- First item\n- "
+            doc.undoManager?.undo()
+            let boldUndoneOK = wc.textView.string == "# Title\n\n- First item\n- "
+            doc.undoManager?.groupsByEvent = true
+            let syntaxAndSmartOK = hlCleanTK2 && listContinuedOK && boldWrappedOK && boldUndoneOK
+
+            // 11. Preview interactive task checkbox toggle + offline code syntax highlighting
+            let taskCodeMD = """
+            - [ ] Buy coffee
+            - [x] Ship Sutto
+
+            ```swift
+            let answer = 42
+            ```
+            """
+            doc.undoManager?.removeAllActions()
+            wc.loadInitialText(taskCodeMD)
+            wc.toggleSplitView(nil)
+            var codeHighlightedOK = false
+            var checkboxReadyOK = false
+            for _ in 0..<25 {
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                codeHighlightedOK = await evalJSBool(
+                    webView: wc.markdownPreview.webView,
+                    script: "document.querySelectorAll('code[data-highlighted=\"true\"] .tok-kw').length >= 1"
+                ) ?? false
+                checkboxReadyOK = await evalJSBool(
+                    webView: wc.markdownPreview.webView,
+                    script: "(() => { const cb = document.querySelector('li.task-list-item input[type=\"checkbox\"]'); return Boolean(cb && !cb.disabled && cb.dataset.taskRelUtf16); })()"
+                ) ?? false
+                if codeHighlightedOK && checkboxReadyOK { break }
+            }
+            let clickedTask = await evalJSBool(
+                webView: wc.markdownPreview.webView,
+                script: "(() => { const cb = document.querySelector('li.task-list-item input[type=\"checkbox\"]'); if (!cb) return false; cb.click(); return true; })()"
+            ) ?? false
+            var taskToggledEditorOK = false
+            for _ in 0..<20 {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                if wc.textView.string.contains("- [x] Buy coffee") {
+                    taskToggledEditorOK = true
+                    break
+                }
+            }
+            wc.textView.breakUndoCoalescing()
+            doc.undoManager?.undo()
+            let taskUndoOK = wc.textView.string == taskCodeMD
+            let taskAndCodeHLOK = codeHighlightedOK && checkboxReadyOK && clickedTask && taskToggledEditorOK && taskUndoOK
+
+            // 12. Clean external file auto-reload (git / external editor atomic replace)
+            let reloadURL = tempDir.appendingPathComponent("auto-reload.md")
+            doc.undoManager?.removeAllActions()
+            wc.loadInitialText("# Before External\n")
+            await withCheckedContinuation { cont in
+                doc.save(to: reloadURL, ofType: "net.daringfireball.markdown", for: .saveAsOperation) { _ in
+                    cont.resume()
+                }
+            }
+            doc.undoManager?.removeAllActions()
+            doc.allowAutoReloadInAutomatedTests = true
+            let reloadBeforeCount = doc.externalAutoReloadCount
+            try? "# Updated Externally\n".write(to: reloadURL, atomically: true, encoding: .utf8)
+            var autoReloadOK = false
+            for _ in 0..<25 {
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                if doc.externalAutoReloadCount > reloadBeforeCount
+                    && wc.textView.string == "# Updated Externally\n"
+                    && !doc.isDocumentEdited
+                {
+                    autoReloadOK = true
+                    break
+                }
+            }
+            doc.allowAutoReloadInAutomatedTests = false
+
             let pass = imePreviewOK
                 && imeSaveOK
                 && imeSplitNoLeakOK
@@ -608,7 +711,10 @@ enum BenchAndCaptureRunner {
                 && autosaveOK
                 && appearanceSwitchOK
                 && mediaDropAndCSPOK
-            print("SUTTO_E2E_GUI ime_preview=\(imePreviewOK) ime_save=\(imeSaveOK) ime_split_no_leak=\(imeSplitNoLeakOK) ime_plain_no_leak=\(imePlainSplitNoLeakOK) first_load_zoom=\(firstLoadZoomOK) external_single_sheet=\(externalSingleSheetOK) top_scroll_y=\(String(format: "%.1f", initialPreviewScrollY ?? -1)) fragment_scroll=\(fragmentScrollOK) scroll_y=\(String(format: "%.1f", scrollY)) watchdog_recovery=\(watchdogRecoveryOK) headings_survived=\(headingsSurvived) a11y=\(a11yOK) height26=\(height26OK) kbd_focus=\(keyboardModeFocusOK) autosave=\(autosaveOK) appearance=\(appearanceSwitchOK) media_dnd_csp=\(mediaDropAndCSPOK) verdict=\(pass ? "PASS" : "FAIL")")
+                && syntaxAndSmartOK
+                && taskAndCodeHLOK
+                && autoReloadOK
+            print("SUTTO_E2E_GUI ime_preview=\(imePreviewOK) ime_save=\(imeSaveOK) ime_split_no_leak=\(imeSplitNoLeakOK) ime_plain_no_leak=\(imePlainSplitNoLeakOK) first_load_zoom=\(firstLoadZoomOK) external_single_sheet=\(externalSingleSheetOK) top_scroll_y=\(String(format: "%.1f", initialPreviewScrollY ?? -1)) fragment_scroll=\(fragmentScrollOK) scroll_y=\(String(format: "%.1f", scrollY)) watchdog_recovery=\(watchdogRecoveryOK) headings_survived=\(headingsSurvived) a11y=\(a11yOK) height26=\(height26OK) kbd_focus=\(keyboardModeFocusOK) autosave=\(autosaveOK) appearance=\(appearanceSwitchOK) media_dnd_csp=\(mediaDropAndCSPOK) syntax_smart=\(syntaxAndSmartOK) task_code_hl=\(taskAndCodeHLOK) auto_reload=\(autoReloadOK) verdict=\(pass ? "PASS" : "FAIL")")
             cleanupAndExit(pass ? 0 : 1)
         }
     }

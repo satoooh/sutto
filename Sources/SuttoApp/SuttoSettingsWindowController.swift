@@ -12,7 +12,9 @@ final class SuttoSettingsWindowController: NSWindowController {
     private let observerBag = ObserverBag()
 
     private let appearanceSegment = NSSegmentedControl()
+    private let syntaxHighlightCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let autosaveCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let autoReloadCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let remoteMediaCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let alertsCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let mathCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
@@ -21,6 +23,8 @@ final class SuttoSettingsWindowController: NSWindowController {
     private let autoDownloadUpdatesCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let checkNowButton = NSButton(title: "", target: nil, action: nil)
     private let updatesStatusLabel = NSTextField(labelWithString: "")
+    private let cliStatusLabel = NSTextField(labelWithString: "")
+    private let installCLIButton = NSButton(title: "", target: nil, action: nil)
 
     init(
         preferencesStore: AppPreferencesStore,
@@ -115,6 +119,11 @@ final class SuttoSettingsWindowController: NSWindowController {
         )
 
         // 2. Editing & Saving section
+        syntaxHighlightCheckbox.title = L10n.tr("settings.editing.syntaxHighlight", fallback: "Highlight Markdown syntax in editor")
+        syntaxHighlightCheckbox.font = .systemFont(ofSize: 13)
+        syntaxHighlightCheckbox.target = self
+        syntaxHighlightCheckbox.action = #selector(syntaxHighlightToggled(_:))
+
         autosaveCheckbox.title = L10n.tr("settings.autosave.title", fallback: "Automatically save changes to saved files")
         autosaveCheckbox.font = .systemFont(ofSize: 13)
         autosaveCheckbox.target = self
@@ -123,10 +132,16 @@ final class SuttoSettingsWindowController: NSWindowController {
         let autosaveCaption = makeCaptionLabel(
             L10n.tr("settings.autosave.caption", fallback: "Untitled documents aren’t saved to a file until you press ⌘S (a local recovery draft protects unsaved text).")
         )
+
+        autoReloadCheckbox.title = L10n.tr("settings.editing.autoReload", fallback: "Reload unmodified files automatically when changed externally")
+        autoReloadCheckbox.font = .systemFont(ofSize: 13)
+        autoReloadCheckbox.target = self
+        autoReloadCheckbox.action = #selector(autoReloadToggled(_:))
+
         rootStack.addArrangedSubview(
             makeSectionCard(
                 title: L10n.tr("settings.section.editing", fallback: "Editing & Saving"),
-                rows: [autosaveCheckbox, autosaveCaption]
+                rows: [syntaxHighlightCheckbox, makeHairlineDivider(), autosaveCheckbox, autosaveCaption, autoReloadCheckbox]
             )
         )
 
@@ -202,12 +217,36 @@ final class SuttoSettingsWindowController: NSWindowController {
             )
         )
 
+        // 5. Command Line Tool section
+        cliStatusLabel.font = .systemFont(ofSize: 11)
+        cliStatusLabel.textColor = .secondaryLabelColor
+        cliStatusLabel.lineBreakMode = .byTruncatingMiddle
+
+        installCLIButton.title = L10n.tr("settings.cli.install", fallback: "Install ‘sutto’…")
+        installCLIButton.bezelStyle = .rounded
+        installCLIButton.controlSize = .regular
+        installCLIButton.target = self
+        installCLIButton.action = #selector(installCLIClicked(_:))
+
+        let cliRow = NSStackView(views: [cliStatusLabel, NSView(), installCLIButton])
+        cliRow.orientation = .horizontal
+        cliRow.alignment = .centerY
+        cliRow.spacing = 8
+        cliRow.translatesAutoresizingMaskIntoConstraints = false
+
+        rootStack.addArrangedSubview(
+            makeSectionCard(
+                title: L10n.tr("settings.section.cli", fallback: "Command Line Tool"),
+                rows: [cliRow]
+            )
+        )
+
         for arranged in rootStack.arrangedSubviews {
             arranged.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
         }
         window?.layoutIfNeeded()
         if let fitting = window?.contentView?.fittingSize, fitting.height > 200 {
-            window?.setContentSize(NSSize(width: 480, height: max(460, ceil(fitting.height))))
+            window?.setContentSize(NSSize(width: 480, height: max(560, ceil(fitting.height))))
         }
     }
 
@@ -293,8 +332,19 @@ final class SuttoSettingsWindowController: NSWindowController {
         case .dark:
             appearanceSegment.selectedSegment = 2
         }
+        syntaxHighlightCheckbox.state = prefs.syntaxHighlightingEnabled ? .on : .off
         autosaveCheckbox.state = prefs.autosaveEnabled ? .on : .off
+        autoReloadCheckbox.state = prefs.autoReloadCleanFilesEnabled ? .on : .off
         remoteMediaCheckbox.state = prefs.loadRemoteMediaEnabled ? .on : .off
+
+        switch CLIInstaller.currentStatus() {
+        case .installed(let path):
+            cliStatusLabel.stringValue = L10n.format("settings.cli.installedAt", fallback: "Installed at %@", path)
+            installCLIButton.title = L10n.tr("settings.cli.reinstall", fallback: "Reinstall")
+        case .notInstalled:
+            cliStatusLabel.stringValue = L10n.tr("settings.cli.notInstalled", fallback: "Open files or piped stdin from Terminal via ‘sutto’.")
+            installCLIButton.title = L10n.tr("settings.cli.install", fallback: "Install ‘sutto’…")
+        }
 
         let ext = extensionStore.load()
         alertsCheckbox.state = ext.githubAlertsEnabled ? .on : .off
@@ -340,11 +390,35 @@ final class SuttoSettingsWindowController: NSWindowController {
         NotificationCenter.default.post(name: AppDelegate.appPreferencesDidChangeNotification, object: nil)
     }
 
+    @objc private func syntaxHighlightToggled(_ sender: NSButton) {
+        var prefs = preferencesStore.load()
+        prefs.syntaxHighlightingEnabled = (sender.state == .on)
+        preferencesStore.save(prefs)
+        NotificationCenter.default.post(name: AppDelegate.appPreferencesDidChangeNotification, object: nil)
+    }
+
     @objc private func autosaveToggled(_ sender: NSButton) {
         var prefs = preferencesStore.load()
         prefs.autosaveEnabled = (sender.state == .on)
         preferencesStore.save(prefs)
         NotificationCenter.default.post(name: AppDelegate.appPreferencesDidChangeNotification, object: nil)
+    }
+
+    @objc private func autoReloadToggled(_ sender: NSButton) {
+        var prefs = preferencesStore.load()
+        prefs.autoReloadCleanFilesEnabled = (sender.state == .on)
+        preferencesStore.save(prefs)
+        NotificationCenter.default.post(name: AppDelegate.appPreferencesDidChangeNotification, object: nil)
+    }
+
+    @objc private func installCLIClicked(_ sender: Any?) {
+        do {
+            let path = try CLIInstaller.install()
+            cliStatusLabel.stringValue = L10n.format("settings.cli.installedAt", fallback: "Installed at %@", path)
+            installCLIButton.title = L10n.tr("settings.cli.reinstall", fallback: "Reinstall")
+        } catch {
+            NSApp.presentError(error)
+        }
     }
 
     @objc private func remoteMediaToggled(_ sender: NSButton) {

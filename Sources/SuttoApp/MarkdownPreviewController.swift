@@ -371,9 +371,12 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
     public var onScrollOffsetChanged: ((CGFloat) -> Void)?
     public var onPatchApplied: ((UInt64, Double) -> Void)?
     public var onMermaidWatchdogTriggered: ((String) -> Void)?
+    public var onToggleTask: ((UInt64, Int, String, Int, Bool) -> Void)?
+    public var onJumpToBlock: ((UInt64, Int) -> Void)?
 
     public private(set) var webView: WKWebView?
     public private(set) var renderedBlocks: [RenderedBlock] = []
+    public private(set) var appliedBlocks: [RenderedBlock] = []
     public private(set) var lastAppliedGeneration: UInt64 = 0
     public private(set) var lastAppliedSettings: ExtensionSettings?
     public private(set) var isWebViewReady = false
@@ -527,6 +530,7 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         self.webViewEpoch &+= 1
         self.isWebViewReady = false
         self.isSendingPatch = false
+        self.appliedBlocks = []
         self.lastAppliedGeneration = 0
         self.lastAppliedSettings = nil
         self.nativeShellLoadCount += 1
@@ -577,6 +581,7 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         isWebViewReady = false
         isSendingPatch = false
         queuedOutput = nil
+        appliedBlocks = []
         lastAppliedGeneration = 0
         lastAppliedSettings = nil
         isMarkedHidden = false
@@ -667,6 +672,14 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         wv.evaluateJavaScript("window.__sutto && window.__sutto.setHeaderInset(\(Int(clamped)));", completionHandler: nil)
     }
 
+    public func syncCheckbox(blockIndex: Int, relUTF16: Int, checked: Bool) {
+        guard isWebViewReady, let wv = webView else { return }
+        wv.evaluateJavaScript(
+            "window.__sutto && window.__sutto.syncCheckbox(\(blockIndex), \(relUTF16), \(checked ? "true" : "false"));",
+            completionHandler: nil
+        )
+    }
+
     public func fetchMetrics(completion: @escaping @MainActor ([String: Any]?) -> Void) {
         guard isWebViewReady, let wv = webView else {
             completion(nil)
@@ -729,6 +742,7 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
 
         let gen = output.generation
         let settings = output.settings
+        let sentBlocks = output.rendered.blocks
         let epoch = webViewEpoch
         let scopeGen = mediaScopeGeneration
         isSendingPatch = true
@@ -744,6 +758,7 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
                 guard let self, self.webViewEpoch == epoch else { return }
                 self.isSendingPatch = false
                 if succeeded && self.mediaScopeGeneration == scopeGen {
+                    self.appliedBlocks = sentBlocks
                     self.lastAppliedGeneration = gen
                     self.lastAppliedSettings = settings
                     self.recentTerminationDates.removeAll()
@@ -811,6 +826,21 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
                 let pb = NSPasteboard.general
                 pb.clearContents()
                 pb.setString(text, forType: .string)
+            }
+        case "toggleTask":
+            if let genNum = body["generation"] as? NSNumber,
+               let blockIndex = body["blockIndex"] as? Int,
+               let blockHash = body["blockHash"] as? String,
+               let relUTF16 = body["relUTF16"] as? Int,
+               let checked = body["checked"] as? Bool
+            {
+                onToggleTask?(genNum.uint64Value, blockIndex, blockHash, relUTF16, checked)
+            }
+        case "jumpToBlock":
+            if let genNum = body["generation"] as? NSNumber,
+               let blockIndex = body["blockIndex"] as? Int
+            {
+                onJumpToBlock?(genNum.uint64Value, blockIndex)
             }
         default:
             break

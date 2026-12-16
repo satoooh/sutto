@@ -6,7 +6,8 @@ public enum PreviewSecurityPolicy {
     public static let allowedAssetPaths: Set<String> = [
         "/katex/katex.min.css",
         "/katex/katex.min.js",
-        "/mermaid/mermaid.min.js"
+        "/mermaid/mermaid.min.js",
+        "/highlight/sutto-highlight.js"
     ]
 
     public static func isAllowedAssetPath(_ path: String) -> Bool {
