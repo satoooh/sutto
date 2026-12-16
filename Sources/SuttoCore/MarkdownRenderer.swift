@@ -163,4 +163,110 @@ public enum MarkdownRenderer {
             )
         }
     }
+
+    public struct RenderedHeadingTarget: Sendable, Equatable {
+        public let id: String
+        public let lineStart: Int
+        public let utf16Start: Int
+        public let blockIndex: Int
+
+        public init(id: String, lineStart: Int, utf16Start: Int, blockIndex: Int) {
+            self.id = id
+            self.lineStart = lineStart
+            self.utf16Start = utf16Start
+            self.blockIndex = blockIndex
+        }
+    }
+
+    /// Finds the rendered heading block whose `sutto_md4c.c`-emitted `id="..."` matches `fragment`.
+    /// Uses the C renderer directly so links, entities, images, multi-line Setext headings,
+    /// blockquoted/list headings, ASCII case folding, and `-1`/`-2` deduplication match 100%.
+    public static func findHeadingTarget(
+        matchingFragment rawFragment: String,
+        in markdown: String,
+        settings: ExtensionSettings = .defaults,
+        decodePercentEncoding: Bool = false
+    ) -> RenderedHeadingTarget? {
+        let stripped = rawFragment.hasPrefix("#") ? String(rawFragment.dropFirst()) : rawFragment
+        let normalized = (decodePercentEncoding ? (stripped.removingPercentEncoding ?? stripped) : stripped)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return nil }
+
+        let rendered = render(markdown, settings: settings)
+        let targets = extractHeadingTargets(from: rendered.blocks)
+        if let exact = targets.first(where: { $0.id == normalized }) {
+            return exact
+        }
+        let asciiLower = asciiLowercased(normalized)
+        return targets.first(where: { asciiLowercased($0.id) == asciiLower })
+    }
+
+    public static func extractHeadingTargets(from blocks: [RenderedBlock]) -> [RenderedHeadingTarget] {
+        var result: [RenderedHeadingTarget] = []
+        for (blockIndex, block) in blocks.enumerated() {
+            let html = block.html
+            var searchStart = html.startIndex
+            while let lt = html.range(of: "<h", range: searchStart..<html.endIndex) {
+                let digitIdx = lt.upperBound
+                guard digitIdx < html.endIndex,
+                      let levelChar = html[digitIdx].asciiValue,
+                      levelChar >= 0x31 && levelChar <= 0x36
+                else {
+                    searchStart = lt.upperBound
+                    continue
+                }
+                let afterDigit = html.index(after: digitIdx)
+                guard afterDigit < html.endIndex,
+                      html[afterDigit] == " " || html[afterDigit] == ">"
+                else {
+                    searchStart = afterDigit
+                    continue
+                }
+                guard let tagEnd = html.range(of: ">", range: afterDigit..<html.endIndex) else {
+                    break
+                }
+                let tagSlice = html[afterDigit..<tagEnd.lowerBound]
+                if let idAttr = tagSlice.range(of: "id=\"") {
+                    let idStart = idAttr.upperBound
+                    if let idEnd = tagSlice[idStart...].firstIndex(of: "\"") {
+                        let rawID = String(tagSlice[idStart..<idEnd])
+                        let id = decodeBasicHTMLEntities(rawID)
+                        if !id.isEmpty {
+                            result.append(RenderedHeadingTarget(
+                                id: id,
+                                lineStart: block.lineStart,
+                                utf16Start: block.utf16Start,
+                                blockIndex: blockIndex
+                            ))
+                        }
+                    }
+                }
+                searchStart = tagEnd.upperBound
+            }
+        }
+        return result
+    }
+
+    private static func asciiLowercased(_ s: String) -> String {
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(s.utf8.count)
+        for b in s.utf8 {
+            if b >= 0x41 && b <= 0x5A {
+                bytes.append(b + 32)
+            } else {
+                bytes.append(b)
+            }
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    private static func decodeBasicHTMLEntities(_ s: String) -> String {
+        guard s.contains("&") else { return s }
+        return s
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&amp;", with: "&")
+    }
 }

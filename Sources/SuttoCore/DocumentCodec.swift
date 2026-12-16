@@ -1,3 +1,4 @@
+import Compression
 import CryptoKit
 import Foundation
 
@@ -20,6 +21,9 @@ public enum LineEnding: String, Codable, Sendable, Equatable {
 }
 
 public struct MixedLineEndingRecord: Codable, Sendable, Equatable {
+    public static let maxSupportedLineCount = 2_000_000
+    private static let allowedEndings: Set<String> = ["", "\n", "\r\n", "\r"]
+
     public let originalLineHashes: [UInt64]
     public let originalEndings: [String]
     public let fallbackEnding: LineEnding
@@ -28,6 +32,173 @@ public struct MixedLineEndingRecord: Codable, Sendable, Equatable {
         self.originalLineHashes = originalLineHashes
         self.originalEndings = originalEndings
         self.fallbackEnding = fallbackEnding
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case originalLineHashes
+        case originalEndings
+        case fallbackEnding
+        case packedLineCount
+        case packedHashesLZFSE
+        case packedEndingsLZFSE
+    }
+
+    private static func boundedDecompressLZFSE(_ compressed: Data, expectedBytes: Int) -> Data? {
+        guard expectedBytes >= 0 else { return nil }
+        if expectedBytes == 0 {
+            if compressed.isEmpty { return Data() }
+            // Verify stream actually decodes to 0 bytes (not oversized)
+            var probe = [UInt8](repeating: 0, count: 1)
+            let decodedCount = compressed.withUnsafeBytes { srcRaw -> Int in
+                guard let srcBase = srcRaw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                return compression_decode_buffer(&probe, 1, srcBase, compressed.count, nil, COMPRESSION_LZFSE)
+            }
+            return decodedCount == 0 ? Data() : nil
+        }
+        guard !compressed.isEmpty else { return nil }
+        // Allocate expectedBytes + 1 so any oversized stream (> expectedBytes) is detected without unbounded inflation
+        let (bufSize, overflow) = expectedBytes.addingReportingOverflow(1)
+        guard !overflow else { return nil }
+        var dst = Data(count: bufSize)
+        let decodedCount = dst.withUnsafeMutableBytes { dstRaw -> Int in
+            guard let dstBase = dstRaw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+            return compressed.withUnsafeBytes { srcRaw -> Int in
+                guard let srcBase = srcRaw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                return compression_decode_buffer(dstBase, bufSize, srcBase, compressed.count, nil, COMPRESSION_LZFSE)
+            }
+        }
+        guard decodedCount == expectedBytes else { return nil }
+        dst.count = expectedBytes
+        return dst
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let fallback = try container.decode(LineEnding.self, forKey: .fallbackEnding)
+
+        if let lineCount = try container.decodeIfPresent(Int.self, forKey: .packedLineCount),
+           let compressedHashes = try container.decodeIfPresent(Data.self, forKey: .packedHashesLZFSE),
+           let compressedEndings = try container.decodeIfPresent(Data.self, forKey: .packedEndingsLZFSE)
+        {
+            guard lineCount >= 0, lineCount <= Self.maxSupportedLineCount else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .packedLineCount,
+                    in: container,
+                    debugDescription: "Line count out of supported bounds"
+                )
+            }
+            let (expectedHashBytes, hashOverflow) = lineCount.multipliedReportingOverflow(by: MemoryLayout<UInt64>.size)
+            let (paddedLines, padOverflow) = lineCount.addingReportingOverflow(3)
+            guard !hashOverflow, !padOverflow else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .packedLineCount,
+                    in: container,
+                    debugDescription: "Line count arithmetic overflow"
+                )
+            }
+            let expectedEndingBytes = paddedLines / 4
+            guard let hashBytes = Self.boundedDecompressLZFSE(compressedHashes, expectedBytes: expectedHashBytes),
+                  let endingBytes = Self.boundedDecompressLZFSE(compressedEndings, expectedBytes: expectedEndingBytes)
+            else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .packedLineCount,
+                    in: container,
+                    debugDescription: "Corrupted or mismatched compressed mixed line-ending payload"
+                )
+            }
+            var hashes: [UInt64] = []
+            hashes.reserveCapacity(lineCount)
+            hashBytes.withUnsafeBytes { raw in
+                let ptr = raw.bindMemory(to: UInt8.self)
+                for i in 0..<lineCount {
+                    let base = i * 8
+                    var val: UInt64 = 0
+                    for b in 0..<8 {
+                        val |= UInt64(ptr[base + b]) << (UInt64(b) * 8)
+                    }
+                    hashes.append(val)
+                }
+            }
+            var endings: [String] = []
+            endings.reserveCapacity(lineCount)
+            for i in 0..<lineCount {
+                let code = (endingBytes[i >> 2] >> ((i & 3) * 2)) & 0x03
+                switch code {
+                case 1: endings.append("\n")
+                case 2: endings.append("\r\n")
+                case 3: endings.append("\r")
+                default: endings.append("")
+                }
+            }
+            self.originalLineHashes = hashes
+            self.originalEndings = endings
+            self.fallbackEnding = fallback
+            return
+        }
+
+        // Backward-compatible decoding for legacy uncompressed drafts with strict pair/value validation
+        let hashes = try container.decode([UInt64].self, forKey: .originalLineHashes)
+        let endings = try container.decode([String].self, forKey: .originalEndings)
+        guard hashes.count == endings.count,
+              hashes.count <= Self.maxSupportedLineCount,
+              endings.allSatisfy({ Self.allowedEndings.contains($0) })
+        else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .originalEndings,
+                in: container,
+                debugDescription: "Invalid legacy mixed line-ending arrays"
+            )
+        }
+        self.originalLineHashes = hashes
+        self.originalEndings = endings
+        self.fallbackEnding = fallback
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(fallbackEnding, forKey: .fallbackEnding)
+
+        guard originalLineHashes.count == originalEndings.count,
+              originalLineHashes.count <= Self.maxSupportedLineCount
+        else {
+            throw EncodingError.invalidValue(
+                self,
+                EncodingError.Context(
+                    codingPath: encoder.codingPath,
+                    debugDescription: "Mismatched or oversized mixed line-ending record"
+                )
+            )
+        }
+        let count = originalLineHashes.count
+        var hashBytes = Data(count: count * 8)
+        hashBytes.withUnsafeMutableBytes { raw in
+            let ptr = raw.bindMemory(to: UInt8.self)
+            for i in 0..<count {
+                var val = originalLineHashes[i].littleEndian
+                let base = i * 8
+                for b in 0..<8 {
+                    ptr[base + b] = UInt8(truncatingIfNeeded: val)
+                    val >>= 8
+                }
+            }
+        }
+        var endingBytes = Data(count: (count + 3) / 4)
+        for i in 0..<count {
+            let code: UInt8
+            switch originalEndings[i] {
+            case "\n": code = 1
+            case "\r\n": code = 2
+            case "\r": code = 3
+            default: code = 0
+            }
+            endingBytes[i >> 2] |= (code << ((i & 3) * 2))
+        }
+
+        let compressedHashes = try (hashBytes as NSData).compressed(using: .lzfse) as Data
+        let compressedEndings = try (endingBytes as NSData).compressed(using: .lzfse) as Data
+        try container.encode(count, forKey: .packedLineCount)
+        try container.encode(compressedHashes, forKey: .packedHashesLZFSE)
+        try container.encode(compressedEndings, forKey: .packedEndingsLZFSE)
     }
 }
 
@@ -44,6 +215,32 @@ public struct TextMetadata: Codable, Sendable, Equatable {
         self.hasUTF8BOM = hasUTF8BOM
         self.lineEnding = lineEnding
         self.mixedRecord = mixedRecord
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case hasUTF8BOM
+        case lineEnding
+        case mixedRecord
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.hasUTF8BOM = try container.decode(Bool.self, forKey: .hasUTF8BOM)
+        let decodedEnding = try container.decode(LineEnding.self, forKey: .lineEnding)
+        // Resiliently decode optional mixed line-ending metadata so damaged binary metadata
+        // never discards the user's intact recovery text.
+        if container.contains(.mixedRecord) {
+            if let record = try? container.decodeIfPresent(MixedLineEndingRecord.self, forKey: .mixedRecord) {
+                self.lineEnding = decodedEnding
+                self.mixedRecord = record
+            } else {
+                self.lineEnding = (decodedEnding == .mixed) ? .lf : decodedEnding
+                self.mixedRecord = nil
+            }
+        } else {
+            self.lineEnding = decodedEnding
+            self.mixedRecord = nil
+        }
     }
 }
 

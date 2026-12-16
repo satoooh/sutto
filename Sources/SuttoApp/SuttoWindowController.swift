@@ -284,6 +284,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     private let zoomPillView: SuttoZoomPillView
     private let previewFindBar: SuttoPreviewFindBar
     private let outlineOverlayView: SuttoOutlineOverlayView
+    private let goToLineOverlayView: SuttoGoToLineOverlayView
     private let dropOverlayView: DropHighlightOverlayView
     private let exportController = SuttoExportController()
     private var previewScrollOffsetY: CGFloat = 0
@@ -304,6 +305,8 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     private var isProgrammaticEditorLoad = false
     private var isComposingIME = false
     private var plainTextNeedsResyncAfterIME = false
+    private var pendingGoToLineAfterIME = false
+    private var pendingFragmentJump: String?
     private var currentSettings: ExtensionSettings
     private let preferencesStore = AppPreferencesStore()
     private var allowedDroppedMediaURLs: Set<URL> = []
@@ -373,6 +376,9 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         let outlineOverlayView = SuttoOutlineOverlayView(frame: contentRect)
         rootContainer.addSubview(outlineOverlayView)
 
+        let goToLineOverlayView = SuttoGoToLineOverlayView(frame: contentRect)
+        rootContainer.addSubview(goToLineOverlayView)
+
         let dropOverlayView = DropHighlightOverlayView(frame: contentRect.insetBy(dx: 8, dy: 8))
         rootContainer.addSubview(dropOverlayView)
 
@@ -414,6 +420,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         self.zoomPillView = zoomPillView
         self.previewFindBar = previewFindBar
         self.outlineOverlayView = outlineOverlayView
+        self.goToLineOverlayView = goToLineOverlayView
         self.dropOverlayView = dropOverlayView
         self.markdownPreview = MarkdownPreviewController(documentID: document.documentID)
         self.pipeline = pipeline
@@ -462,6 +469,14 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             (self.document as? SuttoDocument)?.handleIMECompositionEnded()
             if self.modeStateMachine.commitIMEComposition() {
                 self.applyDisplayModeTransition()
+            }
+            if self.pendingGoToLineAfterIME {
+                self.pendingGoToLineAfterIME = false
+                self.showGoToLine(nil)
+            }
+            if let fragment = self.pendingFragmentJump, !self.modeStateMachine.mode.showsPreview || !self.markdownPreview.renderedBlocks.isEmpty {
+                self.pendingFragmentJump = nil
+                self.jumpToHeadingFragment(fragment)
             }
         }
         textView.onIMEStateChanged = { [weak self] composing in
@@ -530,11 +545,24 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         markdownPreview.onFindCountUpdated = { [weak self] cur, total in
             self?.previewFindBar.updateMatchCount(current: cur, total: total)
         }
+        markdownPreview.onOpenRelativeMarkdown = { [weak self] resolved in
+            self?.openRelativeMarkdownLink(resolved)
+        }
 
         outlineOverlayView.onSelectHeading = { [weak self] heading in
             self?.jumpToOutlineHeading(heading)
         }
         outlineOverlayView.onDismiss = { [weak self] in
+            guard let self else { return }
+            if self.modeStateMachine.mode.showsEditor {
+                self.window?.makeFirstResponder(self.textView)
+            }
+        }
+
+        goToLineOverlayView.onJumpToLine = { [weak self] zeroBasedLine in
+            self?.jumpToSourceLineFromOverlay(zeroBasedLine)
+        }
+        goToLineOverlayView.onDismissFallbackFocus = { [weak self] in
             guard let self else { return }
             if self.modeStateMachine.mode.showsEditor {
                 self.window?.makeFirstResponder(self.textView)
@@ -720,6 +748,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         zoomPillView.hideImmediately()
         previewFindBar.dismiss(notify: false)
         outlineOverlayView.dismiss(notify: false)
+        goToLineOverlayView.dismiss(restoreFocus: false)
         textView.onEditDelta = nil
         allowedDroppedMediaURLs.removeAll()
         observerBag.invalidateAll()
@@ -996,6 +1025,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     }
 
     @IBAction public func showQuickOutline(_ sender: Any?) {
+        goToLineOverlayView.dismiss(restoreFocus: false)
         if !outlineOverlayView.isHidden {
             outlineOverlayView.dismiss(notify: true)
             return
@@ -1006,9 +1036,111 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         outlineOverlayView.present(headings: headings, currentLine: currentLine)
     }
 
-    private func jumpToOutlineHeading(_ heading: MarkdownHeadingItem) {
+    @IBAction public func showGoToLine(_ sender: Any?) {
+        outlineOverlayView.dismiss(notify: false)
+        if !goToLineOverlayView.isHidden {
+            goToLineOverlayView.dismiss(restoreFocus: true)
+            return
+        }
+        if textView.hasMarkedText() {
+            pendingGoToLineAfterIME = true
+            return
+        }
+        let currentLine = textView.caretSourceLine() + 1
+        let totalLines = textView.totalSourceLineCount()
+        goToLineOverlayView.present(currentLine: currentLine, totalLines: totalLines)
+    }
+
+    public func showStatusNotice(_ message: String, durationSeconds: TimeInterval = 2.0) {
+        zoomPillView.showMessage(message, durationSeconds: durationSeconds)
+    }
+
+    public func commitGoToLineForTesting(_ input: String) -> Int? {
+        let totalLines = textView.totalSourceLineCount()
+        goToLineOverlayView.present(currentLine: textView.caretSourceLine() + 1, totalLines: totalLines)
+        guard let zeroBased = goToLineOverlayView.commitTextForTesting(input) else {
+            goToLineOverlayView.dismiss(restoreFocus: false)
+            return nil
+        }
+        goToLineOverlayView.dismiss(restoreFocus: false)
+        jumpToSourceLineFromOverlay(zeroBased)
+        return zeroBased
+    }
+
+    public func testGoToLineEscapePreservesResponder() -> Bool {
+        let prior = window?.firstResponder
+        goToLineOverlayView.present(currentLine: 1, totalLines: textView.totalSourceLineCount())
+        _ = goToLineOverlayView.dispatchCommandForTesting(#selector(NSResponder.cancelOperation(_:)))
+        return goToLineOverlayView.isHidden && window?.firstResponder === prior
+    }
+
+    private func updateSavedSelectionFromEditor() {
+        savedSelectedRanges = textView.selectedRanges
+        savedSelectionAffinity = textView.selectionAffinity
+    }
+
+    private func jumpToSourceLineFromOverlay(_ zeroBasedLine: Int) {
+        textView.jumpToSourceLine(zeroBasedLine)
+        updateSavedSelectionFromEditor()
         if modeStateMachine.mode.showsEditor {
-            textView.jumpToUTF16Offset(heading.utf16Start)
+            window?.makeFirstResponder(textView)
+        }
+        if modeStateMachine.mode.showsPreview {
+            scrollSyncState.reset()
+            syncPreviewScroll(toSourceLine: zeroBasedLine)
+        }
+    }
+
+    public func jumpToHeadingFragment(_ fragment: String) {
+        if textView.hasMarkedText() {
+            pendingFragmentJump = fragment
+            return
+        }
+        guard let target = MarkdownRenderer.findHeadingTarget(
+            matchingFragment: fragment,
+            in: editorText,
+            settings: currentSettings,
+            decodePercentEncoding: false
+        ) else {
+            return
+        }
+        textView.jumpToUTF16Offset(target.utf16Start)
+        updateSavedSelectionFromEditor()
+        if modeStateMachine.mode.showsPreview {
+            if markdownPreview.renderedBlocks.isEmpty {
+                pendingFragmentJump = fragment
+            } else {
+                scrollSyncState.reset()
+                syncPreviewScroll(toSourceLine: target.lineStart)
+            }
+        }
+    }
+
+    private func openRelativeMarkdownLink(_ resolved: MediaAttachmentPolicy.ResolvedRelativeMarkdownLink) {
+        guard resolved.verifyCurrentFileIdentity() else { return }
+        NSDocumentController.shared.openDocument(
+            withContentsOf: resolved.fileURL,
+            display: true
+        ) { doc, _, error in
+            Task { @MainActor in
+                if let error {
+                    NSApp.presentError(error)
+                    return
+                }
+                if let fragment = resolved.fragment,
+                   let suttoDoc = doc as? SuttoDocument,
+                   let wc = suttoDoc.windowControllers.first as? SuttoWindowController
+                {
+                    wc.jumpToHeadingFragment(fragment)
+                }
+            }
+        }
+    }
+
+    private func jumpToOutlineHeading(_ heading: MarkdownHeadingItem) {
+        textView.jumpToUTF16Offset(heading.utf16Start)
+        updateSavedSelectionFromEditor()
+        if modeStateMachine.mode.showsEditor {
             window?.makeFirstResponder(textView)
         }
         if modeStateMachine.mode.showsPreview {
@@ -1380,6 +1512,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         }
         dropOverlayView.updateAppearanceColors()
         outlineOverlayView.updateAppearanceColors()
+        goToLineOverlayView.updateAppearanceColors()
         previewFindBar.updateAppearanceColors()
         meltingHeaderView.updateAppearanceColors()
         modeControl.refreshAccessibilityTheme()
@@ -1597,7 +1730,10 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         }
         let isFirst = markdownPreview.renderedBlocks.isEmpty
         markdownPreview.applyRenderOutput(output)
-        if isFirst {
+        if let pendingFrag = pendingFragmentJump, !markdownPreview.renderedBlocks.isEmpty {
+            pendingFragmentJump = nil
+            jumpToHeadingFragment(pendingFrag)
+        } else if isFirst {
             let topLine = textView.viewportTopSourceLine()
             syncPreviewScroll(toSourceLine: topLine)
         }

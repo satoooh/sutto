@@ -225,7 +225,45 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     }
 
     private func openUntitledFromStagedStdin(data: Data) {
-        guard let decoded = try? DocumentCodec.decode(data) else {
+        if data.contains(0) {
+            NSApp.activate(ignoringOtherApps: true)
+            let err = NSError(
+                domain: "io.github.satoooh.Sutto.Stdin",
+                code: 1,
+                userInfo: [
+                    NSLocalizedDescriptionKey: L10n.tr(
+                        "error.stdin.binary",
+                        fallback: "Piped input contains binary (NUL) bytes. Sutto opens UTF-8 plain text only."
+                    )
+                ]
+            )
+            NSApp.presentError(err)
+            return
+        }
+        let decoded: DecodedDocument
+        do {
+            decoded = try DocumentCodec.decode(data)
+        } catch let codecError as DocumentCodecError {
+            NSApp.activate(ignoringOtherApps: true)
+            let localizedMsg: String
+            switch codecError {
+            case .invalidUTF8(let offset):
+                localizedMsg = L10n.format(
+                    "error.stdin.invalidUTF8",
+                    fallback: "Piped input is not valid UTF-8 (invalid byte sequence at offset %d).",
+                    offset
+                )
+            }
+            let err = NSError(
+                domain: "io.github.satoooh.Sutto.Stdin",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: localizedMsg]
+            )
+            NSApp.presentError(err)
+            return
+        } catch {
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.presentError(error)
             return
         }
         do {
@@ -246,15 +284,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             if let doc = targetDoc,
                let wc = doc.windowControllers.first as? SuttoWindowController
             {
+                doc.applyStagedMetadata(decoded.metadata)
                 wc.loadInitialText(decoded.text)
                 if !decoded.text.isEmpty {
                     doc.updateChangeCount(.changeDone)
+                    doc.scheduleInitialRecoveryDraftForStagedInput()
                 }
                 wc.window?.makeKeyAndOrderFront(nil)
                 NSApp.activate(ignoringOtherApps: true)
             }
         } catch {
             fputs("SUTTO_STDIN_OPEN_ERROR: \(error)\n", stderr)
+            NSApp.presentError(error)
         }
     }
 
@@ -296,6 +337,139 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         s.mermaidEnabled.toggle()
         settingsStore.save(s)
         NotificationCenter.default.post(name: Self.extensionSettingsDidChangeNotification, object: nil)
+    }
+
+    @objc private func openSampleDocument(_ sender: Any?) {
+        let doc = SuttoDocument()
+        NSDocumentController.shared.addDocument(doc)
+        doc.makeWindowControllers()
+        doc.showWindows()
+        let sample = L10n.tr(
+            "help.sampleDocument.body",
+            fallback: """
+            # Sutto Sample
+
+            Press `⌘R` to read this document, or `⇧⌘R` for split view.
+
+            ## Try These Shortcuts
+
+            - `⌘R` — Toggle Edit and Preview
+            - `⇧⌘R` — Toggle Split View
+            - `⇧⌘O` — Jump to Heading
+            - `⌘L` — Go to Line
+            - `⇧⌘I` — Document Statistics
+
+            ## Checklist
+
+            - [x] Opens directly to a blank page
+            - [ ] Click this box in Preview to toggle the Markdown source
+
+            ## Code
+
+            ```swift
+            struct Note {
+                let title: String
+                let body: String
+            }
+            ```
+
+            | Format | Shortcut |
+            | --- | --- |
+            | Bold | `⌘B` |
+            | Italic | `⌘I` |
+            | Inline Code | `⌘E` |
+            | Link | `⌘K` |
+
+            > Enable **GitHub Alerts**, **TeX Math**, or **Mermaid** in `Settings…` (`⌘,`) → Preview.
+            """
+        )
+        if let wc = doc.windowControllers.first as? SuttoWindowController {
+            wc.loadInitialText(sample + "\n")
+        }
+        doc.updateChangeCount(.changeCleared)
+    }
+
+    @objc private func showQuickLookSetupGuide(_ sender: Any?) {
+        let isSequoiaOrNewer = ProcessInfo.processInfo.isOperatingSystemAtLeast(
+            OperatingSystemVersion(majorVersion: 15, minorVersion: 0, patchVersion: 0)
+        )
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = L10n.tr("help.quickLook.title", fallback: "Enable Markdown Quick Look in Finder")
+        if isSequoiaOrNewer {
+            alert.informativeText = L10n.tr(
+                "help.quickLook.info",
+                fallback: "macOS keeps newly installed Quick Look extensions off until you enable them.\n\n1. Open System Settings → General → Login Items & Extensions.\n2. Click the info button (i) next to Quick Look.\n3. Turn on Sutto.\n\nThen select any .md file in Finder and press Space."
+            )
+        } else {
+            alert.informativeText = L10n.tr(
+                "help.quickLook.infoSonoma",
+                fallback: "macOS keeps newly installed Quick Look extensions off until you enable them.\n\n1. Open System Settings → Privacy & Security → Extensions → Quick Look.\n2. Turn on Sutto.\n\nThen select any .md file in Finder and press Space."
+            )
+        }
+        alert.addButton(withTitle: L10n.tr("help.quickLook.openSettings", fallback: "Open System Settings"))
+        alert.addButton(withTitle: L10n.tr("help.quickLook.ok", fallback: "OK"))
+        if alert.runModal() == .alertFirstButtonReturn {
+            let settingsURLString = isSequoiaOrNewer
+                ? "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
+                : "x-apple.systempreferences:com.apple.ExtensionsPreferences"
+            if let url = URL(string: settingsURLString) {
+                NSWorkspace.shared.open(url)
+            }
+        }
+    }
+
+    @objc private func copyDiagnosticInfo(_ sender: Any?) {
+        let report = Self.buildDiagnosticSummary(
+            preferences: preferencesStore.load(),
+            extensions: settingsStore.load(),
+            updaterConfigured: updater.isConfigured
+        )
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(report, forType: .string)
+        let targetWC = (NSApp.keyWindow?.windowController as? SuttoWindowController)
+            ?? (NSApp.mainWindow?.windowController as? SuttoWindowController)
+        targetWC?.showStatusNotice(L10n.tr("status.copiedDiagnostics", fallback: "Copied Diagnostic Info"), durationSeconds: 1.8)
+    }
+
+    public static func buildDiagnosticSummary(
+        preferences: AppPreferences,
+        extensions: ExtensionSettings,
+        updaterConfigured: Bool
+    ) -> String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
+        let osVersion = ProcessInfo.processInfo.operatingSystemVersionString
+        #if arch(arm64)
+        let arch = "arm64"
+        #elseif arch(x86_64)
+        let arch = "x86_64"
+        #else
+        let arch = "unknown"
+        #endif
+        let qlPresent = Bundle.main.builtInPlugInsURL.map {
+            FileManager.default.fileExists(atPath: $0.appendingPathComponent("SuttoQuickLook.appex").path)
+        } ?? false
+        let cliInstalled: Bool
+        switch CLIInstaller.currentStatus() {
+        case .installed: cliInstalled = true
+        case .notInstalled: cliInstalled = false
+        }
+
+        return [
+            "Sutto: \(version) (\(build))",
+            "macOS: \(osVersion)",
+            "Architecture: \(arch)",
+            "Appearance: \(preferences.appearance.rawValue)",
+            "Autosave: \(preferences.autosaveEnabled)",
+            "Remote Media: \(preferences.loadRemoteMediaEnabled)",
+            "Syntax Highlight: \(preferences.syntaxHighlightingEnabled)",
+            "Auto Reload: \(preferences.autoReloadCleanFilesEnabled)",
+            "Extensions: alerts=\(extensions.githubAlertsEnabled) math=\(extensions.texMathEnabled) mermaid=\(extensions.mermaidEnabled)",
+            "Updates Configured: \(updaterConfigured)",
+            "Quick Look Bundled: \(qlPresent)",
+            "CLI Installed: \(cliInstalled)"
+        ].joined(separator: "\n")
     }
 
     public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -343,7 +517,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     private func flushAllRecoveryDrafts() {
         for document in NSDocumentController.shared.documents {
             if let suttoDoc = document as? SuttoDocument {
-                suttoDoc.persistRecoveryDraftIfNeeded()
+                suttoDoc.persistRecoveryDraftIfNeeded(synchronous: true)
             }
         }
     }
@@ -351,7 +525,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     private func clearAllRecoveryDraftsOnNormalQuit() {
         for document in NSDocumentController.shared.documents {
             if let suttoDoc = document as? SuttoDocument {
-                suttoDoc.clearRecoveryDraft()
+                suttoDoc.clearRecoveryDraft(synchronous: true)
             }
         }
     }
@@ -774,6 +948,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         let outlineItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.quickOutline", fallback: "Jump to Heading…"), action: #selector(SuttoWindowController.showQuickOutline(_:)), keyEquivalent: "O")
         outlineItem.keyEquivalentModifierMask = [.command, .shift]
         outlineItem.image = Self.menuSymbol("list.bullet.indent")
+        let goToLineItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.goToLine", fallback: "Go to Line…"), action: #selector(SuttoWindowController.showGoToLine(_:)), keyEquivalent: "l")
+        goToLineItem.image = Self.menuSymbol("arrow.right.to.line")
         let statsItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.documentStats", fallback: "Document Statistics"), action: #selector(SuttoWindowController.showDocumentStats(_:)), keyEquivalent: "I")
         statsItem.keyEquivalentModifierMask = [.command, .shift]
         statsItem.image = Self.menuSymbol("textformat.123")
@@ -815,8 +991,36 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)
 
+        let helpMenuItem = NSMenuItem()
+        let helpMenu = NSMenu(title: L10n.tr("menu.help", fallback: "Help"))
+        let sampleItem = helpMenu.addItem(
+            withTitle: L10n.tr("menu.help.sampleDocument", fallback: "Open Sample Document"),
+            action: #selector(openSampleDocument(_:)),
+            keyEquivalent: ""
+        )
+        sampleItem.target = self
+        sampleItem.image = Self.menuSymbol("doc.text")
+        let qlGuideItem = helpMenu.addItem(
+            withTitle: L10n.tr("menu.help.quickLookGuide", fallback: "Quick Look Setup Guide…"),
+            action: #selector(showQuickLookSetupGuide(_:)),
+            keyEquivalent: ""
+        )
+        qlGuideItem.target = self
+        qlGuideItem.image = Self.menuSymbol("eye")
+        helpMenu.addItem(.separator())
+        let diagItem = helpMenu.addItem(
+            withTitle: L10n.tr("menu.help.copyDiagnostics", fallback: "Copy Diagnostic Info"),
+            action: #selector(copyDiagnosticInfo(_:)),
+            keyEquivalent: ""
+        )
+        diagItem.target = self
+        diagItem.image = Self.menuSymbol("doc.on.clipboard")
+        helpMenuItem.submenu = helpMenu
+        mainMenu.addItem(helpMenuItem)
+
         NSApp.mainMenu = mainMenu
         NSApp.windowsMenu = windowMenu
+        NSApp.helpMenu = helpMenu
     }
 
     private static func menuSymbol(_ name: String) -> NSImage? {

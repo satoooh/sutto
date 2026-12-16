@@ -159,6 +159,11 @@ rm -f "$RESOURCES_DIR/Sutto.entitlements" "$RESOURCES_DIR/SuttoQuickLook.entitle
 if [[ -f "$RESOURCES_DIR/sutto-cli" ]]; then
   chmod 0755 "$RESOURCES_DIR/sutto-cli"
 fi
+if [[ ! -f "$ROOT_DIR/LICENSE" ]]; then
+  echo "ERROR: Missing $ROOT_DIR/LICENSE" >&2
+  exit 1
+fi
+cp "$ROOT_DIR/LICENSE" "$RESOURCES_DIR/LICENSE"
 cp "$ROOT_DIR/Sources/CMD4C/LICENSE-MD4C.md" "$RESOURCES_DIR/LICENSE-MD4C.md"
 cp "$SPARKLE_LICENSE" "$RESOURCES_DIR/LICENSE-Sparkle.txt"
 
@@ -333,6 +338,8 @@ cat > "$QL_APPEX_DIR/Contents/Info.plist" <<EOF
 			<key>QLSupportedContentTypes</key>
 			<array>
 				<string>net.daringfireball.markdown</string>
+				<string>public.markdown</string>
+				<string>net.ia.markdown</string>
 			</array>
 			<key>QLSupportsSearchableItems</key>
 			<false/>

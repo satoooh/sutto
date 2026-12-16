@@ -383,23 +383,19 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         scheduleViewportSyntaxHighlight()
     }
 
+    public func totalSourceLineCount() -> Int {
+        guard let storage = textContentStorage?.textStorage else { return 1 }
+        rebuildLineIndexIfNeeded(from: storage.string as NSString)
+        return max(1, lineStartsUTF16.count)
+    }
+
     public func jumpToSourceLine(_ targetLine: Int) {
         guard let storage = textContentStorage?.textStorage else { return }
         let ns = storage.string as NSString
-        let total = ns.length
-        let clampedLine = max(0, targetLine)
-        var currentLine = 0
-        var idx = 0
-        while idx < total && currentLine < clampedLine {
-            let nl = ns.range(of: "\n", options: [], range: NSRange(location: idx, length: total - idx))
-            if nl.location == NSNotFound {
-                idx = total
-                break
-            }
-            idx = nl.location + 1
-            currentLine += 1
-        }
-        let targetRange = NSRange(location: min(idx, total), length: 0)
+        rebuildLineIndexIfNeeded(from: ns)
+        let clampedIndex = max(0, min(targetLine, max(0, lineStartsUTF16.count - 1)))
+        let utf16Offset = clampedIndex < lineStartsUTF16.count ? lineStartsUTF16[clampedIndex] : ns.length
+        let targetRange = NSRange(location: min(utf16Offset, ns.length), length: 0)
         setSelectedRange(targetRange)
         scrollRangeToVisible(targetRange)
         scheduleViewportSyntaxHighlight()

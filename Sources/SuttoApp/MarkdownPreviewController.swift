@@ -374,6 +374,7 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
     public var onToggleTask: ((UInt64, Int, String, Int, Bool) -> Void)?
     public var onJumpToBlock: ((UInt64, Int) -> Void)?
     public var onFindCountUpdated: ((Int, Int) -> Void)?
+    public var onOpenRelativeMarkdown: ((MediaAttachmentPolicy.ResolvedRelativeMarkdownLink) -> Void)?
 
     public private(set) var webView: WKWebView?
     public private(set) var renderedBlocks: [RenderedBlock] = []
@@ -404,8 +405,13 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
     private var isVisible = false
 
     public private(set) var documentDirectory: URL?
+    private var documentDirectoryPin: MediaAttachmentPolicy.AuthorizedDirectoryPin?
     public private(set) var allowedDroppedMediaURLs: Set<URL> = []
     public private(set) var loadRemoteMediaEnabled: Bool = AppPreferencesStore().load().loadRemoteMediaEnabled
+    public private(set) var allowRemoteMediaForCurrentDocument: Bool = false
+    public var effectiveRemoteMediaEnabled: Bool {
+        loadRemoteMediaEnabled || allowRemoteMediaForCurrentDocument
+    }
 
     private var tokenToMedia: [String: ResolvedLocalMedia] = [:]
     private var urlToToken: [URL: String] = [:]
@@ -429,12 +435,25 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         loadRemoteMediaEnabled: Bool
     ) {
         let normalizedDir = documentDirectory?.resolvingSymlinksInPath().standardizedFileURL
-        let remoteChanged = (self.loadRemoteMediaEnabled != loadRemoteMediaEnabled)
-        let localScopeChanged = (self.documentDirectory != normalizedDir || self.allowedDroppedMediaURLs != allowedDroppedURLs)
+        let prevEffectiveRemote = effectiveRemoteMediaEnabled
+        let prevGlobalRemote = self.loadRemoteMediaEnabled
+        let dirChanged = (self.documentDirectory != normalizedDir)
+        let localScopeChanged = (dirChanged || self.allowedDroppedMediaURLs != allowedDroppedURLs)
 
+        if dirChanged {
+            allowRemoteMediaForCurrentDocument = false
+            documentDirectoryPin = normalizedDir.flatMap { MediaAttachmentPolicy.pinDirectory($0) }
+        } else if normalizedDir != nil && documentDirectoryPin == nil {
+            documentDirectoryPin = normalizedDir.flatMap { MediaAttachmentPolicy.pinDirectory($0) }
+        }
+        // Explicitly turning off global remote media also revokes any active per-document grant
+        if prevGlobalRemote && !loadRemoteMediaEnabled {
+            allowRemoteMediaForCurrentDocument = false
+        }
         self.documentDirectory = normalizedDir
         self.allowedDroppedMediaURLs = allowedDroppedURLs
         self.loadRemoteMediaEnabled = loadRemoteMediaEnabled
+        let remoteChanged = (prevEffectiveRemote != effectiveRemoteMediaEnabled)
 
         if localScopeChanged {
             mediaScopeGeneration &+= 1
@@ -476,8 +495,33 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         tokenToMedia[token]
     }
 
+    private func enableRemoteMediaForCurrentDocument() {
+        guard !allowRemoteMediaForCurrentDocument else { return }
+        allowRemoteMediaForCurrentDocument = true
+        let savedTopBlock = cachedTopBlockIndex
+        let shouldRebuild = isVisible
+        let replay = latestKnownOutput
+        releaseWebView()
+        if shouldRebuild {
+            if savedTopBlock > 0 {
+                pendingScrollTarget = ScrollTarget(blockIndex: savedTopBlock, fractionWithinBlock: 0)
+            }
+            ensureWebViewCreated(
+                isDark: currentThemeIsDark,
+                zoomScale: currentZoomScale,
+                accentHex: currentAccentHex,
+                headerInset: currentHeaderInset
+            )
+            if let replay {
+                queuedOutput = replay
+            }
+        }
+    }
+
     public func cleanupOnClose() {
         isVisible = false
+        allowRemoteMediaForCurrentDocument = false
+        documentDirectoryPin = nil
         releaseWebView()
         WebViewPoolManager.shared.unregister(previewDocumentID)
     }
@@ -540,6 +584,7 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
         let lang = Locale.preferredLanguages.first ?? "en"
         let copyLabel = L10n.tr("preview.copyCode", fallback: "Copy code")
         let copyHeadingLabel = L10n.tr("preview.copyHeadingLink", fallback: "Copy heading link")
+        let allowRemoteLabel = L10n.tr("preview.allowRemoteMediaOnce", fallback: "Load remote media")
         let shellHTML = PreviewShellHTML.makeShell(
             nonce: nonce,
             isDark: isDark,
@@ -549,8 +594,9 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
             languageCode: lang,
             copyCodeLabel: copyLabel,
             copyHeadingLabel: copyHeadingLabel,
+            allowRemoteMediaLabel: allowRemoteLabel,
             allowLocalMedia: true,
-            allowRemoteMedia: loadRemoteMediaEnabled
+            allowRemoteMedia: effectiveRemoteMediaEnabled
         )
         let baseURL = URL(string: "\(PreviewSecurityPolicy.assetScheme)://app/")
         wv.loadHTMLString(shellHTML, baseURL: baseURL)
@@ -780,7 +826,7 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
             isFullRefresh: needsFullRefresh,
             texMathEnabled: output.settings.texMathEnabled,
             mermaidEnabled: output.settings.mermaidEnabled,
-            loadRemoteMediaEnabled: loadRemoteMediaEnabled,
+            loadRemoteMediaEnabled: effectiveRemoteMediaEnabled,
             blockedMermaidHashes: mermaidWatchdog.sortedBlockedHashes,
             mediaMap: mediaMap,
             patch: patchToSend
@@ -828,7 +874,8 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
     }
 
     fileprivate func handleScriptMessage(_ message: WKScriptMessage) {
-        guard let body = message.body as? [String: Any],
+        guard message.frameInfo.isMainFrame,
+              let body = message.body as? [String: Any],
               let type = body["type"] as? String
         else {
             return
@@ -899,6 +946,18 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
                let total = (body["total"] as? NSNumber)?.intValue
             {
                 onFindCountUpdated?(cur, total)
+            }
+        case "allowRemoteMediaOnce":
+            enableRemoteMediaForCurrentDocument()
+        case "openRelativeMarkdown":
+            if let rawHref = body["href"] as? String,
+               let resolved = MediaAttachmentPolicy.resolveAuthorizedRelativeMarkdownLink(
+                   rawHref: rawHref,
+                   documentDirectory: documentDirectory,
+                   directoryPin: documentDirectoryPin
+               )
+            {
+                onOpenRelativeMarkdown?(resolved)
             }
         default:
             break
@@ -1054,7 +1113,7 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
 
         var result: [String: MediaDescriptor] = [:]
         var referencedTokens: Set<String> = []
-        let remoteEnabled = loadRemoteMediaEnabled
+        let remoteEnabled = effectiveRemoteMediaEnabled
 
         for html in fragments {
             let hasMediaSrc = html.contains("data-media-src=\"")
@@ -1077,12 +1136,20 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
                                 isRemote: false
                             )
                         }
-                    } else if remoteEnabled, let (remoteURL, kind) = MediaAttachmentPolicy.isAllowedRemoteHTTPSMediaURL(raw) {
-                        result[raw] = MediaDescriptor(
-                            url: remoteURL.absoluteString,
-                            kind: kind.rawValue,
-                            isRemote: true
-                        )
+                    } else if let (remoteURL, kind) = MediaAttachmentPolicy.isAllowedRemoteHTTPSMediaURL(raw) {
+                        if remoteEnabled {
+                            result[raw] = MediaDescriptor(
+                                url: remoteURL.absoluteString,
+                                kind: kind.rawValue,
+                                isRemote: true
+                            )
+                        } else {
+                            result[raw] = MediaDescriptor(
+                                url: "",
+                                kind: "blocked-remote",
+                                isRemote: true
+                            )
+                        }
                     }
                 }
             }
@@ -1103,6 +1170,16 @@ public final class MarkdownPreviewController: NSObject, WKNavigationDelegate, WK
                                 isRemote: false
                             )
                         }
+                    } else if MediaAttachmentPolicy.resolveAuthorizedRelativeMarkdownLink(
+                        rawHref: raw,
+                        documentDirectory: documentDirectory,
+                        directoryPin: documentDirectoryPin
+                    ) != nil {
+                        result[raw] = MediaDescriptor(
+                            url: raw,
+                            kind: "markdown",
+                            isRemote: false
+                        )
                     }
                 }
             }

@@ -37,6 +37,7 @@ final class SuttoOutlineOverlayView: NSView, NSTextFieldDelegate, NSTableViewDat
         backdropButton.title = ""
         backdropButton.isBordered = false
         backdropButton.isTransparent = true
+        backdropButton.setAccessibilityElement(false)
         backdropButton.target = self
         backdropButton.action = #selector(backdropClicked)
         backdropButton.translatesAutoresizingMaskIntoConstraints = false
