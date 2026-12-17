@@ -625,7 +625,7 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         if isSmartMarkdownEditingEnabled, isEditable, !hasMarkedText() {
             let ns = string as NSString
             let sel = selectedRange()
-            let inFence = currentFenceIndex(for: ns).isInsideCodeFence(atUTF16Offset: sel.location)
+            let inFence = currentFenceIndex(for: ns).isInsideNonMarkdownCodeFence(atUTF16Offset: sel.location)
             if let tableEdit = SmartMarkdownEditor.handleTableNewline(in: ns, selectedRange: sel, isInsideCodeFence: inFence) {
                 applySmartEdit(tableEdit)
                 return
@@ -642,7 +642,7 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         if isSmartMarkdownEditingEnabled, isEditable, !hasMarkedText() {
             let ns = string as NSString
             let sel = selectedRange()
-            let inFence = currentFenceIndex(for: ns).isInsideCodeFence(atUTF16Offset: sel.location)
+            let inFence = currentFenceIndex(for: ns).isInsideNonMarkdownCodeFence(atUTF16Offset: sel.location)
             if let tableEdit = SmartMarkdownEditor.handleTableTab(in: ns, selectedRange: sel, isBacktab: false, isInsideCodeFence: inFence) {
                 applySmartEdit(tableEdit)
                 return
@@ -665,7 +665,7 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         if isSmartMarkdownEditingEnabled, isEditable, !hasMarkedText() {
             let ns = string as NSString
             let sel = selectedRange()
-            let inFence = currentFenceIndex(for: ns).isInsideCodeFence(atUTF16Offset: sel.location)
+            let inFence = currentFenceIndex(for: ns).isInsideNonMarkdownCodeFence(atUTF16Offset: sel.location)
             if let tableEdit = SmartMarkdownEditor.handleTableTab(in: ns, selectedRange: sel, isBacktab: true, isInsideCodeFence: inFence) {
                 applySmartEdit(tableEdit)
                 return
@@ -807,7 +807,7 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
             if isSmartMarkdownEditingEnabled, !hasMarkedText(), selectedRange().length > 0 {
                 let ns = string as NSString
                 let sel = selectedRange()
-                let inFence = currentFenceIndex(for: ns).isInsideCodeFence(atUTF16Offset: sel.location)
+                let inFence = currentFenceIndex(for: ns).isInsideNonMarkdownCodeFence(atUTF16Offset: sel.location)
                 if let linkEdit = SmartMarkdownEditor.linkifySelection(
                     in: ns,
                     selectedRange: sel,

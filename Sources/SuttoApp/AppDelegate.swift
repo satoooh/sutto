@@ -339,6 +339,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         NotificationCenter.default.post(name: Self.extensionSettingsDidChangeNotification, object: nil)
     }
 
+    @objc private func toggleMarkmapExtension(_ sender: Any?) {
+        var s = settingsStore.load()
+        s.markmapEnabled.toggle()
+        settingsStore.save(s)
+        NotificationCenter.default.post(name: Self.extensionSettingsDidChangeNotification, object: nil)
+    }
+
     @objc private func openSampleDocument(_ sender: Any?) {
         let doc = SuttoDocument()
         NSDocumentController.shared.addDocument(doc)
@@ -465,7 +472,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             "Remote Media: \(preferences.loadRemoteMediaEnabled)",
             "Syntax Highlight: \(preferences.syntaxHighlightingEnabled)",
             "Auto Reload: \(preferences.autoReloadCleanFilesEnabled)",
-            "Extensions: alerts=\(extensions.githubAlertsEnabled) math=\(extensions.texMathEnabled) mermaid=\(extensions.mermaidEnabled)",
+            "Extensions: alerts=\(extensions.githubAlertsEnabled) math=\(extensions.texMathEnabled) mermaid=\(extensions.mermaidEnabled) markmap=\(extensions.markmapEnabled)",
             "Updates Configured: \(updaterConfigured)",
             "Quick Look Bundled: \(qlPresent)",
             "CLI Installed: \(cliInstalled)"
@@ -485,6 +492,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             menuItem.state = settingsStore.load().texMathEnabled ? .on : .off
         case #selector(toggleMermaidExtension(_:)):
             menuItem.state = settingsStore.load().mermaidEnabled ? .on : .off
+        case #selector(toggleMarkmapExtension(_:)):
+            menuItem.state = settingsStore.load().markmapEnabled ? .on : .off
         default:
             break
         }
@@ -943,6 +952,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         let splitItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.toggleSplit", fallback: "Toggle Split View"), action: #selector(SuttoWindowController.toggleSplitView(_:)), keyEquivalent: "R")
         splitItem.keyEquivalentModifierMask = [.command, .shift]
         splitItem.image = Self.menuSymbol("rectangle.split.2x1")
+        let mindMapItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.mindMap", fallback: "Mind Map View"), action: #selector(SuttoWindowController.toggleMindMapView(_:)), keyEquivalent: "M")
+        mindMapItem.keyEquivalentModifierMask = [.command, .shift]
+        mindMapItem.image = Self.menuSymbol("flowchart")
         let asMarkdownItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.previewAsMarkdown", fallback: "Preview as Markdown"), action: #selector(SuttoWindowController.togglePreviewAsMarkdown(_:)), keyEquivalent: "")
         asMarkdownItem.image = Self.menuSymbol("text.badge.checkmark")
         let wrapLinesItem = viewMenu.addItem(withTitle: L10n.tr("menu.view.wrapLines", fallback: "Wrap Lines"), action: #selector(SuttoWindowController.toggleWrapLines(_:)), keyEquivalent: "")
@@ -977,6 +989,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             let mermaidItem = extMenu.addItem(withTitle: L10n.tr("menu.view.ext.mermaid", fallback: "Mermaid Diagrams"), action: #selector(toggleMermaidExtension(_:)), keyEquivalent: "")
             mermaidItem.target = self
             mermaidItem.image = Self.menuSymbol("point.3.connected.trianglepath.dotted")
+            let markmapItem = extMenu.addItem(withTitle: L10n.tr("menu.view.ext.markmap", fallback: "Markmap Mind Maps"), action: #selector(toggleMarkmapExtension(_:)), keyEquivalent: "")
+            markmapItem.target = self
+            markmapItem.image = Self.menuSymbol("flowchart")
             extMenuItem.submenu = extMenu
             viewMenu.addItem(extMenuItem)
         }

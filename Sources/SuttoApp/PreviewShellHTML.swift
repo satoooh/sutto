@@ -27,6 +27,12 @@ public enum PreviewShellHTML {
         frontmatterTitleLabel: String = "Frontmatter",
         frontmatterOnePropLabel: String = "1 property",
         frontmatterManyPropsTemplate: String = "%d properties",
+        markmapFitLabel: String = "Fit to view",
+        markmapZoomInLabel: String = "Zoom in",
+        markmapZoomOutLabel: String = "Zoom out",
+        markmapExpandAllLabel: String = "Expand all",
+        markmapCollapseAllLabel: String = "Collapse all",
+        markmapToggleLayoutLabel: String = "Switch layout",
         allowLocalMedia: Bool = true,
         allowRemoteMedia: Bool = false
     ) -> String {
@@ -49,6 +55,12 @@ public enum PreviewShellHTML {
         let encodedFrontmatterTitle = jsonStringLiteral(frontmatterTitleLabel, fallback: "\"Frontmatter\"")
         let encodedFrontmatterOneProp = jsonStringLiteral(frontmatterOnePropLabel, fallback: "\"1 property\"")
         let encodedFrontmatterManyProps = jsonStringLiteral(frontmatterManyPropsTemplate, fallback: "\"%d properties\"")
+        let encodedMarkmapFit = jsonStringLiteral(markmapFitLabel, fallback: "\"Fit to view\"")
+        let encodedMarkmapZoomIn = jsonStringLiteral(markmapZoomInLabel, fallback: "\"Zoom in\"")
+        let encodedMarkmapZoomOut = jsonStringLiteral(markmapZoomOutLabel, fallback: "\"Zoom out\"")
+        let encodedMarkmapExpandAll = jsonStringLiteral(markmapExpandAllLabel, fallback: "\"Expand all\"")
+        let encodedMarkmapCollapseAll = jsonStringLiteral(markmapCollapseAllLabel, fallback: "\"Collapse all\"")
+        let encodedMarkmapToggleLayout = jsonStringLiteral(markmapToggleLayoutLabel, fallback: "\"Switch layout\"")
         return """
         <!DOCTYPE html>
         <html lang="\(safeLang)" data-theme="\(theme)">
@@ -87,6 +99,19 @@ public enum PreviewShellHTML {
             --tok-attr: #78492a;
             --tok-diff-add: #167532;
             --tok-diff-del: #cd0014;
+            --mm-branch-0: #0a66d6;
+            --mm-branch-1: #1d8f4e;
+            --mm-branch-2: #8a4baf;
+            --mm-branch-3: #d05816;
+            --mm-branch-4: #0e8296;
+            --mm-branch-5: #c9345a;
+            --mm-branch-6: #6355c7;
+            --mm-branch-7: #966a08;
+            --mm-root-bg: #f5f5f7;
+            --mm-root-border: rgba(0, 0, 0, 0.16);
+            --mm-code-bg: #f0f0f3;
+            --mm-hud-bg: rgba(255, 255, 255, 0.84);
+            --mm-hud-border: rgba(0, 0, 0, 0.11);
             --header-inset: \(safeHeaderInset)px;
             --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
             --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
@@ -119,6 +144,19 @@ public enum PreviewShellHTML {
             --tok-attr: #fd8f3f;
             --tok-diff-add: #30d158;
             --tok-diff-del: #ff6158;
+            --mm-branch-0: #409cff;
+            --mm-branch-1: #32d74b;
+            --mm-branch-2: #bf5af2;
+            --mm-branch-3: #ff9f0a;
+            --mm-branch-4: #64d2ff;
+            --mm-branch-5: #ff375f;
+            --mm-branch-6: #7d7aff;
+            --mm-branch-7: #ffd60a;
+            --mm-root-bg: #2a2a2d;
+            --mm-root-border: rgba(255, 255, 255, 0.18);
+            --mm-code-bg: #2e2e32;
+            --mm-hud-bg: rgba(40, 40, 44, 0.82);
+            --mm-hud-border: rgba(255, 255, 255, 0.14);
         }
         @media (prefers-contrast: more) {
             :root {
@@ -766,6 +804,115 @@ public enum PreviewShellHTML {
             text-align: left;
         }
         .sutto-mermaid-block svg { max-width: 100%; height: auto; display: inline-block; vertical-align: middle; }
+        .sutto-markmap-block {
+            position: relative;
+            background: var(--bg);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            overflow: hidden;
+        }
+        .sutto-markmap-block:has(.sutto-markmap-source) {
+            background: transparent;
+            border: none;
+            border-radius: 0;
+            overflow: visible;
+        }
+        .sutto-markmap-stage {
+            position: relative;
+            width: 100%;
+            min-height: 220px;
+            cursor: grab;
+            user-select: none;
+            -webkit-user-select: none;
+            outline: none;
+        }
+        .sutto-markmap-stage.is-whole-doc {
+            height: 100%;
+        }
+        .sutto-markmap-stage.is-panning {
+            cursor: grabbing;
+        }
+        .sutto-markmap-svg {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+        .sutto-markmap-stage .mm-toggle {
+            cursor: pointer;
+        }
+        .sutto-markmap-stage .mm-link {
+            cursor: pointer;
+        }
+        .sutto-markmap-hud {
+            position: absolute;
+            right: 12px;
+            bottom: 12px;
+            z-index: 4;
+            display: flex;
+            align-items: center;
+            gap: 2px;
+            padding: 3px;
+            border-radius: 10px;
+            background: var(--mm-hud-bg);
+            border: 1px solid var(--mm-hud-border);
+            -webkit-backdrop-filter: blur(12px);
+            backdrop-filter: blur(12px);
+            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+            opacity: 0.35;
+            transition: opacity 160ms var(--ease-out);
+        }
+        .sutto-markmap-stage.is-whole-doc .sutto-markmap-hud {
+            opacity: 0.92;
+        }
+        .sutto-markmap-stage:hover .sutto-markmap-hud,
+        .sutto-markmap-stage:focus-within .sutto-markmap-hud {
+            opacity: 1;
+        }
+        .sutto-markmap-hud-btn {
+            appearance: none;
+            -webkit-appearance: none;
+            width: 28px;
+            height: 26px;
+            padding: 0;
+            border: none;
+            border-radius: 7px;
+            background: transparent;
+            color: var(--muted);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            transition: background-color 120ms ease, color 120ms ease, transform 110ms var(--ease-out);
+        }
+        .sutto-markmap-hud-btn:hover {
+            background: var(--surface-hover);
+            color: var(--fg);
+        }
+        .sutto-markmap-hud-btn:active {
+            transform: scale(0.95);
+        }
+        .sutto-markmap-hud-btn:focus-visible {
+            outline: 2px solid var(--accent);
+            outline-offset: 1px;
+        }
+        #sutto-mindmap-root {
+            display: none;
+        }
+        body.sutto-mindmap-active {
+            overflow: hidden;
+        }
+        body.sutto-mindmap-active #sutto-root {
+            display: none !important;
+        }
+        body.sutto-mindmap-active #sutto-mindmap-root {
+            display: block;
+            position: fixed;
+            inset: 0;
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+            background: var(--bg);
+        }
         @media (prefers-reduced-motion: reduce) {
             .sutto-copy-btn,
             .sutto-copy-icon,
@@ -781,9 +928,14 @@ public enum PreviewShellHTML {
             .sutto-code-wrap[data-lang]::before,
             .sutto-heading-anchor,
             .sutto-heading-anchor:active,
-            .sutto-ext-icon {
+            .sutto-ext-icon,
+            .sutto-markmap-hud-btn:active {
                 transform: none !important;
                 filter: none !important;
+            }
+            .sutto-markmap-hud,
+            .sutto-markmap-hud-btn {
+                transition: none !important;
             }
         }
         ::highlight(sutto-find) {
@@ -806,12 +958,33 @@ public enum PreviewShellHTML {
                 --code-bg: #f5f5f7 !important;
                 --quote-border: rgba(0, 0, 0, 0.24) !important;
                 --link: #0055aa !important;
+                --mm-branch-0: #0a66d6 !important;
+                --mm-branch-1: #1d8f4e !important;
+                --mm-branch-2: #8a4baf !important;
+                --mm-branch-3: #d05816 !important;
+                --mm-branch-4: #0e8296 !important;
+                --mm-branch-5: #c9345a !important;
+                --mm-branch-6: #6355c7 !important;
+                --mm-branch-7: #966a08 !important;
+                --mm-root-bg: #f5f5f7 !important;
+                --mm-root-border: rgba(0, 0, 0, 0.18) !important;
+                --mm-code-bg: #f0f0f3 !important;
             }
             html, body { background: #ffffff !important; color: #1d1d1f !important; }
             #sutto-root { max-width: none; padding: 0; }
-            .sutto-copy-btn, .sutto-heading-anchor { display: none !important; }
+            .sutto-copy-btn, .sutto-heading-anchor, .sutto-markmap-hud { display: none !important; }
+            .sutto-markmap-block { border-color: rgba(0, 0, 0, 0.14); height: auto !important; overflow: visible !important; }
+            .sutto-markmap-stage { height: auto !important; min-height: 0 !important; overflow: visible !important; }
+            body.sutto-mindmap-active { overflow: visible !important; }
+            body.sutto-mindmap-active #sutto-mindmap-root {
+                position: static !important;
+                inset: auto !important;
+                width: 100% !important;
+                height: auto !important;
+                overflow: visible !important;
+            }
             h1, h2, h3, h4, h5, h6 { break-after: avoid; page-break-after: avoid; }
-            pre, blockquote, table, .sutto-alert, .sutto-mermaid-block, .sutto-media-figure, figure {
+            pre, blockquote, table, .sutto-alert, .sutto-mermaid-block, .sutto-markmap-block, .sutto-media-figure, figure {
                 break-inside: avoid;
                 page-break-inside: avoid;
             }
@@ -820,9 +993,11 @@ public enum PreviewShellHTML {
         </head>
         <body>
         <main id="sutto-root"></main>
+        <div id="sutto-mindmap-root"></div>
         <script nonce="\(nonce)">
         (function() {
             const root = document.getElementById('sutto-root');
+            const mindmapRoot = document.getElementById('sutto-mindmap-root');
             let isProgrammaticScroll = false;
             let currentGeneration = 0;
             const metrics = {
@@ -830,7 +1005,8 @@ public enum PreviewShellHTML {
                 loadedExtensions: [],
                 codeHighlightLoaded: false,
                 mathRenders: 0,
-                mermaidRenders: 0
+                mermaidRenders: 0,
+                markmapRenders: 0
             };
 
             const COPY_LABEL = \(encodedCopyLabel);
@@ -841,21 +1017,38 @@ public enum PreviewShellHTML {
             const FRONTMATTER_TITLE_LABEL = \(encodedFrontmatterTitle);
             const FRONTMATTER_ONE_PROP_LABEL = \(encodedFrontmatterOneProp);
             const FRONTMATTER_MANY_PROPS_TEMPLATE = \(encodedFrontmatterManyProps);
+            const MARKMAP_LABELS = {
+                fit: \(encodedMarkmapFit),
+                zoomIn: \(encodedMarkmapZoomIn),
+                zoomOut: \(encodedMarkmapZoomOut),
+                expandAll: \(encodedMarkmapExpandAll),
+                collapseAll: \(encodedMarkmapCollapseAll),
+                toggleLayout: \(encodedMarkmapToggleLayout)
+            };
             let isDocumentReadOnly = false;
             const printAutoOpenedDetails = [];
-            window.addEventListener('beforeprint', function() {
-                printAutoOpenedDetails.length = 0;
-                root.querySelectorAll('details.sutto-frontmatter:not([open])').forEach(d => {
-                    d.open = true;
-                    printAutoOpenedDetails.push(d);
-                });
-            });
-            window.addEventListener('afterprint', function() {
+            function prepareShellForPrint() {
+                if (printAutoOpenedDetails.length === 0) {
+                    root.querySelectorAll('details.sutto-frontmatter:not([open])').forEach(d => {
+                        d.open = true;
+                        printAutoOpenedDetails.push(d);
+                    });
+                }
+                if (window.SuttoMarkmap && typeof window.SuttoMarkmap.prepareAllForPrint === 'function') {
+                    window.SuttoMarkmap.prepareAllForPrint();
+                }
+            }
+            function restoreShellAfterPrint() {
                 while (printAutoOpenedDetails.length > 0) {
                     const d = printAutoOpenedDetails.pop();
                     if (d && d.isConnected) d.open = false;
                 }
-            });
+                if (window.SuttoMarkmap && typeof window.SuttoMarkmap.restoreAfterPrint === 'function') {
+                    window.SuttoMarkmap.restoreAfterPrint();
+                }
+            }
+            window.addEventListener('beforeprint', prepareShellForPrint);
+            window.addEventListener('afterprint', restoreShellAfterPrint);
             const COPY_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>';
             const CHECK_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.25 8.5 6.5 11.75 12.75 4.5"/></svg>';
             const LINK_SVG = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.75 9.25 9.25 6.75"/><path d="M9 10.75 7.5 12.25a2.5 2.5 0 0 1-3.54-3.54L5.46 7.21"/><path d="M7 5.25 8.5 3.75a2.5 2.5 0 0 1 3.54 3.54l-1.5 1.5"/></svg>';
@@ -890,7 +1083,9 @@ public enum PreviewShellHTML {
                 });
             }
 
-            function notifyManualScroll() {
+            function notifyManualScroll(ev) {
+                if (document.body.classList.contains('sutto-mindmap-active')) return;
+                if (ev && ev.target && ev.target.closest && ev.target.closest('.sutto-markmap-stage')) return;
                 isProgrammaticScroll = false;
                 post({ type: 'userScroll', topBlockIndex: findTopVisibleBlockIndex(), scrollY: Math.max(0, window.scrollY) });
             }
@@ -904,11 +1099,13 @@ public enum PreviewShellHTML {
                     isProgrammaticScroll = false;
                     return;
                 }
+                if (document.body.classList.contains('sutto-mindmap-active')) return;
                 post({ type: 'userScroll', topBlockIndex: findTopVisibleBlockIndex(), scrollY: Math.max(0, window.scrollY) });
             }, { passive: true });
 
             root.addEventListener('click', function(ev) {
                 if (!ev.altKey) return;
+                if (ev.target && ev.target.closest('.sutto-markmap-stage')) return;
                 if (ev.target && ev.target.closest('a, button, input, video')) return;
                 const block = ev.target && ev.target.closest('.sutto-block');
                 if (!block || block.parentNode !== root) return;
@@ -951,7 +1148,7 @@ public enum PreviewShellHTML {
                 });
 
                 el.querySelectorAll('pre').forEach(preEl => {
-                    if (preEl.classList.contains('sutto-mermaid-source') || preEl.classList.contains('sutto-math-source')) return;
+                    if (preEl.classList.contains('sutto-mermaid-source') || preEl.classList.contains('sutto-math-source') || preEl.classList.contains('sutto-markmap-source')) return;
                     if (preEl.parentElement && preEl.parentElement.classList.contains('sutto-code-wrap')) return;
                     const codeEl = preEl.querySelector('code');
                     if (!codeEl) return;
@@ -1468,6 +1665,7 @@ public enum PreviewShellHTML {
             async function enhanceExtensions(nodes, opts) {
                 const mathNodes = [];
                 const mermaidNodes = [];
+                const markmapNodes = [];
                 for (const block of nodes) {
                     if (!block.isConnected) continue;
                     if (opts.texMathEnabled) {
@@ -1475,6 +1673,9 @@ public enum PreviewShellHTML {
                     }
                     if (opts.mermaidEnabled) {
                         block.querySelectorAll('.sutto-mermaid-block').forEach(n => mermaidNodes.push(n));
+                    }
+                    if (opts.markmapEnabled) {
+                        block.querySelectorAll('.sutto-markmap-block[data-markmap-tree]').forEach(n => markmapNodes.push(n));
                     }
                 }
 
@@ -1576,6 +1777,44 @@ public enum PreviewShellHTML {
                                     if (orphan && !root.contains(orphan)) orphan.remove();
                                 } finally {
                                     post({ type: 'mermaidDone', hash: blockHash });
+                                }
+                            }
+                        }
+                    } catch (_) {}
+                }
+
+                if (markmapNodes.length > 0 && opts.markmapEnabled) {
+                    try {
+                        await loadScriptOnce('markmap', 'sutto-asset:///markmap/sutto-markmap.js');
+                        if (window.SuttoMarkmap) {
+                            const allEmbedded = Array.from(root.querySelectorAll('.sutto-markmap-block'));
+                            markmapNodes.sort((a, b) => (isNearViewport(b) ? 1 : 0) - (isNearViewport(a) ? 1 : 0));
+                            let sliceStart = performance.now();
+                            for (const node of markmapNodes) {
+                                if (!node.isConnected) continue;
+                                const rawTree = node.dataset.markmapTree || '';
+                                if (!rawTree) continue;
+                                if (node.dataset.renderedMarkmapKey === rawTree && !node.querySelector('.sutto-markmap-source')) continue;
+                                try {
+                                    const parsedTree = JSON.parse(rawTree);
+                                    const ord = Math.max(0, allEmbedded.indexOf(node));
+                                    window.SuttoMarkmap.render(node, parsedTree, {
+                                        mode: 'embedded',
+                                        mapKey: 'embedded:' + ord,
+                                        labels: MARKMAP_LABELS,
+                                        onJumpToSource: function(lineStart, utf16Start) {
+                                            post({ type: 'jumpToLine', lineStart: lineStart, utf16Start: utf16Start });
+                                        },
+                                        onOpenRelativeLink: function(href) {
+                                            post({ type: 'openRelativeMarkdown', href: href });
+                                        }
+                                    });
+                                    node.dataset.renderedMarkmapKey = rawTree;
+                                    metrics.markmapRenders += 1;
+                                } catch (_) {}
+                                if (performance.now() - sliceStart >= 8) {
+                                    await new Promise(r => setTimeout(r, 0));
+                                    sliceStart = performance.now();
                                 }
                             }
                         }
@@ -1799,10 +2038,11 @@ public enum PreviewShellHTML {
                     if (insertedNodes.length > 0) {
                         enhanceCodeBlocks(insertedNodes);
                     }
-                    if ((payload.texMathEnabled || payload.mermaidEnabled) && insertedNodes.length > 0) {
+                    if ((payload.texMathEnabled || payload.mermaidEnabled || payload.markmapEnabled) && insertedNodes.length > 0) {
                         enqueueEnhancement(insertedNodes, {
                             texMathEnabled: !!payload.texMathEnabled,
-                            mermaidEnabled: !!payload.mermaidEnabled
+                            mermaidEnabled: !!payload.mermaidEnabled,
+                            markmapEnabled: !!payload.markmapEnabled
                         });
                     }
                     if (activeFindQuery) {
@@ -1869,6 +2109,66 @@ public enum PreviewShellHTML {
                     const clamped = Math.max(40, Math.round(Number(px) || 64));
                     headerInset = clamped;
                     document.documentElement.style.setProperty('--header-inset', clamped + 'px');
+                    if (mindmapRoot && mindmapRoot._suttoMarkmap) {
+                        mindmapRoot._suttoMarkmap.config.topInsetPx = clamped;
+                        if (!mindmapRoot._suttoMarkmap.hasUserPannedOrZoomed) {
+                            mindmapRoot._suttoMarkmap.fitToView();
+                        }
+                    }
+                },
+                setMindMapMode: function(active, treePayload) {
+                    if (!active) {
+                        document.body.classList.remove('sutto-mindmap-active');
+                        if (mindmapRoot && mindmapRoot._suttoMarkmap) {
+                            mindmapRoot._suttoMarkmap.destroy();
+                            delete mindmapRoot._suttoMarkmap;
+                        }
+                        if (mindmapRoot) mindmapRoot.textContent = '';
+                        return Promise.resolve({ active: false });
+                    }
+                    document.body.classList.add('sutto-mindmap-active');
+                    if (!treePayload || !mindmapRoot) {
+                        return Promise.resolve({ active: true, rendered: false });
+                    }
+                    enhancePending += 1;
+                    enhanceChain = enhanceChain
+                        .then(async () => {
+                            await loadScriptOnce('markmap', 'sutto-asset:///markmap/sutto-markmap.js');
+                            if (!document.body.classList.contains('sutto-mindmap-active') || !window.SuttoMarkmap) {
+                                return;
+                            }
+                            const treeData = typeof treePayload === 'string' ? JSON.parse(treePayload) : treePayload;
+                            window.SuttoMarkmap.render(mindmapRoot, treeData, {
+                                mode: 'wholeDoc',
+                                mapKey: '__whole_doc__',
+                                topInsetPx: headerInset,
+                                labels: MARKMAP_LABELS,
+                                onJumpToSource: function(lineStart, utf16Start) {
+                                    post({ type: 'jumpToLine', lineStart: lineStart, utf16Start: utf16Start });
+                                },
+                                onOpenRelativeLink: function(href) {
+                                    post({ type: 'openRelativeMarkdown', href: href });
+                                }
+                            });
+                            metrics.markmapRenders += 1;
+                        })
+                        .catch(() => {})
+                        .finally(() => {
+                            enhancePending = Math.max(0, enhancePending - 1);
+                        });
+                    return enhanceChain.then(() => ({ active: true, rendered: true }));
+                },
+                prepareForPrint: function() {
+                    prepareShellForPrint();
+                },
+                restoreAfterPrint: function() {
+                    restoreShellAfterPrint();
+                },
+                getMindMapBounds: function() {
+                    if (window.SuttoMarkmap && typeof window.SuttoMarkmap.getWholeDocAspectRatio === 'function') {
+                        return window.SuttoMarkmap.getWholeDocAspectRatio();
+                    }
+                    return null;
                 },
                 setColumnWidth: function(px) {
                     const clamped = Math.max(480, Math.min(1100, Math.round(Number(px) || 680)));
@@ -1930,6 +2230,9 @@ public enum PreviewShellHTML {
                         katexCount: root.querySelectorAll('.katex').length,
                         mermaidSvgCount: root.querySelectorAll('.sutto-mermaid-block svg').length,
                         mermaidFallbackCount: root.querySelectorAll('.sutto-mermaid-block .sutto-mermaid-source').length,
+                        markmapSvgCount: root.querySelectorAll('.sutto-markmap-block svg').length + (document.body.classList.contains('sutto-mindmap-active') ? document.querySelectorAll('#sutto-mindmap-root svg').length : 0),
+                        markmapFallbackCount: root.querySelectorAll('.sutto-markmap-block .sutto-markmap-source').length,
+                        mindMapActive: document.body.classList.contains('sutto-mindmap-active'),
                         mathFallbackCount: root.querySelectorAll('.sutto-math-inline:not([data-rendered-math-key]), .sutto-math-display:not([data-rendered-math-key]), .sutto-math-block:not([data-rendered-math-key])').length,
                         hasJavascriptHref: root.querySelectorAll('a[href^="javascript:"]').length,
                         imgTagCount: root.querySelectorAll('img').length,

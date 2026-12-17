@@ -24,7 +24,7 @@ final class PreviewProvider: QLPreviewProvider, QLPreviewingController {
 
             let rawData = try Self.readRegularFileBounded(at: fileURL, maxBytes: Self.maxPreviewBytes)
             let decoded = try DocumentCodec.decode(rawData)
-            let settings = ExtensionSettings(githubAlertsEnabled: true, texMathEnabled: false, mermaidEnabled: false)
+            let settings = ExtensionSettings(githubAlertsEnabled: true, texMathEnabled: false, mermaidEnabled: false, markmapEnabled: false)
             let rendered = MarkdownRenderer.render(decoded.text, settings: settings)
             let html = MarkdownExportHTML.buildStandaloneDocument(
                 title: title,

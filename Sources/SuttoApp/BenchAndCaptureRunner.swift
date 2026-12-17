@@ -1070,6 +1070,11 @@ enum BenchAndCaptureRunner {
 
             let v19ChecksOK = editModeMathPDFOK && v19PreviewOK && wrapToggleOK && readOnlyEncodingOK
 
+            let markmapChecksOK = await verifyMarkmapEndToEnd(
+                windowController: wc,
+                captureDir: ProcessInfo.processInfo.environment["SUTTO_MARKMAP_CAPTURE_DIR"]
+            )
+
             let pass = imePreviewOK
                 && imeSaveOK
                 && imeSplitNoLeakOK
@@ -1095,7 +1100,8 @@ enum BenchAndCaptureRunner {
                 && quietCompactModeOK
                 && relMdAndPerDocOK
                 && v19ChecksOK
-            print("SUTTO_E2E_GUI ime_preview=\(imePreviewOK) ime_save=\(imeSaveOK) ime_split_no_leak=\(imeSplitNoLeakOK) ime_plain_no_leak=\(imePlainSplitNoLeakOK) first_load_zoom=\(firstLoadZoomOK) external_single_sheet=\(externalSingleSheetOK) top_scroll_y=\(String(format: "%.1f", initialPreviewScrollY ?? -1)) fragment_scroll=\(fragmentScrollOK) scroll_y=\(String(format: "%.1f", scrollY)) watchdog_recovery=\(watchdogRecoveryOK) headings_survived=\(headingsSurvived) a11y=\(a11yOK) height26=\(height26OK) kbd_focus=\(keyboardModeFocusOK) autosave=\(autosaveOK) appearance=\(appearanceSwitchOK) media_dnd_csp=\(mediaDropAndCSPOK) syntax_smart=\(syntaxAndSmartOK) task_code_hl=\(taskAndCodeHLOK) auto_reload=\(autoReloadOK) export_copy=\(exportCopyOK) pdf_export=\(pdfExportOK) preview_find=\(previewFindOK) clip_image_paste=\(clipboardImagePasteOK) settings_ui=\(settingsUIValidOK) compact_quiet_mode=\(quietCompactModeOK) gotoline=\(goToLineOK) per_doc_remote=\(perDocRemoteOK) rel_md=\(relMdLinkOK) v19_pdf_parity=\(editModeMathPDFOK) v19_fm_fn_aria=\(v19PreviewOK) v19_wrap=\(wrapToggleOK) v19_ro_enc=\(readOnlyEncodingOK) verdict=\(pass ? "PASS" : "FAIL")")
+                && markmapChecksOK
+            print("SUTTO_E2E_GUI ime_preview=\(imePreviewOK) ime_save=\(imeSaveOK) ime_split_no_leak=\(imeSplitNoLeakOK) ime_plain_no_leak=\(imePlainSplitNoLeakOK) first_load_zoom=\(firstLoadZoomOK) external_single_sheet=\(externalSingleSheetOK) top_scroll_y=\(String(format: "%.1f", initialPreviewScrollY ?? -1)) fragment_scroll=\(fragmentScrollOK) scroll_y=\(String(format: "%.1f", scrollY)) watchdog_recovery=\(watchdogRecoveryOK) headings_survived=\(headingsSurvived) a11y=\(a11yOK) height26=\(height26OK) kbd_focus=\(keyboardModeFocusOK) autosave=\(autosaveOK) appearance=\(appearanceSwitchOK) media_dnd_csp=\(mediaDropAndCSPOK) syntax_smart=\(syntaxAndSmartOK) task_code_hl=\(taskAndCodeHLOK) auto_reload=\(autoReloadOK) export_copy=\(exportCopyOK) pdf_export=\(pdfExportOK) preview_find=\(previewFindOK) clip_image_paste=\(clipboardImagePasteOK) settings_ui=\(settingsUIValidOK) compact_quiet_mode=\(quietCompactModeOK) gotoline=\(goToLineOK) per_doc_remote=\(perDocRemoteOK) rel_md=\(relMdLinkOK) v19_pdf_parity=\(editModeMathPDFOK) v19_fm_fn_aria=\(v19PreviewOK) v19_wrap=\(wrapToggleOK) v19_ro_enc=\(readOnlyEncodingOK) markmap=\(markmapChecksOK) verdict=\(pass ? "PASS" : "FAIL")")
             cleanupAndExit(pass ? 0 : 1)
         }
     }
@@ -1758,13 +1764,16 @@ enum BenchAndCaptureRunner {
             let alertsOK = extStore.load().githubAlertsEnabled == !origExt.githubAlertsEnabled
             settingsWC.mermaidSwitchForTesting.performClick(nil)
             let mermaidOK = extStore.load().mermaidEnabled == !origExt.mermaidEnabled
+            settingsWC.markmapSwitchForTesting.performClick(nil)
+            let markmapOK = extStore.load().markmapEnabled == !origExt.markmapEnabled
             // Restore and verify full equality
             settingsWC.mathSwitchForTesting.performClick(nil)
             settingsWC.alertsSwitchForTesting.performClick(nil)
             settingsWC.mermaidSwitchForTesting.performClick(nil)
+            settingsWC.markmapSwitchForTesting.performClick(nil)
             let restoredOK = extStore.load() == origExt
-            if !(mathOK && alertsOK && mermaidOK && restoredOK) {
-                fputs("SUTTO_SETTINGS_E2E_FAIL: Extension switches failed math=\(mathOK) alerts=\(alertsOK) mermaid=\(mermaidOK) restored=\(restoredOK)\n", stderr)
+            if !(mathOK && alertsOK && mermaidOK && markmapOK && restoredOK) {
+                fputs("SUTTO_SETTINGS_E2E_FAIL: Extension switches failed math=\(mathOK) alerts=\(alertsOK) mermaid=\(mermaidOK) markmap=\(markmapOK) restored=\(restoredOK)\n", stderr)
                 return false
             }
         }
@@ -1797,5 +1806,278 @@ enum BenchAndCaptureRunner {
             return false
         }
         return true
+    }
+
+    private static func verifyMarkmapEndToEnd(
+        windowController wc: SuttoWindowController,
+        captureDir: String?
+    ) async -> Bool {
+        guard MarkdownPreviewController.hasBundledExtensionsDirectory() else {
+            return true
+        }
+        let extStore = ExtensionSettingsStore()
+        let prevSettings = extStore.load()
+        var enabled = prevSettings
+        enabled.markmapEnabled = true
+        extStore.save(enabled)
+        NotificationCenter.default.post(name: AppDelegate.extensionSettingsDidChangeNotification, object: nil)
+        try? await Task.sleep(nanoseconds: 120_000_000)
+
+        let captureURL: URL? = captureDir.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        if let captureURL {
+            try? FileManager.default.createDirectory(at: captureURL, withIntermediateDirectories: true)
+        }
+
+        let toolbarCountEnabled = wc.window?.toolbar?.items.count ?? 0
+        let toolbarShowOK = toolbarCountEnabled == 3
+
+        let embeddedDoc = """
+        # マインドマップ設計メモ
+
+        以下は標準的な `markmap` ブロックの埋め込み例です。
+
+        ```markmap
+        # Sutto Markmap 設計
+        ## 記法と互換性
+        - **CommonMark / GFM** そのまま
+        - `Tab` / `⇧Tab` インデント対応
+        - [Markmap仕様](https://markmap.js.org) 準拠
+        ## インタラクション
+        - [x] 枝の折りたたみと `+N` バッジ
+        - [x] ドラッグパンとピンチズーム
+        - [ ] キーボード移動と `⌥+Click` ジャンプ
+        ## PDF・印刷品質
+        - 純粋 SVG（`<foreignObject>` 不使用）
+        - ダークモード時もライト用紙で出力
+        - 横長マップは自動で Landscape
+        ```
+
+        本文の続きもそのまま読めます。
+        """
+
+        wc.window?.setContentSize(NSSize(width: 1180, height: 760))
+        wc.window?.appearance = NSAppearance(named: .aqua)
+        wc.markdownPreview.updateAppearance(isDark: false)
+        wc.loadInitialText(embeddedDoc)
+
+        var embeddedRenderedOK = false
+        for _ in 0..<35 {
+            try? await Task.sleep(nanoseconds: 90_000_000)
+            embeddedRenderedOK = await evalJSBool(
+                webView: wc.markdownPreview.webView,
+                script: """
+                (() => {
+                    const svg = document.querySelector('.sutto-markmap-block svg.sutto-markmap-svg');
+                    if (!svg) return false;
+                    const nodes = svg.querySelectorAll('.mm-node').length;
+                    const foreign = svg.querySelectorAll('foreignObject').length;
+                    const fallback = document.querySelectorAll('.sutto-markmap-block .sutto-markmap-source').length;
+                    return nodes >= 10 && foreign === 0 && fallback === 0;
+                })()
+                """
+            ) ?? false
+            if embeddedRenderedOK { break }
+        }
+
+        if let captureURL, let win = wc.window {
+            win.displayIfNeeded()
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            _ = await captureWindowPNG(
+                window: win,
+                webView: wc.markdownPreview.webView,
+                to: captureURL.appendingPathComponent("markmap-embedded-split-light.png")
+            )
+        }
+
+        let embeddedInteractiveOK = await evalJSBool(
+            webView: wc.markdownPreview.webView,
+            script: """
+            (() => {
+                const block = document.querySelector('.sutto-markmap-block');
+                if (!block) return false;
+                const beforeCount = block.querySelectorAll('.mm-node').length;
+                const toggle = block.querySelector('.mm-node.mm-depth-1 .mm-toggle');
+                if (!toggle) return false;
+                toggle.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                const foldedCount = block.querySelectorAll('.mm-node').length;
+                const badgeCount = block.querySelectorAll('.mm-badge').length;
+                const toggle2 = block.querySelector('.mm-node.mm-depth-1 .mm-toggle');
+                if (toggle2) toggle2.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                const afterCount = block.querySelectorAll('.mm-node').length;
+                const layoutBtn = block.querySelector('.sutto-markmap-hud-btn[data-action="layout"]');
+                const layoutBefore = layoutBtn ? layoutBtn.dataset.layout : '';
+                if (layoutBtn) layoutBtn.click();
+                const layoutAfter = layoutBtn ? layoutBtn.dataset.layout : '';
+                if (layoutBtn) layoutBtn.click();
+                return foldedCount < beforeCount && badgeCount >= 1 && afterCount === beforeCount && layoutBefore === 'right' && layoutAfter === 'balanced';
+            })()
+            """
+        ) ?? false
+
+        wc.window?.appearance = NSAppearance(named: .darkAqua)
+        wc.markdownPreview.updateAppearance(isDark: true)
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        if let captureURL, let win = wc.window {
+            win.displayIfNeeded()
+            _ = await captureWindowPNG(
+                window: win,
+                webView: wc.markdownPreview.webView,
+                to: captureURL.appendingPathComponent("markmap-embedded-split-dark.png")
+            )
+        }
+
+        let embeddedPDFData = await wc.generateExportPDFDataForTesting()
+        if let captureURL, let embeddedPDFData {
+            try? embeddedPDFData.write(to: captureURL.appendingPathComponent("markmap-embedded-from-dark.pdf"))
+        }
+        let embeddedPDFOK: Bool = {
+            guard let data = embeddedPDFData, data.count > 2000,
+                  let pdfDoc = PDFDocument(data: data),
+                  pdfDoc.pageCount >= 1
+            else { return false }
+            let text = pdfDoc.string ?? ""
+            return text.contains("Sutto Markmap") && text.contains("PDF・印刷品質") && !text.contains("```markmap")
+        }()
+
+        let wholeDocMD = """
+        # Sutto プロダクト戦略 2026
+
+        ## コア体験
+        - 起動 `<= 300ms` の即応性
+        - TextKit 2 による高速 Markdown 編集
+          - ビューポート限定ハイライト
+          - 日本語 IME 変換中の遅延制御
+        - 1ウィンドウ1ファイルの静かな設計
+
+        ## プレビューと図表
+        - オフライン完結・厳格 CSP
+        - **KaTeX** 数式レンダリング
+        - **Mermaid** フローチャート・シーケンス図
+        - **Markmap** マインドマップ
+          - 埋め込みブロックと全体表示
+          - 折りたたみ・ズーム・パン
+
+        ## 出力と連携
+        - [x] ベクター PDF 書き出し（`⇧⌘E`）
+        - [x] Rich Text / HTML コピー
+        - [x] Quick Look 拡張機能
+        - [ ] OPML インポート検討
+
+        ## 品質と運用
+        - Sparkle 2 自動アップデート
+        - バイナリサイズ `<= 20 MiB` 維持
+        - 回帰ベンチマークと E2E 検証
+        """
+
+        wc.window?.appearance = NSAppearance(named: .aqua)
+        wc.markdownPreview.updateAppearance(isDark: false)
+        wc.loadInitialText(wholeDocMD)
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        wc.toggleMindMapView(nil)
+
+        var wholeDocRenderedOK = false
+        for _ in 0..<35 {
+            try? await Task.sleep(nanoseconds: 90_000_000)
+            wholeDocRenderedOK = await evalJSBool(
+                webView: wc.markdownPreview.webView,
+                script: """
+                (() => {
+                    if (!document.body.classList.contains('sutto-mindmap-active')) return false;
+                    const svg = document.querySelector('#sutto-mindmap-root svg.sutto-markmap-svg');
+                    if (!svg) return false;
+                    const nodes = svg.querySelectorAll('.mm-node').length;
+                    const layoutBtn = document.querySelector('#sutto-mindmap-root .sutto-markmap-hud-btn[data-action="layout"]');
+                    return nodes >= 15 && layoutBtn && layoutBtn.dataset.layout === 'balanced';
+                })()
+                """
+            ) ?? false
+            if wholeDocRenderedOK { break }
+        }
+
+        if let captureURL, let win = wc.window {
+            win.displayIfNeeded()
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            _ = await captureWindowPNG(
+                window: win,
+                webView: wc.markdownPreview.webView,
+                to: captureURL.appendingPathComponent("markmap-wholedoc-split-light.png")
+            )
+        }
+
+        wc.togglePreview(nil)
+        try? await Task.sleep(nanoseconds: 320_000_000)
+        let fullPreviewWidthOK: Bool = {
+            guard let win = wc.window, let wv = wc.markdownPreview.webView else { return false }
+            return wv.frame.width >= win.contentLayoutRect.width - 2.0
+        }()
+        if let captureURL, let win = wc.window {
+            win.displayIfNeeded()
+            _ = await captureWindowPNG(
+                window: win,
+                webView: wc.markdownPreview.webView,
+                to: captureURL.appendingPathComponent("markmap-wholedoc-preview-light.png")
+            )
+        }
+
+        let wholeDocPDFData = await wc.generateExportPDFDataForTesting()
+        if let captureURL, let wholeDocPDFData {
+            try? wholeDocPDFData.write(to: captureURL.appendingPathComponent("markmap-wholedoc-landscape.pdf"))
+        }
+        let wholeDocPDFOK: Bool = {
+            guard let data = wholeDocPDFData, data.count > 2000,
+                  let pdfDoc = PDFDocument(data: data),
+                  let firstPage = pdfDoc.page(at: 0)
+            else { return false }
+            let box = firstPage.bounds(for: .mediaBox)
+            let isLandscape = box.width > box.height
+            let normalized = (pdfDoc.string ?? "").replacingOccurrences(of: " ", with: "")
+            return isLandscape && normalized.contains("Suttoプロダクト戦略2026") && normalized.contains("品質と運用")
+        }()
+
+        _ = await evalJSBool(
+            webView: wc.markdownPreview.webView,
+            script: """
+            (() => {
+                const toggle = document.querySelector('#sutto-mindmap-root .mm-node.mm-depth-1 .mm-toggle');
+                if (toggle) toggle.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                return true;
+            })()
+            """
+        )
+        try? await Task.sleep(nanoseconds: 180_000_000)
+        if let captureURL, let win = wc.window {
+            win.appearance = NSAppearance(named: .darkAqua)
+            wc.markdownPreview.updateAppearance(isDark: true)
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            win.displayIfNeeded()
+            _ = await captureWindowPNG(
+                window: win,
+                webView: wc.markdownPreview.webView,
+                to: captureURL.appendingPathComponent("markmap-wholedoc-folded-dark.png")
+            )
+        }
+
+        extStore.save(prevSettings)
+        NotificationCenter.default.post(name: AppDelegate.extensionSettingsDidChangeNotification, object: nil)
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        let revertedToolbarOK = (wc.window?.toolbar?.items.count ?? 0) == 2
+        let revertedDomOK = await evalJSBool(
+            webView: wc.markdownPreview.webView,
+            script: "!document.body.classList.contains('sutto-mindmap-active')"
+        ) ?? false
+
+        let ok = toolbarShowOK
+            && embeddedRenderedOK
+            && embeddedInteractiveOK
+            && embeddedPDFOK
+            && wholeDocRenderedOK
+            && fullPreviewWidthOK
+            && wholeDocPDFOK
+            && revertedToolbarOK
+            && revertedDomOK
+        if !ok {
+            fputs("SUTTO_MARKMAP_E2E_FAIL toolbar=\(toolbarShowOK) embedded=\(embeddedRenderedOK) interactive=\(embeddedInteractiveOK) embedded_pdf=\(embeddedPDFOK) wholedoc=\(wholeDocRenderedOK) full_preview_w=\(fullPreviewWidthOK) wholedoc_pdf=\(wholeDocPDFOK) rev_toolbar=\(revertedToolbarOK) rev_dom=\(revertedDomOK)\n", stderr)
+        }
+        return ok
     }
 }

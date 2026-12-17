@@ -201,4 +201,14 @@
 "preview.frontmatter.title" = "フロントマター";
 "preview.frontmatter.oneProperty" = "1 項目";
 "preview.frontmatter.manyProperties" = "%d 項目";
+"menu.view.mindMap" = "マインドマップ表示";
+"menu.view.ext.markmap" = "Markmap マインドマップ";
+"toolbar.mindMap.tooltip" = "マインドマップ表示";
+"settings.preview.markmap.subtitle" = "markmap ブロックや文書全体をインタラクティブなマインドマップとして描画します。";
+"markmap.hud.fit" = "全体を表示";
+"markmap.hud.zoomIn" = "拡大";
+"markmap.hud.zoomOut" = "縮小";
+"markmap.hud.expandAll" = "すべて展開";
+"markmap.hud.collapseAll" = "すべて折りたたむ";
+"markmap.hud.toggleLayout" = "レイアウトを切り替え";
 "help.sampleDocument.body" = "# Sutto サンプル\n\n`⌘R` でプレビューへ切り替え、`⇧⌘R` で分割表示を開けます。\n\n## 主なショートカット\n\n- `⌘R` — 編集とプレビューを切り替え\n- `⇧⌘R` — 分割表示を切り替え\n- `⇧⌘O` — 見出しへ移動\n- `⌘L` — 行へ移動\n- `⇧⌘I` — 文書の統計を表示\n\n## チェックリスト\n\n- [x] 起動するとすぐ書ける\n- [ ] プレビューでこのチェックを押すと原文も更新される\n\n## コード\n\n```swift\nstruct Note {\n    let title: String\n    let body: String\n}\n```\n\n| 書式 | ショートカット |\n| --- | --- |\n| 太字 | `⌘B` |\n| 斜体 | `⌘I` |\n| インラインコード | `⌘E` |\n| リンク | `⌘K` |\n\n> **GitHub Alerts**・**TeX 数式**・**Mermaid** は `設定…` (`⌘,`) → プレビュー から個別にオンにできます。";

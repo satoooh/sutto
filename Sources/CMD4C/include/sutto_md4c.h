@@ -26,7 +26,8 @@ typedef enum {
     SUTTO_OPT_NONE = 0,
     SUTTO_OPT_GITHUB_ALERTS = 1 << 0,
     SUTTO_OPT_TEX_MATH = 1 << 1,
-    SUTTO_OPT_MERMAID = 1 << 2
+    SUTTO_OPT_MERMAID = 1 << 2,
+    SUTTO_OPT_MARKMAP = 1 << 3
 } SuttoRenderOptions;
 
 typedef enum {
@@ -34,7 +35,8 @@ typedef enum {
     SUTTO_BLOCK_FLAG_HAS_MATH = 1 << 0,
     SUTTO_BLOCK_FLAG_HAS_MERMAID = 1 << 1,
     SUTTO_BLOCK_FLAG_HAS_ALERT = 1 << 2,
-    SUTTO_BLOCK_FLAG_HAS_MEDIA = 1 << 3
+    SUTTO_BLOCK_FLAG_HAS_MEDIA = 1 << 3,
+    SUTTO_BLOCK_FLAG_HAS_MARKMAP = 1 << 4
 } SuttoBlockFlags;
 
 typedef struct {

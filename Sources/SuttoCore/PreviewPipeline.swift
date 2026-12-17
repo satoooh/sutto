@@ -581,6 +581,7 @@ public actor PreviewPipeline {
             hasMermaid: localBlock.hasMermaid,
             hasAlert: localBlock.hasAlert,
             hasMedia: localBlock.hasMedia,
+            hasMarkmap: localBlock.hasMarkmap,
             html: localBlock.html
         )
 
@@ -604,6 +605,7 @@ public actor PreviewPipeline {
                         hasMermaid: b.hasMermaid,
                         hasAlert: b.hasAlert,
                         hasMedia: b.hasMedia,
+                        hasMarkmap: b.hasMarkmap,
                         html: b.html
                     )
                 }
@@ -625,11 +627,13 @@ public actor PreviewPipeline {
         let docHasMath = updatedBlocks.contains(where: \.hasMath)
         let docHasMermaid = updatedBlocks.contains(where: \.hasMermaid)
         let docHasAlerts = updatedBlocks.contains(where: \.hasAlert)
+        let docHasMarkmap = updatedBlocks.contains(where: \.hasMarkmap)
         let renderedDoc = RenderedDocument(
             blocks: updatedBlocks,
             hasMath: docHasMath,
             hasMermaid: docHasMermaid,
             hasAlerts: docHasAlerts,
+            hasMarkmap: docHasMarkmap,
             didFail: false
         )
 

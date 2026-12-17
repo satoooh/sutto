@@ -440,6 +440,7 @@ typedef struct {
     int in_code_block;
     int code_is_math;
     int code_is_mermaid;
+    int code_is_markmap;
     SuttoBuf code_raw;
 
     int in_footnote_section;
@@ -901,6 +902,7 @@ static int on_enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
             r->in_code_block = 1;
             r->code_is_math = 0;
             r->code_is_mermaid = 0;
+            r->code_is_markmap = 0;
             r->code_raw.len = 0;
 
             if (d && (r->options & SUTTO_OPT_TEX_MATH) && (d->fence_char == '$' || is_code_lang(&d->lang, "math"))) {
@@ -912,6 +914,11 @@ static int on_enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
             if (d && (r->options & SUTTO_OPT_MERMAID) && is_code_lang(&d->lang, "mermaid")) {
                 r->code_is_mermaid = 1;
                 r->cur_top.flags |= SUTTO_BLOCK_FLAG_HAS_MERMAID;
+                break;
+            }
+            if (d && (r->options & SUTTO_OPT_MARKMAP) && is_code_lang(&d->lang, "markmap")) {
+                r->code_is_markmap = 1;
+                r->cur_top.flags |= SUTTO_BLOCK_FLAG_HAS_MARKMAP;
                 break;
             }
 
@@ -1041,12 +1048,17 @@ static int on_leave_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
                 buf_append_cstr(&r->arena, "<div class=\"sutto-mermaid-block\"><pre class=\"sutto-mermaid-source\"><code class=\"language-mermaid\">");
                 buf_append_escaped_html(&r->arena, r->code_raw.data ? r->code_raw.data : "", r->code_raw.len);
                 buf_append_cstr(&r->arena, "</code></pre></div>");
+            } else if (r->code_is_markmap) {
+                buf_append_cstr(&r->arena, "<div class=\"sutto-markmap-block\"><pre class=\"sutto-markmap-source\"><code class=\"language-markmap\">");
+                buf_append_escaped_html(&r->arena, r->code_raw.data ? r->code_raw.data : "", r->code_raw.len);
+                buf_append_cstr(&r->arena, "</code></pre></div>");
             } else {
                 buf_append_cstr(&r->arena, "</code></pre>");
             }
             r->in_code_block = 0;
             r->code_is_math = 0;
             r->code_is_mermaid = 0;
+            r->code_is_markmap = 0;
             r->code_raw.len = 0;
             break;
         case MD_BLOCK_TABLE:
@@ -1302,7 +1314,7 @@ static int on_text(MD_TEXTTYPE type, const MD_CHAR *text, MD_SIZE size, void *us
         return check_ctx_oom(r);
     }
 
-    if (r->in_code_block && (r->code_is_math || r->code_is_mermaid)) {
+    if (r->in_code_block && (r->code_is_math || r->code_is_mermaid || r->code_is_markmap)) {
         buf_append(&r->code_raw, text, size);
         return check_ctx_oom(r);
     }

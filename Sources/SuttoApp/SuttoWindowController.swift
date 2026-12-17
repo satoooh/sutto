@@ -3,6 +3,7 @@ import SuttoCore
 
 private extension NSToolbarItem.Identifier {
     static let suttoModeSwitcher = NSToolbarItem.Identifier("sutto.toolbar.modeSwitcher")
+    static let suttoMindMapToggle = NSToolbarItem.Identifier("sutto.toolbar.mindMapToggle")
 }
 
 private enum PipelineCommand: Sendable {
@@ -271,6 +272,344 @@ private final class DropHighlightOverlayView: NSView {
 }
 
 @MainActor
+private final class SuttoMindMapToggleButton: NSView {
+    var onToggle: (() -> Void)?
+    private(set) var isSelected = false
+
+    private let trackLayer = CALayer()
+    private let hoverLayer = CALayer()
+    private let iconLayer = CALayer()
+    private var trackingArea: NSTrackingArea?
+    private let tooltipPopover = SuttoTooltipPopover()
+    private var isHovered = false
+    private var isPressed = false
+    private var isWritingQuiet = false
+    private var suppressedTooltip = false
+    private var cachedDark: Bool?
+    private var cachedSelected: Bool?
+    private var cachedScale: CGFloat?
+
+    private let buttonW: CGFloat = 28.0
+    private let buttonH: CGFloat = 26.0
+    private let iconSize: CGFloat = 13.0
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 28, height: 26))
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        translatesAutoresizingMaskIntoConstraints = false
+        widthAnchor.constraint(equalToConstant: buttonW).isActive = true
+        heightAnchor.constraint(equalToConstant: buttonH).isActive = true
+        setupLayers()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            tooltipPopover.teardown()
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override var intrinsicContentSize: NSSize { NSSize(width: buttonW, height: buttonH) }
+    override var acceptsFirstResponder: Bool { true }
+    override var canBecomeKeyView: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var focusRingType: NSFocusRingType {
+        get { .exterior }
+        set {}
+    }
+    override var focusRingMaskBounds: NSRect { bounds }
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: bounds, xRadius: buttonH * 0.5, yRadius: buttonH * 0.5).fill()
+    }
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .checkBox }
+    override func accessibilityLabel() -> String? {
+        L10n.tr("toolbar.mindMap.tooltip", fallback: "Mind Map View")
+    }
+    override func accessibilityHelp() -> String? { "⇧⌘M" }
+    override func accessibilityValue() -> Any? { isSelected ? 1 : 0 }
+    override func accessibilityPerformPress() -> Bool {
+        onToggle?()
+        return true
+    }
+
+    func setSelected(_ selected: Bool, animated: Bool) {
+        guard isSelected != selected else { return }
+        isSelected = selected
+        cachedSelected = nil
+        updateAppearanceColors(animated: animated && !SuttoTheme.shouldReduceMotion)
+        NSAccessibility.post(element: self, notification: .valueChanged)
+    }
+
+    func setWritingQuietMode(_ quiet: Bool, animated: Bool) {
+        guard isWritingQuiet != quiet else { return }
+        isWritingQuiet = quiet
+        applyQuietOpacity(animated: animated)
+    }
+
+    func dismissTooltipImmediately() {
+        tooltipPopover.hide(immediate: true)
+    }
+
+    func refreshAccessibilityTheme() {
+        cachedDark = nil
+        updateAppearanceColors(animated: false)
+        applyQuietOpacity(animated: false)
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        iconLayer.contentsScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        cachedScale = nil
+        updateAppearanceColors(animated: false)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        cachedDark = nil
+        updateAppearanceColors(animated: false)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { applyQuietOpacity(animated: true) }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { applyQuietOpacity(animated: true) }
+        return ok
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 49 || event.keyCode == 36 {
+            tooltipPopover.hide(immediate: true)
+            onToggle?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        applyQuietOpacity(animated: true)
+        updateHoverLayer()
+        showTooltipIfAllowed()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        suppressedTooltip = false
+        updateHoverLayer()
+        tooltipPopover.hide(immediate: false)
+        applyQuietOpacity(animated: true)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        tooltipPopover.hide(immediate: true)
+        suppressedTooltip = true
+        isPressed = true
+        applyPressScale(true)
+        defer {
+            isPressed = false
+            applyPressScale(false)
+        }
+        guard let win = window else { return }
+        while true {
+            guard let nextEvent = win.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) else { break }
+            let loc = convert(nextEvent.locationInWindow, from: nil)
+            let inside = bounds.contains(loc)
+            if nextEvent.type == .leftMouseDragged {
+                applyPressScale(inside)
+            } else if nextEvent.type == .leftMouseUp {
+                if inside {
+                    onToggle?()
+                }
+                break
+            }
+        }
+    }
+
+    private func setupLayers() {
+        guard let root = layer else { return }
+        root.masksToBounds = false
+
+        trackLayer.frame = NSRect(x: 0, y: 0, width: buttonW, height: buttonH)
+        trackLayer.cornerRadius = buttonH * 0.5
+        trackLayer.cornerCurve = .continuous
+        trackLayer.borderWidth = 0.5
+        root.addSublayer(trackLayer)
+
+        hoverLayer.frame = NSRect(x: 2, y: 2, width: buttonW - 4, height: buttonH - 4)
+        hoverLayer.cornerRadius = (buttonH - 4) * 0.5
+        hoverLayer.cornerCurve = .continuous
+        hoverLayer.opacity = 0
+        root.addSublayer(hoverLayer)
+
+        iconLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        iconLayer.bounds = CGRect(x: 0, y: 0, width: iconSize, height: iconSize)
+        iconLayer.position = CGPoint(x: buttonW * 0.5, y: buttonH * 0.5)
+        iconLayer.contentsGravity = .resizeAspect
+        iconLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2.0
+        root.addSublayer(iconLayer)
+
+        updateAppearanceColors(animated: false)
+    }
+
+    private func applyQuietOpacity(animated: Bool) {
+        let shouldDim = isWritingQuiet && !isHovered && (window?.firstResponder !== self)
+        let dimAlpha: CGFloat = SuttoTheme.shouldIncreaseContrast ? 0.55 : 0.24
+        let target: CGFloat = shouldDim ? dimAlpha : 1.0
+        if animated && !SuttoTheme.shouldReduceMotion {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = shouldDim ? 0.42 : 0.14
+                ctx.timingFunction = SuttoTheme.easeOutTimingFunction
+                self.animator().alphaValue = target
+            }
+        } else {
+            alphaValue = target
+        }
+    }
+
+    private func updateHoverLayer() {
+        let show = isHovered && !isSelected
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(SuttoTheme.shouldReduceMotion ? 0.0 : 0.14)
+        CATransaction.setAnimationTimingFunction(SuttoTheme.easeOutTimingFunction)
+        hoverLayer.opacity = show ? 1.0 : 0.0
+        CATransaction.commit()
+    }
+
+    private func applyPressScale(_ pressed: Bool) {
+        let s: CGFloat = (pressed && !SuttoTheme.shouldReduceMotion) ? 0.94 : 1.0
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(pressed ? 0.10 : 0.15)
+        CATransaction.setAnimationTimingFunction(SuttoTheme.easeOutTimingFunction)
+        iconLayer.transform = CATransform3DMakeScale(s, s, 1.0)
+        CATransaction.commit()
+    }
+
+    private func showTooltipIfAllowed() {
+        guard isHovered,
+              !suppressedTooltip,
+              let win = window,
+              NSApp.isActive,
+              (win.isKeyWindow || win.styleMask.contains(.fullScreen))
+        else { return }
+        tooltipPopover.show(
+            title: L10n.tr("toolbar.mindMap.tooltip", fallback: "Mind Map View"),
+            shortcut: "⇧⌘M",
+            anchorRectProvider: { [weak self] in
+                guard let self, let curWin = self.window else { return nil }
+                return curWin.convertToScreen(self.convert(self.bounds, to: nil))
+            },
+            parentWindow: win
+        )
+    }
+
+    private func updateAppearanceColors(animated: Bool) {
+        let isDark = effectiveAppearance.isDarkAppearance
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            CATransaction.begin()
+            if animated {
+                CATransaction.setAnimationDuration(0.16)
+                CATransaction.setAnimationTimingFunction(SuttoTheme.easeOutTimingFunction)
+            } else {
+                CATransaction.setDisableActions(true)
+            }
+            hoverLayer.backgroundColor = SuttoTheme.segmentedHoverFill.cgColor
+            if isSelected {
+                trackLayer.backgroundColor = SuttoTheme.segmentedPill.cgColor
+                trackLayer.borderColor = SuttoTheme.segmentedPillBorder.cgColor
+                trackLayer.shadowColor = NSColor.black.cgColor
+                trackLayer.shadowOpacity = isDark ? 0.34 : 0.11
+                trackLayer.shadowRadius = 2.6
+                trackLayer.shadowOffset = CGSize(width: 0, height: -0.75)
+            } else {
+                trackLayer.backgroundColor = SuttoTheme.segmentedTrack.cgColor
+                trackLayer.borderColor = SuttoTheme.hairlineSeparator.cgColor
+                trackLayer.shadowOpacity = 0.0
+            }
+            CATransaction.commit()
+
+            if cachedDark != isDark || cachedSelected != isSelected || cachedScale != scale {
+                cachedDark = isDark
+                cachedSelected = isSelected
+                cachedScale = scale
+                let cfg = NSImage.SymbolConfiguration(pointSize: 12.5, weight: isSelected ? .semibold : .regular)
+                let sym = NSImage(systemSymbolName: "flowchart", accessibilityDescription: nil)
+                    ?? NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: nil)
+                if let img = sym?.withSymbolConfiguration(cfg) {
+                    let tint = isSelected ? SuttoTheme.accentTint : SuttoTheme.secondaryInk
+                    iconLayer.contents = renderTintedIcon(img, color: tint, scale: scale)
+                }
+            }
+        }
+    }
+
+    private func renderTintedIcon(_ image: NSImage, color: NSColor, scale: CGFloat) -> CGImage? {
+        let px = max(16, Int(ceil(iconSize * scale)))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: px,
+            pixelsHigh: px,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return nil }
+        rep.size = NSSize(width: iconSize, height: iconSize)
+        NSGraphicsContext.saveGraphicsState()
+        guard let ctx = NSGraphicsContext(bitmapImageRep: rep) else {
+            NSGraphicsContext.restoreGraphicsState()
+            return nil
+        }
+        NSGraphicsContext.current = ctx
+        ctx.imageInterpolation = .high
+        let ratio = min(iconSize / max(1, image.size.width), iconSize / max(1, image.size.height))
+        let w = image.size.width * ratio
+        let h = image.size.height * ratio
+        let rect = NSRect(x: (iconSize - w) * 0.5, y: (iconSize - h) * 0.5, width: w, height: h)
+        image.draw(in: rect)
+        color.set()
+        rect.fill(using: .sourceAtop)
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.cgImage
+    }
+}
+
+@MainActor
 public final class SuttoWindowController: NSWindowController, NSTextViewDelegate, NSWindowDelegate, NSToolbarDelegate, NSSplitViewDelegate, NSMenuItemValidation {
     public let textView: SuttoTextView
     public let markdownPreview: MarkdownPreviewController
@@ -280,6 +619,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     private let previewHostView: NSView
     private var plainTextReadView: PlainTextReadView?
     private let modeControl: SuttoModeControl
+    private let mindMapButton = SuttoMindMapToggleButton()
     private let meltingHeaderView: SuttoMeltingHeaderView
     private var readOnlyBannerView: SuttoReadOnlyBannerView?
     private let zoomPillView: SuttoZoomPillView
@@ -297,8 +637,11 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     private var modeStateMachine = DisplayModeStateMachine()
     private var scrollSyncState = ScrollSyncState()
     private var previewInterpretation: PreviewInterpretation
+    private var previewPresentation: PreviewPresentation = .document
     private var userOverrodePreviewInterpretation = false
     private var documentGeneration: UInt64 = 1
+    private var lastSentMindMapGeneration: UInt64 = 0
+    private var lastSentMindMapTitle: String = ""
 
     private var savedSelectedRanges: [NSValue] = [NSValue(range: NSRange(location: 0, length: 0))]
     private var savedSelectionAffinity: NSSelectionAffinity = .downstream
@@ -456,6 +799,10 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         toolbar.allowsUserCustomization = false
         toolbar.showsBaselineSeparator = false
         window.toolbar = toolbar
+        mindMapButton.onToggle = { [weak self] in
+            self?.toggleMindMapView(nil)
+        }
+        syncMindMapToolbarVisibility()
         updateHeaderChromeGeometry()
 
         textView.delegate = self
@@ -538,6 +885,9 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         }
         markdownPreview.onJumpToBlock = { [weak self] generation, blockIndex in
             self?.jumpFromPreviewToBlock(generation: generation, blockIndex: blockIndex)
+        }
+        markdownPreview.onJumpToLine = { [weak self] lineStart, utf16Start in
+            self?.jumpFromPreviewToLine(lineStart: lineStart, utf16Start: utf16Start)
         }
         markdownPreview.onFindCountUpdated = { [weak self] cur, total, capped in
             self?.previewFindBar.updateMatchCount(current: cur, total: total, capped: capped)
@@ -728,10 +1078,12 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
 
     public func windowDidResignKey(_ notification: Notification) {
         modeControl.dismissTooltipImmediately()
+        mindMapButton.dismissTooltipImmediately()
     }
 
     public func windowWillClose(_ notification: Notification) {
         modeControl.dismissTooltipImmediately()
+        mindMapButton.dismissTooltipImmediately()
         zoomPillView.hideImmediately()
         previewFindBar.dismiss(notify: false)
         outlineOverlayView.dismiss(notify: false)
@@ -759,6 +1111,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         }
         syncPreviewMediaContext()
         syncEditorMarkdownBehavior()
+        syncMindMapToolbarVisibility()
         documentGeneration &+= 1
 
         if modeStateMachine.mode.showsPreview {
@@ -826,11 +1179,18 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
     public func documentFormatDidUpdate(_ format: DocumentFileFormat) {
         syncPreviewMediaContext()
         syncEditorMarkdownBehavior()
+        syncMindMapToolbarVisibility()
         guard !userOverrodePreviewInterpretation else { return }
         let next = format.defaultPreviewInterpretation
         guard next != previewInterpretation else { return }
         previewInterpretation = next
+        if next == .plainText && previewPresentation == .mindmap {
+            previewPresentation = .document
+            mindMapButton.setSelected(false, animated: false)
+            markdownPreview.setMindMapMode(active: false, treeJSON: nil)
+        }
         syncEditorMarkdownBehavior()
+        syncMindMapToolbarVisibility()
         if modeStateMachine.mode.showsPreview {
             refreshActivePreview(forceFullRefresh: true)
         }
@@ -1027,7 +1387,9 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             livePreviewWebView: canUseLivePreview ? markdownPreview.webView : nil,
             livePreviewGeneration: canUseLivePreview ? documentGeneration : nil,
             documentDirectory: doc?.fileURL?.deletingLastPathComponent(),
-            allowedDroppedURLs: allowedDroppedMediaURLs
+            allowedDroppedURLs: allowedDroppedMediaURLs,
+            previewPresentation: previewPresentation,
+            documentTitle: currentMindMapFallbackTitle()
         )
     }
 
@@ -1047,6 +1409,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         }
         if modeStateMachine.mode == .editor {
             modeControl.setWritingQuietMode(true, animated: true)
+            mindMapButton.setWritingQuietMode(true, animated: true)
         }
         if let doc = document as? SuttoDocument {
             doc.editorTextDidChange()
@@ -1069,14 +1432,61 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         userOverrodePreviewInterpretation = true
         previewInterpretation = (previewInterpretation == .markdown) ? .plainText : .markdown
         if previewInterpretation == .plainText {
+            if previewPresentation == .mindmap {
+                previewPresentation = .document
+                mindMapButton.setSelected(false, animated: false)
+                markdownPreview.setMindMapMode(active: false, treeJSON: nil)
+            }
             previewFindBar.dismiss(notify: false)
             markdownPreview.clearFindInPreview()
             updateHeaderChromeGeometry()
         }
         syncEditorMarkdownBehavior()
+        syncMindMapToolbarVisibility()
         if modeStateMachine.mode.showsPreview {
             refreshActivePreview(forceFullRefresh: true)
         }
+    }
+
+    @IBAction public func toggleMindMapView(_ sender: Any?) {
+        guard previewInterpretation == .markdown,
+              MarkdownPreviewController.hasBundledExtensionsDirectory()
+        else {
+            return
+        }
+        if !currentSettings.markmapEnabled {
+            let store = ExtensionSettingsStore()
+            var updated = store.load()
+            updated.markmapEnabled = true
+            store.save(updated)
+            currentSettings = updated
+            NotificationCenter.default.post(name: AppDelegate.extensionSettingsDidChangeNotification, object: nil)
+            syncMindMapToolbarVisibility()
+        }
+
+        previewPresentation = (previewPresentation == .mindmap) ? .document : .mindmap
+        mindMapButton.setSelected(previewPresentation == .mindmap, animated: true)
+
+        if previewPresentation == .mindmap {
+            previewFindBar.dismiss(notify: false)
+            markdownPreview.clearFindInPreview()
+            updateHeaderChromeGeometry()
+            lastSentMindMapGeneration = 0
+            if !modeStateMachine.mode.showsPreview {
+                if modeStateMachine.handle(.togglePreview, isComposingIME: textView.hasMarkedText()) {
+                    applyDisplayModeTransition(animatedControl: false)
+                }
+            } else {
+                pushMindMapPresentationIfNeeded(force: true)
+            }
+        } else {
+            markdownPreview.setMindMapMode(active: false, treeJSON: nil)
+            if modeStateMachine.mode.showsPreview {
+                scrollSyncState.reset()
+                syncPreviewScroll(toSourceLine: textView.viewportTopSourceLine())
+            }
+        }
+        updateMeltingHeaderOpacity()
     }
 
     @IBAction public func showQuickOutline(_ sender: Any?) {
@@ -1223,6 +1633,28 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             }
         }
         textView.jumpToUTF16Offset(targetOffset)
+        window?.makeFirstResponder(textView)
+    }
+
+    private func jumpFromPreviewToLine(lineStart: Int, utf16Start: Int) {
+        guard modeStateMachine.mode.showsPreview,
+              previewInterpretation == .markdown,
+              !textView.hasMarkedText()
+        else { return }
+
+        if modeStateMachine.mode == .preview {
+            if modeStateMachine.handle(.togglePreview, isComposingIME: false) {
+                applyDisplayModeTransition(animatedControl: false, restoreEditorFocus: true)
+            }
+        }
+        let ns = textView.string as NSString
+        if utf16Start > 0 && utf16Start <= ns.length {
+            textView.jumpToUTF16Offset(utf16Start)
+        } else if lineStart >= 0 {
+            textView.jumpToSourceLine(lineStart)
+        } else {
+            textView.jumpToUTF16Offset(0)
+        }
         window?.makeFirstResponder(textView)
     }
 
@@ -1397,7 +1829,9 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             livePreviewWebView: snap.livePreviewWebView,
             livePreviewGeneration: snap.livePreviewGeneration,
             documentDirectory: snap.documentDirectory,
-            allowedDroppedURLs: snap.allowedDroppedURLs
+            allowedDroppedURLs: snap.allowedDroppedURLs,
+            previewPresentation: snap.previewPresentation,
+            documentTitle: snap.documentTitle
         )
     }
 
@@ -1482,6 +1916,10 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             menuItem.state = (previewInterpretation == .markdown) ? .on : .off
             return true
         }
+        if menuItem.action == #selector(toggleMindMapView(_:)) {
+            menuItem.state = (previewPresentation == .mindmap) ? .on : .off
+            return previewInterpretation == .markdown && MarkdownPreviewController.hasBundledExtensionsDirectory()
+        }
         if menuItem.action == #selector(toggleWrapLines(_:)) {
             menuItem.state = preferencesStore.load().wrapLinesEnabled ? .on : .off
             return true
@@ -1496,6 +1934,9 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             if menuItem.tag == Int(NSTextFinder.Action.showReplaceInterface.rawValue) {
                 return modeStateMachine.mode.showsEditor
             }
+            if previewPresentation == .mindmap && modeStateMachine.mode == .preview {
+                return false
+            }
             return true
         }
         return true
@@ -1503,6 +1944,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
 
     private func syncModeControl(animated: Bool) {
         modeControl.setWritingQuietMode(false, animated: animated)
+        mindMapButton.setWritingQuietMode(false, animated: animated)
         switch modeStateMachine.mode {
         case .editor:
             modeControl.setSelectedSegment(0, animated: animated)
@@ -1560,6 +2002,8 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         case .preview:
             if previewInterpretation == .plainText, let plain = plainTextReadView {
                 effectiveScroll = max(0, plain.contentView.bounds.origin.y + plain.contentInsets.top)
+            } else if previewPresentation == .mindmap {
+                effectiveScroll = 0
             } else {
                 effectiveScroll = previewScrollOffsetY
             }
@@ -1567,6 +2011,8 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             let rightScroll: CGFloat
             if previewInterpretation == .plainText, let plain = plainTextReadView {
                 rightScroll = max(0, plain.contentView.bounds.origin.y + plain.contentInsets.top)
+            } else if previewPresentation == .mindmap {
+                rightScroll = 0
             } else {
                 rightScroll = previewScrollOffsetY
             }
@@ -1587,6 +2033,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         previewFindBar.updateAppearanceColors()
         meltingHeaderView.updateAppearanceColors()
         modeControl.refreshAccessibilityTheme()
+        mindMapButton.refreshAccessibilityTheme()
         splitView.refreshDividerColors()
         textView.scheduleViewportSyntaxHighlight()
     }
@@ -1629,6 +2076,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
             markdownPreview.clearFindInPreview()
             editorScrollView.isHidden = false
             previewHostView.isHidden = true
+            splitView.adjustSubviews()
             textView.usesCenteredMeasure = true
             textView.updateAdaptiveInsets()
             textView.onEditDelta = nil
@@ -1652,6 +2100,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         case .preview:
             editorScrollView.isHidden = true
             previewHostView.isHidden = false
+            splitView.adjustSubviews()
             scrollSyncState.reset()
             installEditorDeltaHookIfNeeded()
             refreshActivePreview(forceFullRefresh: !wasShowingPreview && markdownPreview.lastAppliedGeneration != documentGeneration)
@@ -1791,6 +2240,9 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
                 forceFullRefresh: needsFull
             )
         )
+        if previewPresentation == .mindmap {
+            pushMindMapPresentationIfNeeded(force: true)
+        }
     }
 
     private func handlePipelineOutput(_ output: PreviewRenderOutput) {
@@ -1801,13 +2253,67 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         }
         let isFirst = markdownPreview.renderedBlocks.isEmpty
         markdownPreview.applyRenderOutput(output)
+        if previewPresentation == .mindmap {
+            pushMindMapPresentationIfNeeded(force: false)
+        }
         if let pendingFrag = pendingFragmentJump, !markdownPreview.renderedBlocks.isEmpty {
             pendingFragmentJump = nil
             jumpToHeadingFragment(pendingFrag)
-        } else if isFirst {
+        } else if isFirst && previewPresentation == .document {
             let topLine = textView.viewportTopSourceLine()
             syncPreviewScroll(toSourceLine: topLine)
         }
+    }
+
+    private func currentMindMapFallbackTitle() -> String {
+        if let doc = document as? SuttoDocument {
+            if let url = doc.fileURL {
+                let stem = url.deletingPathExtension().lastPathComponent
+                if !stem.isEmpty { return stem }
+            }
+            if !doc.displayName.isEmpty {
+                return doc.displayName
+            }
+        }
+        return L10n.tr("doc.untitled", fallback: "Untitled")
+    }
+
+    private func pushMindMapPresentationIfNeeded(force: Bool) {
+        guard previewPresentation == .mindmap,
+              previewInterpretation == .markdown,
+              modeStateMachine.mode.showsPreview
+        else {
+            return
+        }
+        let title = currentMindMapFallbackTitle()
+        guard force || lastSentMindMapGeneration != documentGeneration || lastSentMindMapTitle != title else {
+            return
+        }
+        let parsed = MarkmapParser.parse(editorText, fallbackTitle: title)
+        let json = MarkmapParser.encodeJSON(parsed)
+        lastSentMindMapGeneration = documentGeneration
+        lastSentMindMapTitle = title
+        markdownPreview.setMindMapMode(active: true, treeJSON: json)
+    }
+
+    private var shouldShowMindMapToolbarButton: Bool {
+        currentSettings.markmapEnabled
+            && previewInterpretation == .markdown
+            && MarkdownPreviewController.hasBundledExtensionsDirectory()
+    }
+
+    private func syncMindMapToolbarVisibility() {
+        guard let toolbar = window?.toolbar else { return }
+        let existingIdx = toolbar.items.firstIndex { $0.itemIdentifier == .suttoMindMapToggle }
+        if shouldShowMindMapToolbarButton {
+            if existingIdx == nil {
+                let insertIdx = toolbar.items.firstIndex { $0.itemIdentifier == .suttoModeSwitcher } ?? toolbar.items.count
+                toolbar.insertItem(withItemIdentifier: .suttoMindMapToggle, at: insertIdx)
+            }
+        } else if let idx = existingIdx {
+            toolbar.removeItem(at: idx)
+        }
+        mindMapButton.setSelected(previewPresentation == .mindmap, animated: false)
     }
 
     private func normalizedEditorScrollFraction() -> Double {
@@ -1851,15 +2357,24 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
 
     private func reloadExtensionSettings() {
         currentSettings = ExtensionSettingsStore().load()
+        if !currentSettings.markmapEnabled && previewPresentation == .mindmap {
+            previewPresentation = .document
+            mindMapButton.setSelected(false, animated: false)
+            markdownPreview.setMindMapMode(active: false, treeJSON: nil)
+            updateMeltingHeaderOpacity()
+        }
+        syncMindMapToolbarVisibility()
         commandContinuation.yield(.updateSettings(currentSettings))
     }
 
     public func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, .suttoModeSwitcher]
+        [.flexibleSpace, .suttoMindMapToggle, .suttoModeSwitcher]
     }
 
     public func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, .suttoModeSwitcher]
+        shouldShowMindMapToolbarButton
+            ? [.flexibleSpace, .suttoMindMapToggle, .suttoModeSwitcher]
+            : [.flexibleSpace, .suttoModeSwitcher]
     }
 
     public func toolbar(
@@ -1867,6 +2382,12 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
         itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
         willBeInsertedIntoToolbar flag: Bool
     ) -> NSToolbarItem? {
+        if itemIdentifier == .suttoMindMapToggle {
+            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+            item.view = mindMapButton
+            item.label = L10n.tr("toolbar.mindMap.tooltip", fallback: "Mind Map View")
+            return item
+        }
         guard itemIdentifier == .suttoModeSwitcher else { return nil }
         let item = NSToolbarItem(itemIdentifier: itemIdentifier)
         item.view = modeControl
