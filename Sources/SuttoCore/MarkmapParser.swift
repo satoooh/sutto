@@ -27,21 +27,20 @@ public enum MarkmapInlineToken: Codable, Sendable, Equatable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try container.decode(Kind.self, forKey: .kind)
-        if kind == .link {
+        func decodeText() throws -> String {
+            try container.decode(String.self, forKey: .text)
+        }
+        switch kind {
+        case .text: self = .text(try decodeText())
+        case .strong: self = .strong(try decodeText())
+        case .emphasis: self = .emphasis(try decodeText())
+        case .code: self = .code(try decodeText())
+        case .strikethrough: self = .strikethrough(try decodeText())
+        case .link:
             self = .link(
                 label: try container.decode(String.self, forKey: .label),
                 url: try container.decode(String.self, forKey: .url)
             )
-            return
-        }
-        let text = try container.decode(String.self, forKey: .text)
-        switch kind {
-        case .text: self = .text(text)
-        case .strong: self = .strong(text)
-        case .emphasis: self = .emphasis(text)
-        case .code: self = .code(text)
-        case .strikethrough: self = .strikethrough(text)
-        case .link: preconditionFailure()
         }
     }
 

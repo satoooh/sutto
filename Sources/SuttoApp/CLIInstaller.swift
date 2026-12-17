@@ -68,7 +68,7 @@ enum CLIInstaller {
 
     static func install() throws -> String {
         let appPath = resolveAppBundlePath()
-        let script = buildLauncherScript(appPath: appPath)
+        let script = try buildLauncherScript(appPath: appPath)
         let fm = FileManager.default
 
         var lastError: Error?
@@ -260,35 +260,22 @@ enum CLIInstaller {
 
     private static let bundledAppPathPlaceholder = #"APP_PATH="$(resolve_app_path)""#
 
-    static func buildLauncherScript(appPath: String) -> String {
+    static func buildLauncherScript(appPath: String) throws -> String {
         let escapedApp = appPath.replacingOccurrences(of: "'", with: "'\\''")
         let pinnedAppPath = "APP_PATH='\(escapedApp)'"
 
-        if let templateURL = Bundle.main.url(forResource: "sutto-cli", withExtension: nil),
-           let template = try? String(contentsOf: templateURL, encoding: .utf8),
-           template.contains(bundledAppPathPlaceholder)
-        {
-            return template.replacingOccurrences(of: bundledAppPathPlaceholder, with: pinnedAppPath)
+        guard let templateURL = Bundle.main.url(forResource: "sutto-cli", withExtension: nil),
+              let template = try? String(contentsOf: templateURL, encoding: .utf8),
+              template.contains(bundledAppPathPlaceholder)
+        else {
+            throw NSError(
+                domain: NSCocoaErrorDomain,
+                code: NSFileReadNoSuchFileError,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "Bundled sutto-cli launcher template is missing or invalid in Sutto.app."
+                ]
+            )
         }
-
-        // Compact fallback when running unbundled (e.g. `swift run` / `swift test`).
-        return """
-        #!/bin/sh
-        # SUTTO_CLI_LAUNCHER
-        set -eu
-        \(pinnedAppPath)
-        if [ ! -d "$APP_PATH" ]; then APP_PATH="/Applications/Sutto.app"; fi
-        if [ ! -d "$APP_PATH" ]; then echo "sutto: Sutto.app not found at $APP_PATH" >&2; exit 1; fi
-        case "${1:-}" in
-          -h|--help) echo "Usage: sutto [file ...] | command | sutto"; exit 0 ;;
-          -v|--version) /usr/bin/defaults read "$APP_PATH/Contents/Info.plist" CFBundleShortVersionString 2>/dev/null || echo "Sutto"; exit 0 ;;
-        esac
-        if [ "$#" -eq 0 ]; then exec /usr/bin/open -a "$APP_PATH"; fi
-        for arg in "$@"; do
-          case "$arg" in -*) set -- "$@" "./$arg" ;; *) set -- "$@" "$arg" ;; esac
-          shift
-        done
-        exec /usr/bin/open -a "$APP_PATH" -- "$@"
-        """
+        return template.replacingOccurrences(of: bundledAppPathPlaceholder, with: pinnedAppPath)
     }
 }

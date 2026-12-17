@@ -29,6 +29,9 @@ public enum POSIXFileIO {
     }
 
     private static func readRegularFileBounded(fd: Int32, maxBytes: Int) throws -> Data {
+        guard maxBytes >= 0 else {
+            throw POSIXFileReadError.tooLarge(maxBytes: maxBytes)
+        }
         var st = stat()
         guard Darwin.fstat(fd, &st) == 0 else {
             throw POSIXFileReadError.posix(errno)
@@ -36,29 +39,31 @@ public enum POSIXFileIO {
         guard (st.st_mode & S_IFMT) == S_IFREG else {
             throw POSIXFileReadError.notRegularFile
         }
-        if st.st_size > maxBytes {
+        if st.st_size > Int64(maxBytes) {
             throw POSIXFileReadError.tooLarge(maxBytes: maxBytes)
         }
 
-        let limit = maxBytes + 1
         var out = Data()
         out.reserveCapacity(Int(min(Int64(maxBytes), max(0, st.st_size))))
         var buf = [UInt8](repeating: 0, count: 65536)
 
         while true {
+            let remaining = maxBytes - out.count
+            // Once at maxBytes, probe 1 extra byte to catch files that grew concurrently beyond the cap.
+            let chunkLimit = remaining == 0 ? 1 : min(buf.count, remaining)
             let n = buf.withUnsafeMutableBytes { raw -> Int in
                 guard let base = raw.baseAddress else { return -1 }
-                return Darwin.read(fd, base, min(raw.count, limit - out.count))
+                return Darwin.read(fd, base, chunkLimit)
             }
             if n < 0 {
                 if errno == EINTR { continue }
                 throw POSIXFileReadError.posix(errno)
             }
             if n == 0 { break }
-            out.append(contentsOf: buf[0..<n])
-            if out.count > maxBytes {
+            if remaining == 0 {
                 throw POSIXFileReadError.tooLarge(maxBytes: maxBytes)
             }
+            out.append(contentsOf: buf[0..<n])
         }
         return out
     }

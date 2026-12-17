@@ -156,9 +156,11 @@ fi
 
 cp -R "$ROOT_DIR/Resources/"* "$RESOURCES_DIR/"
 rm -f "$RESOURCES_DIR/Sutto.entitlements" "$RESOURCES_DIR/SuttoQuickLook.entitlements" "$RESOURCES_DIR/SparklePublicKey.txt"
-if [[ -f "$RESOURCES_DIR/sutto-cli" ]]; then
-  chmod 0755 "$RESOURCES_DIR/sutto-cli"
+if [[ ! -f "$RESOURCES_DIR/sutto-cli" ]]; then
+  echo "ERROR: Missing $RESOURCES_DIR/sutto-cli" >&2
+  exit 1
 fi
+chmod 0755 "$RESOURCES_DIR/sutto-cli"
 if [[ ! -f "$ROOT_DIR/LICENSE" ]]; then
   echo "ERROR: Missing $ROOT_DIR/LICENSE" >&2
   exit 1

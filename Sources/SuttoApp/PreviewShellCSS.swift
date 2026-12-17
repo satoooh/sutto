@@ -890,6 +890,7 @@ extension PreviewShellHTML {
                 --border-strong: rgba(0, 0, 0, 0.24) !important;
                 --quote-border: rgba(0, 0, 0, 0.24) !important;
                 --link: #0055aa !important;
+                --mm-root-border: rgba(0, 0, 0, 0.18) !important;
             }
             html, body { background: #ffffff !important; color: #1d1d1f !important; }
             #sutto-root { max-width: none; padding: 0; }

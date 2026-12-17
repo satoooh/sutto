@@ -30,7 +30,7 @@ public enum SmartMarkdownEditor {
         let cursorInLine = selectedRange.location - lineRange.location
         let lineStr = text.substring(with: NSRange(location: lineRange.location, length: lineEndNoNL - lineRange.location))
 
-        if MarkdownLineScanner.isThematicBreak(lineStr) { return nil }
+        if isEditorThematicBreak(lineStr) { return nil }
         guard let parsed = parseContinuablePrefix(lineStr) else { return nil }
         guard cursorInLine >= parsed.prefixUTF16Length else { return nil }
 
@@ -429,10 +429,13 @@ public enum SmartMarkdownEditor {
         let cells = currentRow.cells
         guard !cells.isEmpty else { return nil }
 
-        // If caret is on the delimiter row itself, step cleanly to an adjacent data row
+        // If caret is on the delimiter row itself, step directly to the immediately adjacent row
         if currentRow.isDelimiter {
-            if let cell = adjacentDataRowCell(in: block, from: block.currentRowIndex, backwards: isBacktab) {
-                return selectionOnlyResult(cell)
+            let adjacent = block.currentRowIndex + (isBacktab ? -1 : 1)
+            if block.rows.indices.contains(adjacent),
+               let cell = isBacktab ? block.rows[adjacent].cells.last : block.rows[adjacent].cells.first
+            {
+                return selectionOnlyResult(cell.inner)
             }
             return isBacktab ? nil : appendEmptyTableRow(after: currentRow, columnCount: cells.count)
         }
@@ -633,15 +636,25 @@ public enum SmartMarkdownEditor {
         return TableBlockInfo(rows: rows, currentRowIndex: currentIdx, delimiterRowIndex: 1)
     }
 
+    private static func isUnicodeWhitespace(_ codeUnit: unichar) -> Bool {
+        if MarkdownLineScanner.isSpaceOrTab(codeUnit) { return true }
+        guard let scalar = UnicodeScalar(codeUnit) else { return false }
+        return CharacterSet.whitespaces.contains(scalar)
+    }
+
+    private static func isEditorThematicBreak(_ line: String) -> Bool {
+        MarkdownLineScanner.isThematicBreak(line.trimmingCharacters(in: .whitespaces))
+    }
+
     private static func parseTableRow(in text: NSString, lineRange: NSRange) -> TableRowInfo? {
         let lineStart = lineRange.location
         let lineEndNoNL = trimmedLineEnd(in: text, lineRange: lineRange)
         var firstNonWS = lineStart
-        while firstNonWS < lineEndNoNL && MarkdownLineScanner.isSpaceOrTab(text.character(at: firstNonWS)) {
+        while firstNonWS < lineEndNoNL && isUnicodeWhitespace(text.character(at: firstNonWS)) {
             firstNonWS += 1
         }
         var lastNonWS = lineEndNoNL
-        while lastNonWS > firstNonWS && MarkdownLineScanner.isSpaceOrTab(text.character(at: lastNonWS - 1)) {
+        while lastNonWS > firstNonWS && isUnicodeWhitespace(text.character(at: lastNonWS - 1)) {
             lastNonWS -= 1
         }
         guard lastNonWS - firstNonWS >= 3,
@@ -694,8 +707,12 @@ public enum SmartMarkdownEditor {
             spans.append(TableCellSpan(inner: innerRange, outerEnd: rightPipe))
         }
 
-        let indent = firstNonWS > lineStart
-            ? text.substring(with: NSRange(location: lineStart, length: firstNonWS - lineStart))
+        var asciiIndentEnd = lineStart
+        while asciiIndentEnd < lineEndNoNL && MarkdownLineScanner.isSpaceOrTab(text.character(at: asciiIndentEnd)) {
+            asciiIndentEnd += 1
+        }
+        let indent = asciiIndentEnd > lineStart
+            ? text.substring(with: NSRange(location: lineStart, length: asciiIndentEnd - lineStart))
             : ""
         let delimiter = isDelimiterCells(in: text, cells: spans)
         return TableRowInfo(
@@ -734,7 +751,7 @@ public enum SmartMarkdownEditor {
     }
 
     private static func listMarkerWidth(of line: String, defaultIndent: Int = 2) -> Int? {
-        if MarkdownLineScanner.isThematicBreak(line) { return nil }
+        if isEditorThematicBreak(line) { return nil }
         let ns = line as NSString
         let len = ns.length
         var i = 0
