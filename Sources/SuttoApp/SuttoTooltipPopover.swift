@@ -81,18 +81,23 @@ final class SuttoTooltipPopover {
         self.hostView = hostView
     }
 
+    @discardableResult
+    private func cancelPendingTasks() -> UInt64 {
+        pendingShowTask?.cancel()
+        pendingShowTask = nil
+        pendingHideTask?.cancel()
+        pendingHideTask = nil
+        presentationToken &+= 1
+        return presentationToken
+    }
+
     func show(
         title: String,
         shortcut: String?,
         anchorRectProvider: @escaping @MainActor () -> NSRect?,
         parentWindow: NSWindow
     ) {
-        pendingHideTask?.cancel()
-        pendingHideTask = nil
-        pendingShowTask?.cancel()
-        pendingShowTask = nil
-        presentationToken &+= 1
-        let token = presentationToken
+        let token = cancelPendingTasks()
 
         let isWarm = isShown || (lastHiddenAt.map { Date().timeIntervalSince($0) <= warmCooldownSeconds } ?? false)
         if isWarm {
@@ -134,12 +139,7 @@ final class SuttoTooltipPopover {
     }
 
     func hide(immediate: Bool) {
-        pendingShowTask?.cancel()
-        pendingShowTask = nil
-        pendingHideTask?.cancel()
-        pendingHideTask = nil
-        presentationToken &+= 1
-        let token = presentationToken
+        let token = cancelPendingTasks()
 
         if immediate {
             lastHiddenAt = nil
@@ -164,23 +164,18 @@ final class SuttoTooltipPopover {
         let currentTransform = contentLayer.presentation()?.transform ?? contentLayer.transform
         let endTransform = CATransform3DMakeScale(0.97, 0.97, 1.0)
 
-        let opacityAnim = CABasicAnimation(keyPath: "opacity")
-        opacityAnim.fromValue = currentOpacity
-        opacityAnim.toValue = Float(0.0)
-        opacityAnim.duration = 0.105
-        opacityAnim.timingFunction = SuttoTheme.easeOutTimingFunction
+        let opacityAnim = CABasicAnimation.suttoEaseOut(keyPath: "opacity", from: currentOpacity, to: Float(0.0), duration: 0.105)
+        let transformAnim = CABasicAnimation.suttoEaseOut(
+            keyPath: "transform",
+            from: NSValue(caTransform3D: currentTransform),
+            to: NSValue(caTransform3D: endTransform),
+            duration: 0.105
+        )
 
-        let transformAnim = CABasicAnimation(keyPath: "transform")
-        transformAnim.fromValue = NSValue(caTransform3D: currentTransform)
-        transformAnim.toValue = NSValue(caTransform3D: endTransform)
-        transformAnim.duration = 0.105
-        transformAnim.timingFunction = SuttoTheme.easeOutTimingFunction
-
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        contentLayer.opacity = 0.0
-        contentLayer.transform = endTransform
-        CATransaction.commit()
+        CALayer.withoutImplicitActions {
+            contentLayer.opacity = 0.0
+            contentLayer.transform = endTransform
+        }
 
         contentLayer.add(opacityAnim, forKey: "suttoTooltipExitOpacity")
         contentLayer.add(transformAnim, forKey: "suttoTooltipExitTransform")
@@ -200,11 +195,7 @@ final class SuttoTooltipPopover {
     }
 
     func teardown() {
-        pendingShowTask?.cancel()
-        pendingShowTask = nil
-        pendingHideTask?.cancel()
-        pendingHideTask = nil
-        presentationToken &+= 1
+        cancelPendingTasks()
         isShown = false
         lastHiddenAt = nil
         contentLayer.removeAllAnimations()
@@ -278,60 +269,58 @@ final class SuttoTooltipPopover {
         contentLayer.removeAllAnimations()
         appearance.performAsCurrentDrawingAppearance {
             let isDark = appearance.isDarkAppearance
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
+            CALayer.withoutImplicitActions {
+                contentLayer.bounds = CGRect(origin: .zero, size: panelFrame.size)
+                let anchorX = min(max((anchorScreenRect.midX - panelFrame.minX) / panelFrame.width, 0.15), 0.85)
+                let anchorY: CGFloat = flippedAbove ? 0.0 : 1.0
+                contentLayer.anchorPoint = CGPoint(x: anchorX, y: anchorY)
+                contentLayer.position = CGPoint(x: panelFrame.width * anchorX, y: panelFrame.height * anchorY)
 
-            contentLayer.bounds = CGRect(origin: .zero, size: panelFrame.size)
-            let anchorX = min(max((anchorScreenRect.midX - panelFrame.minX) / panelFrame.width, 0.15), 0.85)
-            let anchorY: CGFloat = flippedAbove ? 0.0 : 1.0
-            contentLayer.anchorPoint = CGPoint(x: anchorX, y: anchorY)
-            contentLayer.position = CGPoint(x: panelFrame.width * anchorX, y: panelFrame.height * anchorY)
+                pillLayer.frame = CGRect(x: shadowPad, y: shadowPad, width: pillW, height: pillH)
+                pillLayer.backgroundColor = SuttoTheme.popoverSurface.cgColor
+                pillLayer.borderColor = SuttoTheme.segmentedPillBorder.cgColor
+                pillLayer.shadowOpacity = isDark ? 0.45 : 0.16
 
-            pillLayer.frame = CGRect(x: shadowPad, y: shadowPad, width: pillW, height: pillH)
-            pillLayer.backgroundColor = SuttoTheme.popoverSurface.cgColor
-            pillLayer.borderColor = SuttoTheme.segmentedPillBorder.cgColor
-            pillLayer.shadowOpacity = isDark ? 0.45 : 0.16
-
-            titleLayer.contentsScale = scale
-            titleLayer.string = title
-            titleLayer.foregroundColor = SuttoTheme.primaryInk.cgColor
-            titleLayer.frame = CGRect(
-                x: shadowPad + padX,
-                y: shadowPad + floor((pillH - titleH) * 0.5) - 0.5,
-                width: titleW + 2,
-                height: titleH
-            )
-
-            if let cleanShortcut, let keySize {
-                keycapBgLayer.isHidden = false
-                keycapTextLayer.isHidden = false
-                keycapBgLayer.backgroundColor = SuttoTheme.segmentedTrack.cgColor
-                keycapBgLayer.borderColor = SuttoTheme.hairlineSeparator.cgColor
-                let keyBox = CGRect(
-                    x: shadowPad + padX + titleW + gap,
-                    y: shadowPad + floor((pillH - keyH) * 0.5),
-                    width: keyW,
-                    height: keyH
+                titleLayer.contentsScale = scale
+                titleLayer.string = title
+                titleLayer.foregroundColor = SuttoTheme.primaryInk.cgColor
+                titleLayer.frame = CGRect(
+                    x: shadowPad + padX,
+                    y: shadowPad + floor((pillH - titleH) * 0.5) - 0.5,
+                    width: titleW + 2,
+                    height: titleH
                 )
-                keycapBgLayer.frame = keyBox
-                keycapTextLayer.contentsScale = scale
-                keycapTextLayer.string = cleanShortcut
-                keycapTextLayer.foregroundColor = SuttoTheme.secondaryInk.cgColor
-                let keyTextH = ceil(keySize.height)
-                keycapTextLayer.frame = CGRect(
-                    x: keyBox.minX,
-                    y: keyBox.minY + floor((keyH - keyTextH) * 0.5) - 0.5,
-                    width: keyW,
-                    height: keyTextH
-                )
-            } else {
-                keycapBgLayer.isHidden = true
-                keycapTextLayer.isHidden = true
+
+                if let cleanShortcut, let keySize {
+                    keycapBgLayer.isHidden = false
+                    keycapTextLayer.isHidden = false
+                    keycapBgLayer.backgroundColor = SuttoTheme.segmentedTrack.cgColor
+                    keycapBgLayer.borderColor = SuttoTheme.hairlineSeparator.cgColor
+                    let keyBox = CGRect(
+                        x: shadowPad + padX + titleW + gap,
+                        y: shadowPad + floor((pillH - keyH) * 0.5),
+                        width: keyW,
+                        height: keyH
+                    )
+                    keycapBgLayer.frame = keyBox
+                    keycapTextLayer.contentsScale = scale
+                    keycapTextLayer.string = cleanShortcut
+                    keycapTextLayer.foregroundColor = SuttoTheme.secondaryInk.cgColor
+                    let keyTextH = ceil(keySize.height)
+                    keycapTextLayer.frame = CGRect(
+                        x: keyBox.minX,
+                        y: keyBox.minY + floor((keyH - keyTextH) * 0.5) - 0.5,
+                        width: keyW,
+                        height: keyTextH
+                    )
+                } else {
+                    keycapBgLayer.isHidden = true
+                    keycapTextLayer.isHidden = true
+                }
+
+                contentLayer.opacity = 1.0
+                contentLayer.transform = CATransform3DIdentity
             }
-
-            contentLayer.opacity = 1.0
-            contentLayer.transform = CATransform3DIdentity
-            CATransaction.commit()
         }
 
         if panel.parent !== parentWindow {
@@ -342,21 +331,18 @@ final class SuttoTooltipPopover {
         isShown = true
 
         if !instant {
-            let opacityAnim = CABasicAnimation(keyPath: "opacity")
-            opacityAnim.fromValue = Float(0.0)
-            opacityAnim.toValue = Float(1.0)
-            opacityAnim.duration = 0.14
-            opacityAnim.timingFunction = SuttoTheme.easeOutTimingFunction
+            let opacityAnim = CABasicAnimation.suttoEaseOut(keyPath: "opacity", from: Float(0.0), to: Float(1.0), duration: 0.14)
             contentLayer.add(opacityAnim, forKey: "suttoTooltipEnterOpacity")
 
             if !SuttoTheme.shouldReduceMotion {
                 var startT = CATransform3DMakeTranslation(0, flippedAbove ? -3.0 : 3.0, 0)
                 startT = CATransform3DScale(startT, 0.95, 0.95, 1.0)
-                let transformAnim = CABasicAnimation(keyPath: "transform")
-                transformAnim.fromValue = NSValue(caTransform3D: startT)
-                transformAnim.toValue = NSValue(caTransform3D: CATransform3DIdentity)
-                transformAnim.duration = 0.14
-                transformAnim.timingFunction = SuttoTheme.easeOutTimingFunction
+                let transformAnim = CABasicAnimation.suttoEaseOut(
+                    keyPath: "transform",
+                    from: NSValue(caTransform3D: startT),
+                    to: NSValue(caTransform3D: CATransform3DIdentity),
+                    duration: 0.14
+                )
                 contentLayer.add(transformAnim, forKey: "suttoTooltipEnterTransform")
             }
         }

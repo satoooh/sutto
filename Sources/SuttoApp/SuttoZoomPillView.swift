@@ -69,42 +69,42 @@ final class SuttoZoomPillView: NSView {
 
         let fromOpacity: Float = pillLayer.presentation()?.opacity ?? (isVisiblePill ? 1.0 : 0.0)
         pillLayer.removeAllAnimations()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        pillLayer.bounds = CGRect(x: 0, y: 0, width: pillW, height: pillH)
-        pillLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        pillLayer.cornerRadius = pillH * 0.5
-        textLayer.contentsScale = backing
-        textLayer.string = label
-        textLayer.truncationMode = .end
-        textLayer.frame = CGRect(
-            x: 10,
-            y: floor((pillH - textH) * 0.5) - 0.5,
-            width: max(20, pillW - 20),
-            height: textH
-        )
-        pillLayer.opacity = 1.0
-        pillLayer.transform = CATransform3DIdentity
-        CATransaction.commit()
+        CALayer.withoutImplicitActions {
+            pillLayer.bounds = CGRect(x: 0, y: 0, width: pillW, height: pillH)
+            pillLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            pillLayer.cornerRadius = pillH * 0.5
+            textLayer.contentsScale = backing
+            textLayer.string = label
+            textLayer.truncationMode = .end
+            textLayer.frame = CGRect(
+                x: 10,
+                y: floor((pillH - textH) * 0.5) - 0.5,
+                width: max(20, pillW - 20),
+                height: textH
+            )
+            pillLayer.opacity = 1.0
+            pillLayer.transform = CATransform3DIdentity
+        }
 
         if !isVisiblePill {
             isVisiblePill = true
-            let opAnim = CABasicAnimation(keyPath: "opacity")
-            opAnim.fromValue = fromOpacity
-            opAnim.toValue = Float(1.0)
-            opAnim.duration = 0.13
-            opAnim.timingFunction = SuttoTheme.easeOutTimingFunction
-            pillLayer.add(opAnim, forKey: "zoomEnterOpacity")
+            pillLayer.add(
+                CABasicAnimation.suttoEaseOut(keyPath: "opacity", from: fromOpacity, to: Float(1.0), duration: 0.13),
+                forKey: "zoomEnterOpacity"
+            )
 
             if !SuttoTheme.shouldReduceMotion && fromOpacity < 0.05 {
                 var startT = CATransform3DMakeTranslation(0, 4.0, 0)
                 startT = CATransform3DScale(startT, 0.94, 0.94, 1.0)
-                let tfAnim = CABasicAnimation(keyPath: "transform")
-                tfAnim.fromValue = NSValue(caTransform3D: startT)
-                tfAnim.toValue = NSValue(caTransform3D: CATransform3DIdentity)
-                tfAnim.duration = 0.14
-                tfAnim.timingFunction = SuttoTheme.easeOutTimingFunction
-                pillLayer.add(tfAnim, forKey: "zoomEnterTransform")
+                pillLayer.add(
+                    CABasicAnimation.suttoEaseOut(
+                        keyPath: "transform",
+                        from: NSValue(caTransform3D: startT),
+                        to: NSValue(caTransform3D: CATransform3DIdentity),
+                        duration: 0.14
+                    ),
+                    forKey: "zoomEnterTransform"
+                )
             }
         }
 
@@ -137,10 +137,9 @@ final class SuttoZoomPillView: NSView {
         token &+= 1
         isVisiblePill = false
         pillLayer.removeAllAnimations()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        pillLayer.opacity = 0
-        CATransaction.commit()
+        CALayer.withoutImplicitActions {
+            pillLayer.opacity = 0
+        }
     }
 
     private func hideAnimated() {
@@ -148,23 +147,18 @@ final class SuttoZoomPillView: NSView {
         let currentOpacity = pillLayer.presentation()?.opacity ?? pillLayer.opacity
         let endT = SuttoTheme.shouldReduceMotion ? CATransform3DIdentity : CATransform3DMakeScale(0.96, 0.96, 1.0)
 
-        let opAnim = CABasicAnimation(keyPath: "opacity")
-        opAnim.fromValue = currentOpacity
-        opAnim.toValue = Float(0.0)
-        opAnim.duration = 0.17
-        opAnim.timingFunction = SuttoTheme.easeOutTimingFunction
+        let opAnim = CABasicAnimation.suttoEaseOut(keyPath: "opacity", from: currentOpacity, to: Float(0.0), duration: 0.17)
+        let tfAnim = CABasicAnimation.suttoEaseOut(
+            keyPath: "transform",
+            from: NSValue(caTransform3D: pillLayer.presentation()?.transform ?? pillLayer.transform),
+            to: NSValue(caTransform3D: endT),
+            duration: 0.17
+        )
 
-        let tfAnim = CABasicAnimation(keyPath: "transform")
-        tfAnim.fromValue = NSValue(caTransform3D: pillLayer.presentation()?.transform ?? pillLayer.transform)
-        tfAnim.toValue = NSValue(caTransform3D: endT)
-        tfAnim.duration = 0.17
-        tfAnim.timingFunction = SuttoTheme.easeOutTimingFunction
-
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        pillLayer.opacity = 0
-        pillLayer.transform = endT
-        CATransaction.commit()
+        CALayer.withoutImplicitActions {
+            pillLayer.opacity = 0
+            pillLayer.transform = endT
+        }
 
         pillLayer.add(opAnim, forKey: "zoomExitOpacity")
         if !SuttoTheme.shouldReduceMotion {
@@ -175,13 +169,12 @@ final class SuttoZoomPillView: NSView {
     private func updateColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let isDark = effectiveAppearance.isDarkAppearance
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            pillLayer.backgroundColor = SuttoTheme.popoverSurface.cgColor
-            pillLayer.borderColor = SuttoTheme.segmentedPillBorder.cgColor
-            pillLayer.shadowOpacity = isDark ? 0.42 : 0.14
-            textLayer.foregroundColor = SuttoTheme.primaryInk.cgColor
-            CATransaction.commit()
+            CALayer.withoutImplicitActions {
+                pillLayer.backgroundColor = SuttoTheme.popoverSurface.cgColor
+                pillLayer.borderColor = SuttoTheme.segmentedPillBorder.cgColor
+                pillLayer.shadowOpacity = isDark ? 0.42 : 0.14
+                textLayer.foregroundColor = SuttoTheme.primaryInk.cgColor
+            }
         }
     }
 }

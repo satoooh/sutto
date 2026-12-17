@@ -7,9 +7,8 @@ final class SuttoGoToLineOverlayView: NSView, NSTextFieldDelegate {
     var onJumpToLine: ((Int) -> Void)?
     var onDismissFallbackFocus: (() -> Void)?
 
-    private let backdropButton = NSButton()
     private let shadowContainer = NSView()
-    private let cardView = NSVisualEffectView()
+    private let cardView = NSVisualEffectView.makeSuttoHUDCard(cornerRadius: 11)
     private let lineField = NSTextField()
     private let hintLabel = NSTextField(labelWithString: "")
     private var maxLineCount: Int = 1
@@ -29,14 +28,9 @@ final class SuttoGoToLineOverlayView: NSView, NSTextFieldDelegate {
     }
 
     private func setupUI() {
-        backdropButton.title = ""
-        backdropButton.isBordered = false
-        backdropButton.isTransparent = true
-        backdropButton.setAccessibilityElement(false)
-        backdropButton.target = self
-        backdropButton.action = #selector(backdropClicked)
-        backdropButton.translatesAutoresizingMaskIntoConstraints = false
+        let backdropButton = NSButton.makeTransparentBackdrop(target: self, action: #selector(backdropClicked))
         addSubview(backdropButton)
+        backdropButton.pinToSuperview(self)
 
         shadowContainer.wantsLayer = true
         shadowContainer.layer?.masksToBounds = false
@@ -48,16 +42,8 @@ final class SuttoGoToLineOverlayView: NSView, NSTextFieldDelegate {
         shadowContainer.translatesAutoresizingMaskIntoConstraints = false
         addSubview(shadowContainer)
 
-        cardView.material = .hudWindow
-        cardView.blendingMode = .withinWindow
-        cardView.state = .active
-        cardView.wantsLayer = true
-        cardView.layer?.cornerRadius = 11
-        cardView.layer?.cornerCurve = .continuous
-        cardView.layer?.borderWidth = 1
-        cardView.layer?.masksToBounds = true
-        cardView.translatesAutoresizingMaskIntoConstraints = false
         shadowContainer.addSubview(cardView)
+        cardView.pinToSuperview(shadowContainer)
 
         let iconView = NSImageView()
         iconView.image = NSImage(systemSymbolName: "arrow.right.to.line", accessibilityDescription: nil)
@@ -88,20 +74,10 @@ final class SuttoGoToLineOverlayView: NSView, NSTextFieldDelegate {
         cardView.addSubview(row)
 
         NSLayoutConstraint.activate([
-            backdropButton.topAnchor.constraint(equalTo: topAnchor),
-            backdropButton.leadingAnchor.constraint(equalTo: leadingAnchor),
-            backdropButton.trailingAnchor.constraint(equalTo: trailingAnchor),
-            backdropButton.bottomAnchor.constraint(equalTo: bottomAnchor),
-
             shadowContainer.centerXAnchor.constraint(equalTo: centerXAnchor),
             shadowContainer.topAnchor.constraint(equalTo: topAnchor, constant: 64),
             shadowContainer.widthAnchor.constraint(equalToConstant: 268),
             shadowContainer.heightAnchor.constraint(equalToConstant: 44),
-
-            cardView.topAnchor.constraint(equalTo: shadowContainer.topAnchor),
-            cardView.leadingAnchor.constraint(equalTo: shadowContainer.leadingAnchor),
-            cardView.trailingAnchor.constraint(equalTo: shadowContainer.trailingAnchor),
-            cardView.bottomAnchor.constraint(equalTo: shadowContainer.bottomAnchor),
 
             row.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 14),
             row.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -14),

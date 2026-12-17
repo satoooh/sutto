@@ -33,8 +33,8 @@ final class SuttoReadOnlyBannerView: NSView {
         effectView.material = .headerView
         effectView.blendingMode = .withinWindow
         effectView.state = .active
-        effectView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(effectView)
+        effectView.pinToSuperview(self)
 
         hairlineView.wantsLayer = true
         hairlineView.translatesAutoresizingMaskIntoConstraints = false
@@ -57,10 +57,7 @@ final class SuttoReadOnlyBannerView: NSView {
 
         encodingPopup.controlSize = .small
         encodingPopup.font = .systemFont(ofSize: 11.5)
-        for enc in FallbackTextEncoding.allCases {
-            encodingPopup.addItem(withTitle: enc.displayName)
-            encodingPopup.lastItem?.representedObject = enc.rawValue
-        }
+        encodingPopup.populateFallbackEncodings()
         encodingPopup.target = self
         encodingPopup.action = #selector(encodingChanged)
         encodingPopup.setAccessibilityLabel(L10n.tr("readonly.banner.encoding", fallback: "Text Encoding"))
@@ -85,11 +82,6 @@ final class SuttoReadOnlyBannerView: NSView {
         effectView.addSubview(stack)
 
         NSLayoutConstraint.activate([
-            effectView.topAnchor.constraint(equalTo: topAnchor),
-            effectView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            effectView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            effectView.bottomAnchor.constraint(equalTo: bottomAnchor),
-
             hairlineView.leadingAnchor.constraint(equalTo: leadingAnchor),
             hairlineView.trailingAnchor.constraint(equalTo: trailingAnchor),
             hairlineView.bottomAnchor.constraint(equalTo: bottomAnchor),

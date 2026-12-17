@@ -64,13 +64,7 @@ extension SuttoDocument {
 
             let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 220, height: 26), pullsDown: false)
             popup.setAccessibilityLabel(L10n.tr("readonly.banner.encoding", fallback: "Text Encoding"))
-            for enc in FallbackTextEncoding.allCases {
-                popup.addItem(withTitle: enc.displayName)
-                popup.lastItem?.representedObject = enc.rawValue
-            }
-            if let idx = FallbackTextEncoding.allCases.firstIndex(of: selectedEncoding) {
-                popup.selectItem(at: idx)
-            }
+            popup.populateFallbackEncodings(selected: selectedEncoding)
             alert.accessoryView = popup
             alert.addButton(withTitle: L10n.tr("alert.nonUTF8.openReadOnly", fallback: "Open Read-Only"))
             alert.addButton(withTitle: L10n.tr("alert.button.cancel", fallback: "Cancel"))
