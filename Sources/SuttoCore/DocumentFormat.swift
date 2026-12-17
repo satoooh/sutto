@@ -10,8 +10,6 @@ public enum DocumentFileFormat: String, Codable, Sendable, Equatable {
         switch url.pathExtension.lowercased() {
         case "md", "markdown":
             return .markdown
-        case "txt":
-            return .plainText
         default:
             return .plainText
         }

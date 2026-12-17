@@ -34,12 +34,9 @@ public enum MarkdownOutlineExtractor {
         var prevCandidateUTF16: Int = 0
 
         while pos < total {
-            let nl = ns.range(of: "\n", options: [], range: NSRange(location: pos, length: total - pos))
-            let nextPos = (nl.location == NSNotFound) ? total : (nl.location + 1)
-            var endNoNL = (nl.location == NSNotFound) ? total : nl.location
-            if endNoNL > pos && ns.character(at: endNoNL - 1) == 0x0D {
-                endNoNL -= 1
-            }
+            let bounds = MarkdownLineScanner.nextLineBounds(in: ns, from: pos, limit: total)
+            let endNoNL = bounds.endNoNL
+            let nextPos = bounds.nextPos
 
             var i = pos
             var spaces = 0
@@ -62,7 +59,7 @@ public enum MarkdownOutlineExtractor {
                 } else if fenceLen == 0 {
                     // Check Setext underline (`===` or `---`) when preceded by a plain paragraph line
                     if let prevTitle = prevCandidateTitle,
-                       let setextLevel = matchSetextUnderline(in: ns, start: i, end: endNoNL)
+                       let setextLevel = MarkdownLineScanner.matchSetextUnderline(in: ns, start: i, end: endNoNL)
                     {
                         let cleaned = stripFootnoteMarkers(from: prevTitle)
                         if !cleaned.isEmpty {
@@ -74,48 +71,17 @@ public enum MarkdownOutlineExtractor {
                             ))
                         }
                         prevCandidateTitle = nil
-                    } else if ch == 0x23 {
-                        var h = i
-                        while h < endNoNL && ns.character(at: h) == 0x23 && (h - i) < 7 {
-                            h += 1
+                    } else if let atx = MarkdownLineScanner.matchATXHeading(in: ns, start: i, end: endNoNL) {
+                        let cleanedTitle = stripFootnoteMarkers(from: atx.title)
+                        if !cleanedTitle.isEmpty {
+                            headings.append(MarkdownHeadingItem(
+                                level: atx.level,
+                                title: cleanedTitle,
+                                lineStart: lineIndex,
+                                utf16Start: pos
+                            ))
                         }
-                        let level = h - i
-                        if level >= 1 && level <= 6 && (h == endNoNL || ns.character(at: h) == 0x20 || ns.character(at: h) == 0x09) {
-                            var titleStart = h
-                            while titleStart < endNoNL && (ns.character(at: titleStart) == 0x20 || ns.character(at: titleStart) == 0x09) {
-                                titleStart += 1
-                            }
-                            var titleEnd = endNoNL
-                            while titleEnd > titleStart && (ns.character(at: titleEnd - 1) == 0x20 || ns.character(at: titleEnd - 1) == 0x09) {
-                                titleEnd -= 1
-                            }
-                            var hashTrim = titleEnd
-                            while hashTrim > titleStart && ns.character(at: hashTrim - 1) == 0x23 {
-                                hashTrim -= 1
-                            }
-                            if hashTrim < titleEnd && (hashTrim == titleStart || ns.character(at: hashTrim - 1) == 0x20 || ns.character(at: hashTrim - 1) == 0x09) {
-                                titleEnd = hashTrim
-                                while titleEnd > titleStart && (ns.character(at: titleEnd - 1) == 0x20 || ns.character(at: titleEnd - 1) == 0x09) {
-                                    titleEnd -= 1
-                                }
-                            }
-                            let rawTitle = ns.substring(with: NSRange(location: titleStart, length: max(0, titleEnd - titleStart)))
-                            let cleanedTitle = stripFootnoteMarkers(from: rawTitle)
-                            if !cleanedTitle.isEmpty {
-                                headings.append(MarkdownHeadingItem(
-                                    level: level,
-                                    title: cleanedTitle,
-                                    lineStart: lineIndex,
-                                    utf16Start: pos
-                                ))
-                            }
-                            prevCandidateTitle = nil
-                        } else {
-                            let plain = ns.substring(with: NSRange(location: i, length: endNoNL - i)).trimmingCharacters(in: .whitespaces)
-                            prevCandidateTitle = plain.isEmpty ? nil : plain
-                            prevCandidateLine = lineIndex
-                            prevCandidateUTF16 = pos
-                        }
+                        prevCandidateTitle = nil
                     } else if ch == 0x3E || ((ch == 0x2D || ch == 0x2A || ch == 0x2B) && i + 1 < endNoNL && ns.character(at: i + 1) == 0x20) {
                         prevCandidateTitle = nil
                     } else {
@@ -137,25 +103,6 @@ public enum MarkdownOutlineExtractor {
         }
 
         return headings
-    }
-
-    private static func matchSetextUnderline(in ns: NSString, start: Int, end: Int) -> Int? {
-        guard start < end else { return nil }
-        let ch = ns.character(at: start)
-        guard ch == 0x3D || ch == 0x2D else { return nil } // '=' or '-'
-        var i = start
-        var run = 0
-        while i < end && ns.character(at: i) == ch {
-            i += 1
-            run += 1
-        }
-        guard run >= 1 else { return nil }
-        while i < end {
-            let c = ns.character(at: i)
-            if c != 0x20 && c != 0x09 { return nil }
-            i += 1
-        }
-        return ch == 0x3D ? 1 : 2
     }
 
     private static func stripFootnoteMarkers(from title: String) -> String {

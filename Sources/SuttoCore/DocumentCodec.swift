@@ -320,31 +320,22 @@ public enum FallbackTextEncoding: String, CaseIterable, Sendable, Equatable {
 public enum DocumentCodec {
     private static let utf8BOM: [UInt8] = [0xEF, 0xBB, 0xBF]
 
+    private static func hasPrefixBytes(_ data: Data, _ b0: UInt8, _ b1: UInt8) -> Bool {
+        guard data.count >= 2 else { return false }
+        let i0 = data.startIndex
+        return data[i0] == b0 && data[data.index(after: i0)] == b1
+    }
+
     /// Decodes a non-UTF-8 file explicitly for **read-only inspection** using the user-selected legacy encoding.
     /// Never modifies original bytes; strips matching UTF-16 BOM and normalizes line endings for display.
     public static func decodeFallback(_ rawData: Data, encoding: FallbackTextEncoding) -> String? {
         var payload = rawData
-        switch encoding {
-        case .utf16LE:
-            if payload.count >= 2 {
-                let i0 = payload.startIndex
-                let i1 = payload.index(after: i0)
-                if payload[i0] == 0xFF && payload[i1] == 0xFE {
-                    payload = payload.dropFirst(2)
-                }
+        if encoding == .utf16LE || encoding == .utf16BE {
+            let bom: (UInt8, UInt8) = (encoding == .utf16LE) ? (0xFF, 0xFE) : (0xFE, 0xFF)
+            if hasPrefixBytes(payload, bom.0, bom.1) {
+                payload = payload.dropFirst(2)
             }
             if payload.count % 2 != 0 { return nil }
-        case .utf16BE:
-            if payload.count >= 2 {
-                let i0 = payload.startIndex
-                let i1 = payload.index(after: i0)
-                if payload[i0] == 0xFE && payload[i1] == 0xFF {
-                    payload = payload.dropFirst(2)
-                }
-            }
-            if payload.count % 2 != 0 { return nil }
-        case .shiftJIS, .eucJP, .isoLatin1:
-            break
         }
         guard let decoded = String(data: payload, encoding: encoding.stringEncoding) else {
             return nil
@@ -357,12 +348,8 @@ public enum DocumentCodec {
     /// so non-Japanese (e.g. ISO-8859-1) files never fail on the default choice.
     /// Still requires explicit user confirmation before displaying.
     public static func suggestedFallbackEncoding(for rawData: Data) -> FallbackTextEncoding {
-        if rawData.count >= 2 {
-            let i0 = rawData.startIndex
-            let i1 = rawData.index(after: i0)
-            if rawData[i0] == 0xFF && rawData[i1] == 0xFE { return .utf16LE }
-            if rawData[i0] == 0xFE && rawData[i1] == 0xFF { return .utf16BE }
-        }
+        if hasPrefixBytes(rawData, 0xFF, 0xFE) { return .utf16LE }
+        if hasPrefixBytes(rawData, 0xFE, 0xFF) { return .utf16BE }
         for candidate: FallbackTextEncoding in [.shiftJIS, .eucJP, .isoLatin1] {
             if decodeFallback(rawData, encoding: candidate) != nil {
                 return candidate
@@ -447,19 +434,18 @@ public enum DocumentCodec {
     }
 
     private static func strictDecodeUTF8(_ data: Data, bomOffset: Int) throws -> String {
-        if data.isEmpty {
-            return ""
-        }
+        guard !data.isEmpty else { return "" }
         return try data.withUnsafeBytes { rawBuffer -> String in
             let bytes = rawBuffer.bindMemory(to: UInt8.self)
             var index = 0
             let count = bytes.count
+            @inline(__always) func isContinuation(_ b: UInt8) -> Bool { (b & 0xC0) == 0x80 }
             while index < count {
                 let b0 = bytes[index]
                 if b0 < 0x80 {
                     index += 1
                 } else if b0 >= 0xC2 && b0 <= 0xDF {
-                    guard index + 1 < count, (bytes[index + 1] & 0xC0) == 0x80 else {
+                    guard index + 1 < count, isContinuation(bytes[index + 1]) else {
                         throw DocumentCodecError.invalidUTF8(byteOffset: bomOffset + index)
                     }
                     index += 2
@@ -469,13 +455,10 @@ public enum DocumentCodec {
                     }
                     let b1 = bytes[index + 1]
                     let b2 = bytes[index + 2]
-                    guard (b1 & 0xC0) == 0x80, (b2 & 0xC0) == 0x80 else {
-                        throw DocumentCodecError.invalidUTF8(byteOffset: bomOffset + index)
-                    }
-                    if b0 == 0xE0 && b1 < 0xA0 {
-                        throw DocumentCodecError.invalidUTF8(byteOffset: bomOffset + index)
-                    }
-                    if b0 == 0xED && b1 >= 0xA0 {
+                    guard isContinuation(b1), isContinuation(b2),
+                          !(b0 == 0xE0 && b1 < 0xA0),
+                          !(b0 == 0xED && b1 >= 0xA0)
+                    else {
                         throw DocumentCodecError.invalidUTF8(byteOffset: bomOffset + index)
                     }
                     index += 3
@@ -486,13 +469,10 @@ public enum DocumentCodec {
                     let b1 = bytes[index + 1]
                     let b2 = bytes[index + 2]
                     let b3 = bytes[index + 3]
-                    guard (b1 & 0xC0) == 0x80, (b2 & 0xC0) == 0x80, (b3 & 0xC0) == 0x80 else {
-                        throw DocumentCodecError.invalidUTF8(byteOffset: bomOffset + index)
-                    }
-                    if b0 == 0xF0 && b1 < 0x90 {
-                        throw DocumentCodecError.invalidUTF8(byteOffset: bomOffset + index)
-                    }
-                    if b0 == 0xF4 && b1 >= 0x90 {
+                    guard isContinuation(b1), isContinuation(b2), isContinuation(b3),
+                          !(b0 == 0xF0 && b1 < 0x90),
+                          !(b0 == 0xF4 && b1 >= 0x90)
+                    else {
                         throw DocumentCodecError.invalidUTF8(byteOffset: bomOffset + index)
                     }
                     index += 4
@@ -510,25 +490,12 @@ public enum DocumentCodec {
         let mixedRecord: MixedLineEndingRecord?
     }
 
-    private static func fnv1a64(_ slice: ArraySlice<UInt8>) -> UInt64 {
-        var hash: UInt64 = 14_695_981_039_346_656_037
-        for byte in slice {
-            hash ^= UInt64(byte)
-            hash &*= 1_099_511_628_211
-        }
-        return hash
-    }
-
-    private static func fnv1a64(_ string: String) -> UInt64 {
-        var hash: UInt64 = 14_695_981_039_346_656_037
-        for byte in string.utf8 {
-            hash ^= UInt64(byte)
-            hash &*= 1_099_511_628_211
-        }
-        return hash
-    }
-
     private static func analyzeAndNormalizeLineEndings(_ raw: String) -> LineEndingAnalysis {
+        // Fast path: pure LF (or no newlines) needs zero copying or line-ending normalization.
+        guard raw.utf8.contains(0x0D) else {
+            return LineEndingAnalysis(normalizedText: raw, lineEnding: .lf, mixedRecord: nil)
+        }
+
         var lfCount = 0
         var crlfCount = 0
         var crCount = 0
@@ -561,9 +528,6 @@ public enum DocumentCodec {
 
         let normalized = String(decoding: normalizedBytes, as: UTF8.self)
         let presentKinds = (lfCount > 0 ? 1 : 0) + (crlfCount > 0 ? 1 : 0) + (crCount > 0 ? 1 : 0)
-        if presentKinds == 0 {
-            return LineEndingAnalysis(normalizedText: normalized, lineEnding: .lf, mixedRecord: nil)
-        }
         if presentKinds == 1 {
             let kind: LineEnding = crlfCount > 0 ? .crlf : (crCount > 0 ? .cr : .lf)
             return LineEndingAnalysis(normalizedText: normalized, lineEnding: kind, mixedRecord: nil)
@@ -594,7 +558,7 @@ public enum DocumentCodec {
         var i = 0
         while i < bytes.count {
             if bytes[i] == 0x0D {
-                hashes.append(fnv1a64(bytes[start..<i]))
+                hashes.append(FNV1a.hash(bytes[start..<i]))
                 if i + 1 < bytes.count && bytes[i + 1] == 0x0A {
                     endings.append("\r\n")
                     i += 2
@@ -604,7 +568,7 @@ public enum DocumentCodec {
                 }
                 start = i
             } else if bytes[i] == 0x0A {
-                hashes.append(fnv1a64(bytes[start..<i]))
+                hashes.append(FNV1a.hash(bytes[start..<i]))
                 endings.append("\n")
                 i += 1
                 start = i
@@ -613,45 +577,34 @@ public enum DocumentCodec {
             }
         }
         if start < bytes.count {
-            hashes.append(fnv1a64(bytes[start..<bytes.count]))
+            hashes.append(FNV1a.hash(bytes[start..<bytes.count]))
             endings.append("")
         }
         return (hashes, endings)
     }
 
     private static func serializeMixed(_ normalizedText: String, record: MixedLineEndingRecord?) -> String {
-        guard let record else {
+        guard let record, !normalizedText.isEmpty else {
             return normalizedText
         }
-        var currentLines: [String] = []
+        var currentLines: [Substring] = []
         var hasNewline: [Bool] = []
         var start = normalizedText.startIndex
-        var idx = start
-        while idx < normalizedText.endIndex {
-            if normalizedText[idx] == "\n" {
-                currentLines.append(String(normalizedText[start..<idx]))
-                hasNewline.append(true)
-                idx = normalizedText.index(after: idx)
-                start = idx
-            } else {
-                idx = normalizedText.index(after: idx)
-            }
+        while let nl = normalizedText[start...].firstIndex(of: "\n") {
+            currentLines.append(normalizedText[start..<nl])
+            hasNewline.append(true)
+            start = normalizedText.index(after: nl)
         }
         if start < normalizedText.endIndex {
-            currentLines.append(String(normalizedText[start..<normalizedText.endIndex]))
+            currentLines.append(normalizedText[start..<normalizedText.endIndex])
             hasNewline.append(false)
         }
 
-        let currentHashes = currentLines.map { fnv1a64($0) }
-        let origHashes = record.originalLineHashes
-        let origEndings = record.originalEndings
-        let fallbackSeq = record.fallbackEnding.sequence
-
         let matchedEndings = matchLineEndings(
-            currentHashes: currentHashes,
-            origHashes: origHashes,
-            origEndings: origEndings,
-            fallbackSeq: fallbackSeq
+            currentHashes: currentLines.map { FNV1a.hash($0.utf8) },
+            origHashes: record.originalLineHashes,
+            origEndings: record.originalEndings,
+            fallbackSeq: record.fallbackEnding.sequence
         )
 
         var result = ""
@@ -659,7 +612,7 @@ public enum DocumentCodec {
         var lastByteWasCR = false
         for lineIndex in 0..<currentLines.count {
             let line = currentLines[lineIndex]
-            result.append(line)
+            result.append(contentsOf: line)
             if !line.isEmpty {
                 lastByteWasCR = false
             }
@@ -736,5 +689,20 @@ public enum DocumentCodec {
             }
         }
         return chosen
+    }
+}
+
+enum FNV1a {
+    static let offsetBasis: UInt64 = 14_695_981_039_346_656_037
+    static let prime: UInt64 = 1_099_511_628_211
+
+    @inline(__always)
+    static func hash<S: Sequence>(_ bytes: S, seed: UInt64 = offsetBasis) -> UInt64 where S.Element == UInt8 {
+        var h = seed
+        for byte in bytes {
+            h ^= UInt64(byte)
+            h &*= prime
+        }
+        return h
     }
 }

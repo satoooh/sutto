@@ -211,7 +211,7 @@ public enum FrontmatterParser {
                 // Accept both indented (`  - tag`) and Hugo/Jekyll column-0 (`- tag`) sequence items
                 if isIndented || trimmed.hasPrefix("- ") || trimmed == "-" {
                     if trimmed.hasPrefix("- ") {
-                        let item = unquote(String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces))
+                        let item = MarkdownLineScanner.unquoteYAML(String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces))
                         if !item.isEmpty {
                             activeValues.append(item)
                         }
@@ -244,7 +244,7 @@ public enum FrontmatterParser {
             }
 
             let rawKeySegment = String(line[..<colonIdx]).trimmingCharacters(in: .whitespaces)
-            let rawKey = unquote(rawKeySegment)
+            let rawKey = MarkdownLineScanner.unquoteYAML(rawKeySegment)
             guard isValidYAMLKey(rawKey) else {
                 return []
             }
@@ -291,54 +291,27 @@ public enum FrontmatterParser {
         if raw.hasPrefix("[") && raw.hasSuffix("]") {
             let inner = String(raw.dropFirst().dropLast())
             let parts = inner.split(separator: ",").map {
-                unquote(String($0).trimmingCharacters(in: .whitespaces))
+                MarkdownLineScanner.unquoteYAML(String($0).trimmingCharacters(in: .whitespaces))
             }.filter { !$0.isEmpty }
             return parts.joined(separator: ", ")
         }
-        return unquote(raw)
-    }
-
-    private static func unquote(_ s: String) -> String {
-        if s.count >= 2 && ((s.hasPrefix("\"") && s.hasSuffix("\"")) || (s.hasPrefix("'") && s.hasSuffix("'"))) {
-            return String(s.dropFirst().dropLast())
-        }
-        return s
+        return MarkdownLineScanner.unquoteYAML(raw)
     }
 
     /// Renders a subtle, collapsible, HTML-escaped metadata disclosure block for Preview, Export, and Quick Look.
     public static func renderHTML(for extraction: FrontmatterExtraction) -> String {
-        let titleField = extraction.fields.first { $0.key.lowercased() == "title" }
-        let hasTitle = (titleField != nil && !(titleField?.value.isEmpty ?? true))
+        let titleValue = extraction.fields.first { $0.key.lowercased() == "title" }?.value
+        let nonEmptyTitle = (titleValue?.isEmpty == false) ? titleValue : nil
+        let summaryTitle = nonEmptyTitle.map(MarkdownExportHTML.escapeHTML) ?? "Frontmatter"
         let countLabel = extraction.fields.count == 1 ? "1 property" : "\(extraction.fields.count) properties"
-        var html = "<details class=\"sutto-frontmatter\" data-fm-count=\"\(extraction.fields.count)\" data-fm-has-title=\"\(hasTitle ? "true" : "false")\"><summary class=\"sutto-frontmatter-summary\">"
-        if let title = titleField, !title.value.isEmpty {
-            html += "<span class=\"sutto-frontmatter-title\">\(escapeHTML(title.value))</span>"
-            html += "<span class=\"sutto-frontmatter-count\">\(countLabel)</span>"
-        } else {
-            html += "<span class=\"sutto-frontmatter-title\">Frontmatter</span>"
-            html += "<span class=\"sutto-frontmatter-count\">\(countLabel)</span>"
-        }
+        var html = "<details class=\"sutto-frontmatter\" data-fm-count=\"\(extraction.fields.count)\" data-fm-has-title=\"\(nonEmptyTitle != nil ? "true" : "false")\"><summary class=\"sutto-frontmatter-summary\">"
+        html += "<span class=\"sutto-frontmatter-title\">\(summaryTitle)</span>"
+        html += "<span class=\"sutto-frontmatter-count\">\(countLabel)</span>"
         html += "</summary><dl class=\"sutto-frontmatter-grid\">"
         for field in extraction.fields {
-            html += "<dt>\(escapeHTML(field.key))</dt><dd>\(escapeHTML(field.value))</dd>"
+            html += "<dt>\(MarkdownExportHTML.escapeHTML(field.key))</dt><dd>\(MarkdownExportHTML.escapeHTML(field.value))</dd>"
         }
         html += "</dl></details>"
         return html
-    }
-
-    private static func escapeHTML(_ text: String) -> String {
-        var out = ""
-        out.reserveCapacity(text.count)
-        for ch in text {
-            switch ch {
-            case "&": out.append("&amp;")
-            case "<": out.append("&lt;")
-            case ">": out.append("&gt;")
-            case "\"": out.append("&quot;")
-            case "'": out.append("&#39;")
-            default: out.append(ch)
-            }
-        }
-        return out
     }
 }

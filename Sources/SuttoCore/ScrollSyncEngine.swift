@@ -56,10 +56,4 @@ public struct ScrollSyncState: Sendable, Equatable {
             fractionWithinBlock: Double(offset) / Double(span)
         )
     }
-
-    public static func sourceLine(forBlockIndex index: Int, in blocks: [RenderedBlock]) -> Int {
-        guard !blocks.isEmpty else { return 0 }
-        let clamped = min(max(index, 0), blocks.count - 1)
-        return blocks[clamped].lineStart
-    }
 }

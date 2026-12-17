@@ -77,8 +77,14 @@ public struct MarkdownFenceIndex: Sendable, Equatable {
         var activeCount = 0
         var activeInfoLanguage = ""
 
-        var nextTick = text.range(of: "```", options: [], range: NSRange(location: 0, length: total)).location
-        var nextTilde = text.range(of: "~~~", options: [], range: NSRange(location: 0, length: total)).location
+        @inline(__always)
+        func nextOccurrence(_ needle: String, from offset: Int) -> Int {
+            guard offset < total else { return NSNotFound }
+            return text.range(of: needle, options: [], range: NSRange(location: offset, length: total - offset)).location
+        }
+
+        var nextTick = nextOccurrence("```", from: 0)
+        var nextTilde = nextOccurrence("~~~", from: 0)
 
         while nextTick != NSNotFound || nextTilde != NSNotFound {
             let matchLoc: Int
@@ -94,13 +100,9 @@ public struct MarkdownFenceIndex: Sendable, Equatable {
             // Advance past any stale cached position already consumed by a previous line skip
             if matchLoc < pos {
                 if isTick {
-                    nextTick = pos < total
-                        ? text.range(of: "```", options: [], range: NSRange(location: pos, length: total - pos)).location
-                        : NSNotFound
+                    nextTick = nextOccurrence("```", from: pos)
                 } else {
-                    nextTilde = pos < total
-                        ? text.range(of: "~~~", options: [], range: NSRange(location: pos, length: total - pos)).location
-                        : NSNotFound
+                    nextTilde = nextOccurrence("~~~", from: pos)
                 }
                 continue
             }
@@ -115,14 +117,8 @@ public struct MarkdownFenceIndex: Sendable, Equatable {
             let atLineStart = (lineStart == 0 || text.character(at: lineStart - 1) == 0x0A)
 
             if atLineStart {
-                let nlRange = text.range(of: "\n", options: [], range: NSRange(location: matchLoc, length: total - matchLoc))
-                let lineEndWithNL = (nlRange.location == NSNotFound) ? total : (nlRange.location + 1)
-                var lineEnd = (nlRange.location == NSNotFound) ? total : nlRange.location
-                if lineEnd > lineStart && text.character(at: lineEnd - 1) == 0x0D {
-                    lineEnd -= 1
-                }
-
-                if let fence = MarkdownSyntaxHighlighter.parseFenceLine(in: text, start: lineStart, end: lineEnd) {
+                let bounds = MarkdownLineScanner.nextLineBounds(in: text, from: lineStart, searchFrom: matchLoc, limit: total)
+                if let fence = MarkdownSyntaxHighlighter.parseFenceLine(in: text, start: lineStart, end: bounds.endNoNL) {
                     if activeOpenerStart >= 0 {
                         if fence.char == activeChar && fence.count >= activeCount && fence.isClosingOnly {
                             found.append(FenceRegion(
@@ -137,25 +133,21 @@ public struct MarkdownFenceIndex: Sendable, Equatable {
                         }
                     } else {
                         activeOpenerStart = lineStart
-                        activeContentStart = lineEndWithNL
+                        activeContentStart = bounds.nextPos
                         activeChar = fence.char
                         activeCount = fence.count
                         activeInfoLanguage = fence.infoLanguage
                     }
                 }
-                pos = lineEndWithNL
+                pos = bounds.nextPos
             } else {
                 pos = matchLoc + 3
             }
 
             if isTick {
-                nextTick = pos < total
-                    ? text.range(of: "```", options: [], range: NSRange(location: pos, length: total - pos)).location
-                    : NSNotFound
+                nextTick = nextOccurrence("```", from: pos)
             } else {
-                nextTilde = pos < total
-                    ? text.range(of: "~~~", options: [], range: NSRange(location: pos, length: total - pos)).location
-                    : NSNotFound
+                nextTilde = nextOccurrence("~~~", from: pos)
             }
         }
 
@@ -191,12 +183,6 @@ public struct MarkdownFenceIndex: Sendable, Equatable {
             return r
         }
         return nil
-    }
-
-    /// Returns the active fence state immediately BEFORE `utf16Offset`, or `nil` if outside a code fence.
-    public func openFence(atUTF16Offset offset: Int) -> (char: unichar, count: Int)? {
-        guard let r = openFenceRegion(atUTF16Offset: offset) else { return nil }
-        return (r.fenceChar, r.fenceCount)
     }
 
     public func isInsideCodeFence(atUTF16Offset offset: Int) -> Bool {
@@ -248,15 +234,9 @@ public enum MarkdownSyntaxHighlighter {
 
         var pos = expandedStart
         while pos < expandedEnd {
-            let nl = text.range(of: "\n", options: [], range: NSRange(location: pos, length: expandedEnd - pos))
-            let nextPos = (nl.location == NSNotFound) ? expandedEnd : (nl.location + 1)
-            var lineEnd = (nl.location == NSNotFound) ? expandedEnd : nl.location
-            if lineEnd > pos && text.character(at: lineEnd - 1) == 0x0D {
-                lineEnd -= 1
-            }
-
+            let bounds = MarkdownLineScanner.nextLineBounds(in: text, from: pos, limit: expandedEnd)
             let isFullLineStart = (pos == 0 || text.character(at: pos - 1) == 0x0A)
-            let scanEnd = min(lineEnd, pos + maxLineScanUTF16)
+            let scanEnd = min(bounds.endNoNL, pos + maxLineScanUTF16)
             let contentRange = NSRange(location: pos, length: max(0, scanEnd - pos))
 
             if isFullLineStart, let fence = parseFenceLine(in: text, start: pos, end: scanEnd) {
@@ -279,14 +259,8 @@ public enum MarkdownSyntaxHighlighter {
                     fenceState = (fence.char, fence.count, fence.infoLanguage == "markmap", nil)
                     spans.append(MarkdownHighlightSpan(range: contentRange, kind: .codeFence))
                 }
-            } else if let active = fenceState {
-                if active.isMarkdownBody && active.nestedCode == nil {
-                    if isFullLineStart {
-                        highlightNormalLine(in: text, range: contentRange, into: &spans)
-                    } else {
-                        highlightInlineSpans(in: text, start: contentRange.location, end: contentRange.location + contentRange.length, into: &spans)
-                    }
-                } else if contentRange.length > 0 {
+            } else if let active = fenceState, !(active.isMarkdownBody && active.nestedCode == nil) {
+                if contentRange.length > 0 {
                     spans.append(MarkdownHighlightSpan(range: contentRange, kind: .codeBlock))
                 }
             } else if isFullLineStart {
@@ -295,8 +269,8 @@ public enum MarkdownSyntaxHighlighter {
                 highlightInlineSpans(in: text, start: contentRange.location, end: contentRange.location + contentRange.length, into: &spans)
             }
 
-            if nextPos <= pos { break }
-            pos = nextPos
+            if bounds.nextPos <= pos { break }
+            pos = bounds.nextPos
         }
 
         return spans
@@ -399,7 +373,7 @@ public enum MarkdownSyntaxHighlighter {
         }
 
         // Thematic break: --- / *** / ___
-        if isThematicBreak(in: text, start: i, end: end) {
+        if MarkdownLineScanner.isThematicBreak(in: text, start: i, end: end) {
             spans.append(MarkdownHighlightSpan(range: NSRange(location: i, length: end - i), kind: .syntaxMarker))
             return
         }
@@ -416,78 +390,21 @@ public enum MarkdownSyntaxHighlighter {
             return
         }
 
-        // Unordered list (- / * / +) and optional GFM task checkbox
+        // Unordered/ordered list marker and optional GFM task checkbox
         var inlineStart = i
-        if (first == 0x2D || first == 0x2A || first == 0x2B),
-           i + 1 < end,
-           (text.character(at: i + 1) == 0x20 || text.character(at: i + 1) == 0x09)
-        {
-            spans.append(MarkdownHighlightSpan(range: NSRange(location: i, length: 2), kind: .syntaxMarker))
-            inlineStart = i + 2
-            if let taskEnd = matchTaskCheckbox(in: text, at: inlineStart, end: end, into: &spans) {
-                inlineStart = taskEnd
-            }
-        } else if first >= 0x30 && first <= 0x39 {
-            var d = i
-            while d < end && text.character(at: d) >= 0x30 && text.character(at: d) <= 0x39 && (d - i) < 9 {
-                d += 1
-            }
-            if d > i && d + 1 < end {
-                let punct = text.character(at: d)
-                let after = text.character(at: d + 1)
-                if (punct == 0x2E || punct == 0x29) && (after == 0x20 || after == 0x09) {
-                    spans.append(MarkdownHighlightSpan(range: NSRange(location: i, length: (d + 2) - i), kind: .syntaxMarker))
-                    inlineStart = d + 2
-                    if let taskEnd = matchTaskCheckbox(in: text, at: inlineStart, end: end, into: &spans) {
-                        inlineStart = taskEnd
-                    }
-                }
+        if let marker = MarkdownLineScanner.matchListMarker(in: text, at: i, end: end, allowTabAfterMarker: true) {
+            spans.append(MarkdownHighlightSpan(range: NSRange(location: i, length: marker.afterMarker - i), kind: .syntaxMarker))
+            inlineStart = marker.afterMarker
+            if let box = MarkdownLineScanner.matchTaskCheckbox(in: text, at: inlineStart, end: end, allowTabAfterBox: true) {
+                spans.append(MarkdownHighlightSpan(
+                    range: NSRange(location: inlineStart, length: 3),
+                    kind: box.isChecked ? .taskChecked : .syntaxMarker
+                ))
+                inlineStart = box.afterSpace
             }
         }
 
         highlightInlineSpans(in: text, start: inlineStart, end: end, into: &spans)
-    }
-
-    private static func matchTaskCheckbox(
-        in text: NSString,
-        at pos: Int,
-        end: Int,
-        into spans: inout [MarkdownHighlightSpan]
-    ) -> Int? {
-        guard pos + 3 <= end,
-              text.character(at: pos) == 0x5B,
-              text.character(at: pos + 2) == 0x5D
-        else { return nil }
-        let mark = text.character(at: pos + 1)
-        let isChecked = (mark == 0x78 || mark == 0x58)
-        guard mark == 0x20 || isChecked else { return nil }
-        let after = pos + 3
-        guard after == end || text.character(at: after) == 0x20 || text.character(at: after) == 0x09 else {
-            return nil
-        }
-        spans.append(MarkdownHighlightSpan(
-            range: NSRange(location: pos, length: 3),
-            kind: isChecked ? .taskChecked : .syntaxMarker
-        ))
-        return min(end, after + 1)
-    }
-
-    private static func isThematicBreak(in text: NSString, start: Int, end: Int) -> Bool {
-        guard start < end else { return false }
-        let ch = text.character(at: start)
-        guard ch == 0x2D || ch == 0x2A || ch == 0x5F else { return false }
-        var count = 0
-        var i = start
-        while i < end {
-            let c = text.character(at: i)
-            if c == ch {
-                count += 1
-            } else if c != 0x20 && c != 0x09 {
-                return false
-            }
-            i += 1
-        }
-        return count >= 3
     }
 
     private static func highlightInlineSpans(
@@ -504,6 +421,16 @@ public enum MarkdownSyntaxHighlighter {
         var noClosingParenForLink = false
         var noClosingBacktickLen1 = false
         var remainingLinkScanBudget = (end - start) * 2
+
+        @inline(__always)
+        func emitDelimitedSpan(openStart: Int, closeStart: Int, delimLen: Int, kind: MarkdownHighlightTokenKind) {
+            spans.append(MarkdownHighlightSpan(range: NSRange(location: openStart, length: delimLen), kind: .syntaxMarker))
+            let innerStart = openStart + delimLen
+            if closeStart > innerStart {
+                spans.append(MarkdownHighlightSpan(range: NSRange(location: innerStart, length: closeStart - innerStart), kind: kind))
+            }
+            spans.append(MarkdownHighlightSpan(range: NSRange(location: closeStart, length: delimLen), kind: .syntaxMarker))
+        }
 
         var i = start
         while i < end {
@@ -524,13 +451,8 @@ public enum MarkdownSyntaxHighlighter {
                     i += 1
                     continue
                 }
-                if let closeIdx = findClosingRun(char: 0x60, count: tickCount, in: text, from: i + tickCount, end: end) {
-                    spans.append(MarkdownHighlightSpan(range: NSRange(location: i, length: tickCount), kind: .syntaxMarker))
-                    let innerLen = closeIdx - (i + tickCount)
-                    if innerLen > 0 {
-                        spans.append(MarkdownHighlightSpan(range: NSRange(location: i + tickCount, length: innerLen), kind: .inlineCode))
-                    }
-                    spans.append(MarkdownHighlightSpan(range: NSRange(location: closeIdx, length: tickCount), kind: .syntaxMarker))
+                if let closeIdx = MarkdownLineScanner.findClosingBacktickRun(in: text, from: i + tickCount, end: end, count: tickCount) {
+                    emitDelimitedSpan(openStart: i, closeStart: closeIdx, delimLen: tickCount, kind: .inlineCode)
                     i = closeIdx + tickCount
                     continue
                 } else if tickCount == 1 {
@@ -545,12 +467,7 @@ public enum MarkdownSyntaxHighlighter {
                 let alreadyFailed = (ch == 0x2A) ? noClosingDoubleStar : noClosingDoubleUnder
                 if !alreadyFailed {
                     if let closeIdx = findClosingDelimiter(char: ch, count: 2, in: text, from: i + 2, end: end) {
-                        spans.append(MarkdownHighlightSpan(range: NSRange(location: i, length: 2), kind: .syntaxMarker))
-                        let innerLen = closeIdx - (i + 2)
-                        if innerLen > 0 {
-                            spans.append(MarkdownHighlightSpan(range: NSRange(location: i + 2, length: innerLen), kind: .strong))
-                        }
-                        spans.append(MarkdownHighlightSpan(range: NSRange(location: closeIdx, length: 2), kind: .syntaxMarker))
+                        emitDelimitedSpan(openStart: i, closeStart: closeIdx, delimLen: 2, kind: .strong)
                         i = closeIdx + 2
                         continue
                     } else {
@@ -565,12 +482,7 @@ public enum MarkdownSyntaxHighlighter {
             if ch == 0x7E && i + 1 < end && text.character(at: i + 1) == 0x7E {
                 if !noClosingDoubleTilde {
                     if let closeIdx = findClosingDelimiter(char: 0x7E, count: 2, in: text, from: i + 2, end: end) {
-                        spans.append(MarkdownHighlightSpan(range: NSRange(location: i, length: 2), kind: .syntaxMarker))
-                        let innerLen = closeIdx - (i + 2)
-                        if innerLen > 0 {
-                            spans.append(MarkdownHighlightSpan(range: NSRange(location: i + 2, length: innerLen), kind: .strikethrough))
-                        }
-                        spans.append(MarkdownHighlightSpan(range: NSRange(location: closeIdx, length: 2), kind: .syntaxMarker))
+                        emitDelimitedSpan(openStart: i, closeStart: closeIdx, delimLen: 2, kind: .strikethrough)
                         i = closeIdx + 2
                         continue
                     } else {
@@ -585,12 +497,7 @@ public enum MarkdownSyntaxHighlighter {
             if ch == 0x2A && i + 1 < end && text.character(at: i + 1) != 0x20 && text.character(at: i + 1) != 0x2A {
                 if !noClosingSingleStar {
                     if let closeIdx = findClosingDelimiter(char: 0x2A, count: 1, in: text, from: i + 1, end: end) {
-                        spans.append(MarkdownHighlightSpan(range: NSRange(location: i, length: 1), kind: .syntaxMarker))
-                        let innerLen = closeIdx - (i + 1)
-                        if innerLen > 0 {
-                            spans.append(MarkdownHighlightSpan(range: NSRange(location: i + 1, length: innerLen), kind: .emphasis))
-                        }
-                        spans.append(MarkdownHighlightSpan(range: NSRange(location: closeIdx, length: 1), kind: .syntaxMarker))
+                        emitDelimitedSpan(openStart: i, closeStart: closeIdx, delimLen: 1, kind: .emphasis)
                         i = closeIdx + 1
                         continue
                     } else {
@@ -638,25 +545,6 @@ public enum MarkdownSyntaxHighlighter {
         case matched(labelEnd: Int, urlEnd: Int)
         case notALink
         case noClosingParenInRemainder
-    }
-
-    private static func findClosingRun(char: unichar, count: Int, in text: NSString, from start: Int, end: Int) -> Int? {
-        var i = start
-        while i < end {
-            if text.character(at: i) == char {
-                var run = 0
-                while i + run < end && text.character(at: i + run) == char {
-                    run += 1
-                }
-                if run == count {
-                    return i
-                }
-                i += run
-                continue
-            }
-            i += 1
-        }
-        return nil
     }
 
     private static func findClosingDelimiter(char: unichar, count: Int, in text: NSString, from start: Int, end: Int) -> Int? {
