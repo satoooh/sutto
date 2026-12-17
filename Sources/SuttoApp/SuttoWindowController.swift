@@ -1818,21 +1818,7 @@ public final class SuttoWindowController: NSWindowController, NSTextViewDelegate
 
     @IBAction public func printDocument(_ sender: Any?) {
         guard let window else { return }
-        let snap = makeExportSnapshot()
-        exportController.printDocument(
-            window: window,
-            markdown: snap.markdown,
-            title: snap.title,
-            isMarkdown: snap.isMarkdown,
-            fontSize: snap.fontSize,
-            settings: snap.settings,
-            livePreviewWebView: snap.livePreviewWebView,
-            livePreviewGeneration: snap.livePreviewGeneration,
-            documentDirectory: snap.documentDirectory,
-            allowedDroppedURLs: snap.allowedDroppedURLs,
-            previewPresentation: snap.previewPresentation,
-            documentTitle: snap.documentTitle
-        )
+        exportController.printDocument(window: window, snapshot: makeExportSnapshot())
     }
 
     @IBAction public func performSuttoFindAction(_ sender: Any?) {
