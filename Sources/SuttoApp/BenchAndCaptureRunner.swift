@@ -1070,7 +1070,6 @@ enum BenchAndCaptureRunner {
 
             let v19ChecksOK = editModeMathPDFOK && v19PreviewOK && wrapToggleOK && readOnlyEncodingOK
 
-            // Markmap live E2E: embedded ```markmap, interactive fold/layout/jump, whole-doc Mind Map, and vector PDF (light-paper from dark + landscape)
             let markmapChecksOK = await verifyMarkmapEndToEnd(
                 windowController: wc,
                 captureDir: ProcessInfo.processInfo.environment["SUTTO_MARKMAP_CAPTURE_DIR"]
@@ -1890,7 +1889,6 @@ enum BenchAndCaptureRunner {
             )
         }
 
-        // Test interactive fold/unfold + layout toggle on embedded block
         let embeddedInteractiveOK = await evalJSBool(
             webView: wc.markdownPreview.webView,
             script: """
@@ -1916,7 +1914,6 @@ enum BenchAndCaptureRunner {
             """
         ) ?? false
 
-        // Switch to Dark Mode and verify embedded PDF exports as light-paper vector PDF
         wc.window?.appearance = NSAppearance(named: .darkAqua)
         wc.markdownPreview.updateAppearance(isDark: true)
         try? await Task.sleep(nanoseconds: 200_000_000)
@@ -1942,7 +1939,6 @@ enum BenchAndCaptureRunner {
             return text.contains("Sutto Markmap") && text.contains("PDF・印刷品質") && !text.contains("```markmap")
         }()
 
-        // Whole-document Mind Map view with wide balanced Japanese + English outline
         let wholeDocMD = """
         # Sutto プロダクト戦略 2026
 
@@ -2008,7 +2004,6 @@ enum BenchAndCaptureRunner {
             )
         }
 
-        // Switch to full Preview + Mind Map for Light & Dark screenshots and Landscape PDF export
         wc.togglePreview(nil)
         try? await Task.sleep(nanoseconds: 320_000_000)
         let fullPreviewWidthOK: Bool = {
@@ -2024,7 +2019,6 @@ enum BenchAndCaptureRunner {
             )
         }
 
-        // Export whole-document Mind Map PDF (must auto-select Landscape orientation & vector text)
         let wholeDocPDFData = await wc.generateExportPDFDataForTesting()
         if let captureURL, let wholeDocPDFData {
             try? wholeDocPDFData.write(to: captureURL.appendingPathComponent("markmap-wholedoc-landscape.pdf"))
@@ -2040,7 +2034,6 @@ enum BenchAndCaptureRunner {
             return isLandscape && normalized.contains("Suttoプロダクト戦略2026") && normalized.contains("品質と運用")
         }()
 
-        // Capture folded state + Dark Mode preview
         _ = await evalJSBool(
             webView: wc.markdownPreview.webView,
             script: """
@@ -2064,7 +2057,6 @@ enum BenchAndCaptureRunner {
             )
         }
 
-        // Disable Markmap extension and verify clean reversion to Document presentation & 2 toolbar items
         extStore.save(prevSettings)
         NotificationCenter.default.post(name: AppDelegate.extensionSettingsDidChangeNotification, object: nil)
         try? await Task.sleep(nanoseconds: 150_000_000)

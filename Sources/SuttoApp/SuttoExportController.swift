@@ -207,7 +207,6 @@ private final class OffscreenRichExportSession {
             }
         }
 
-        // Wait until bundled KaTeX / Mermaid / Markmap finish rendering (or return nil at timeout so caller falls back cleanly).
         let settled = await SuttoExportController.waitForExtensionsIdle(
             in: wv,
             expectedGeneration: 1,

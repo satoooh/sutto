@@ -1,4 +1,3 @@
-/* Sutto Pure-SVG Interactive Markmap Renderer — zero external deps, zero <foreignObject> */
 (function(global) {
   'use strict';
 
@@ -832,7 +831,6 @@
         'fill': branchVar
       }));
     } else {
-      // Transparent hit rect so Option+Click works anywhere on the node label
       g.appendChild(svgEl('rect', {
         'x': 0,
         'y': 0,
@@ -894,7 +892,6 @@
       contentStartX += item.checkReserve;
     }
 
-    // Render wrapped inline lines purely with <rect>, <text>, <tspan>, and <a>
     for (var li = 0; li < item.lines.length; li++) {
       var line = item.lines[li];
       var baselineY = item.padTop + li * item.lineHeight + item.lineHeight * 0.74;
@@ -977,7 +974,6 @@
       }
     }
 
-    // Fold / unfold circle & +N descendant badge (branches at depth >= 1, or depth 0 if explicitly folded)
     if (item.hasChildren && (item.depth >= 1 || item.isFolded)) {
       var junctionX = item.dir >= 0 ? item.w : 0;
       var junctionY = item.depth <= 1 ? (item.h * 0.5) : (item.h - 2);

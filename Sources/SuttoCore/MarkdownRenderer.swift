@@ -453,7 +453,7 @@ public enum MarkdownRenderer {
             while i < end && (text.character(at: i) == 0x20 || text.character(at: i) == 0x09) {
                 i += 1
             }
-            if i < end && text.character(at: i) == 0x3E { // '>' blockquote prefix
+            if i < end && text.character(at: i) == 0x3E {
                 i += 1
                 if i < end && text.character(at: i) == 0x20 { i += 1 }
                 continue

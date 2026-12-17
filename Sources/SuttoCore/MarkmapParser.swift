@@ -288,7 +288,6 @@ public enum MarkmapParser {
                 continue
             }
 
-            // Setext heading promotion when preceded by a single plain paragraph line
             if let para = pendingPara,
                indentCols <= 3,
                let setextLevel = matchSetextUnderline(in: ns, start: firstNonWSIdx, end: endNoNL)
@@ -301,7 +300,6 @@ public enum MarkmapParser {
                 continue
             }
 
-            // ATX heading (`#`..`######`)
             if indentCols <= 3,
                let atx = matchATXHeading(in: ns, start: firstNonWSIdx, end: endNoNL)
             {
@@ -313,7 +311,6 @@ public enum MarkmapParser {
                 continue
             }
 
-            // Thematic break (`---`, `***`, `___`, `- - -`, `* * *`)
             if indentCols <= 3, isThematicBreak(in: ns, start: firstNonWSIdx, end: endNoNL) {
                 flushPendingPara()
                 lineIdx += 1
@@ -322,7 +319,6 @@ public enum MarkmapParser {
                 continue
             }
 
-            // Unordered or ordered list item + optional GFM task checkbox
             if let listItem = matchListItem(in: ns, firstNonWS: firstNonWSIdx, end: endNoNL) {
                 flushPendingPara()
                 let parsed = parseInline(listItem.content)
@@ -351,7 +347,6 @@ public enum MarkmapParser {
                 continue
             }
 
-            // Blockquote line: strip leading `> ` markers and emit directly as a leaf under the active heading
             if indentCols <= 3, ns.character(at: firstNonWSIdx) == 0x3E {
                 flushPendingPara()
                 var q = firstNonWSIdx
@@ -381,7 +376,6 @@ public enum MarkmapParser {
                 continue
             }
 
-            // Plain non-empty line: flush any earlier pending line and buffer this one (for potential Setext underline)
             flushPendingPara()
             let trimmedLine = rawLine.trimmingCharacters(in: .whitespaces)
             if !trimmedLine.isEmpty {
@@ -623,8 +617,6 @@ public enum MarkmapParser {
         return (content, checked)
     }
 
-    // MARK: - Frontmatter Options Parsing
-
     private static func parseFrontmatterOptions(from rawYAML: String) -> MarkmapOptions {
         var flat = MarkmapOptions()
         var nested = MarkmapOptions()
@@ -718,8 +710,6 @@ public enum MarkmapParser {
         return s
     }
 
-    // MARK: - Inline Markdown Parsing & URL Filtering
-
     private static func parseInline(_ raw: String) -> (title: String, tokens: [MarkmapInlineToken]) {
         let ns = raw as NSString
         let end = ns.length
@@ -737,7 +727,6 @@ public enum MarkmapParser {
         while i < end {
             let ch = ns.character(at: i)
 
-            // Backslash escape for ASCII punctuation
             if ch == 0x5C, i + 1 < end {
                 let next = ns.character(at: i + 1)
                 if isASCIIPunctuation(next), let scalar = UnicodeScalar(next) {
@@ -747,7 +736,6 @@ public enum MarkmapParser {
                 }
             }
 
-            // Inline code span
             if ch == 0x60 {
                 var tickCount = 0
                 while i + tickCount < end && ns.character(at: i + tickCount) == 0x60 {
@@ -768,7 +756,6 @@ public enum MarkmapParser {
                 continue
             }
 
-            // Image syntax `![alt](url)` -> preserve plain alt text without rendering unsafe external image
             if ch == 0x21, i + 1 < end, ns.character(at: i + 1) == 0x5B,
                let link = matchInlineLink(in: ns, openBracket: i + 1, end: end)
             {
@@ -780,7 +767,6 @@ public enum MarkmapParser {
                 continue
             }
 
-            // Link `[label](url)`
             if ch == 0x5B, let link = matchInlineLink(in: ns, openBracket: i, end: end) {
                 flushText()
                 let cleanLabel = unescapePlain(link.label)
@@ -793,7 +779,6 @@ public enum MarkmapParser {
                 continue
             }
 
-            // Strong `**...**` or `__...__`
             if (ch == 0x2A || ch == 0x5F), i + 1 < end, ns.character(at: i + 1) == ch {
                 let validBoundary = (ch == 0x2A) || isBoundaryBeforeUnderscore(in: ns, index: i)
                 if validBoundary,
@@ -809,7 +794,6 @@ public enum MarkmapParser {
                 }
             }
 
-            // Strikethrough `~~...~~`
             if ch == 0x7E, i + 1 < end, ns.character(at: i + 1) == 0x7E,
                let closeIdx = findClosingDoubleDelimiter(char: 0x7E, in: ns, from: i + 2, end: end)
             {
@@ -822,7 +806,6 @@ public enum MarkmapParser {
                 continue
             }
 
-            // Emphasis `*...*` or `_..._`
             if ch == 0x2A || ch == 0x5F {
                 let validBoundary = (ch == 0x2A) || isBoundaryBeforeUnderscore(in: ns, index: i)
                 if validBoundary,
@@ -1048,7 +1031,6 @@ public enum MarkmapParser {
             return true
         }
 
-        // Relative link without URI scheme: allow only relative `.md` / `.markdown` targets
         let pathOnly = trimmed
             .split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init)?
             .split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""

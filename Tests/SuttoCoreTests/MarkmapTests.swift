@@ -26,7 +26,7 @@ struct MarkmapCoreTests {
         let doc = MarkmapParser.parse(singleRootMD, fallbackTitle: "Ignored")
         #expect(doc.root.title == "Architecture")
         #expect(doc.root.depth == 0)
-        #expect(doc.root.children.count == 3) // Overview summary, Core, Setext Section
+        #expect(doc.root.children.count == 3)
         #expect(doc.root.children[0].title == "Overview summary")
         #expect(doc.root.children[0].depth == 1)
         #expect(doc.root.children[0].children.isEmpty)
@@ -111,7 +111,6 @@ struct MarkmapCoreTests {
         #expect(tokens.contains(.link(label: "Safe", url: "https://example.com/a_(b)")))
         #expect(tokens.contains(.link(label: "Frag", url: "#sec")))
         #expect(tokens.contains(.link(label: "Rel", url: "docs/guide.md#s1")))
-        // Unsafe URLs must degrade to plain text without .link
         #expect(!tokens.contains { if case .link(_, let u) = $0 { return u.contains("javascript") || u.contains("data:") }; return false })
         #expect(doc.root.title.contains("XSS"))
         #expect(doc.root.title.contains("Data"))
@@ -180,14 +179,12 @@ struct MarkmapCoreTests {
         #expect(target1 != nil && target1?.id == target2?.id)
         #expect(target1?.children[0].id == target2?.children[0].id)
 
-        // Duplicate siblings under same parent get #0 and #1
         let alphas1 = d1.root.children.filter { $0.title == "Alpha" }
         #expect(alphas1.count == 2)
         #expect(alphas1[0].id != alphas1[1].id)
         #expect(alphas1[0].id.hasSuffix("#0"))
         #expect(alphas1[1].id.hasSuffix("#1"))
 
-        // Verify baseLineOffset / baseUTF16Offset propagation
         #expect(d1.root.lineStart == 10)
         #expect(d1.root.utf16Start == 100)
         #expect(target1?.lineStart == 12)
@@ -236,7 +233,6 @@ struct MarkmapCoreTests {
         #expect(topMarkmapBlock.html.contains("data-markmap-tree=\""))
         #expect(topMarkmapBlock.html.contains("<pre class=\"sutto-markmap-source\"><code class=\"language-markmap\">"))
 
-        // Extract JSON attribute from top block and verify lineStart points inside the ```markmap fence (line 7, 0-based)
         let treeAttrRange = try #require(topMarkmapBlock.html.range(of: "data-markmap-tree=\""))
         let afterStart = treeAttrRange.upperBound
         let endQuote = try #require(topMarkmapBlock.html[afterStart...].firstIndex(of: "\""))
@@ -253,12 +249,10 @@ struct MarkmapCoreTests {
         let ns = md as NSString
         #expect(ns.substring(from: decodedTree.root.utf16Start).hasPrefix("# Map Root"))
 
-        // Nested markmap block inside list item also receives data-markmap-tree
         let listMarkmapBlock = try #require(onDoc.blocks.first { $0.kind == .list && $0.hasMarkmap })
         #expect(listMarkmapBlock.html.contains("data-markmap-tree=\""))
         #expect(listMarkmapBlock.html.contains("Nested Root"))
 
-        // Regular swift code block stays untouched
         let swiftBlock = try #require(onDoc.blocks.last { $0.kind == .code })
         #expect(swiftBlock.hasMarkmap == false)
         #expect(!swiftBlock.html.contains("sutto-markmap"))
@@ -314,7 +308,6 @@ struct MarkmapCoreTests {
         #expect(spans.contains { $0.kind == .codeBlock && NSIntersectionRange($0.range, swiftLineRange).length > 0 })
         #expect(!spans.contains { $0.kind == .heading && NSIntersectionRange($0.range, swiftLineRange).length > 0 })
 
-        // Inside markmap fence: non-markdown fence check is false -> SmartMarkdownEditor works!
         let insideMarkmap = ns.range(of: "- [x] Task").location + 10
         #expect(fenceIndex.isInsideCodeFence(atUTF16Offset: insideMarkmap) == true)
         #expect(fenceIndex.isInsideNonMarkdownCodeFence(atUTF16Offset: insideMarkmap) == false)
@@ -326,7 +319,6 @@ struct MarkmapCoreTests {
         )
         #expect(enterInMap?.replacementText == "\n- [ ] ")
 
-        // Inside swift fence: non-markdown fence check is true -> SmartMarkdownEditor stays disabled!
         let insideSwift = ns.range(of: "- not a list").location + 12
         #expect(fenceIndex.isInsideNonMarkdownCodeFence(atUTF16Offset: insideSwift) == true)
         #expect(SmartMarkdownEditor.handleNewline(
@@ -335,7 +327,6 @@ struct MarkmapCoreTests {
             isInsideCodeFence: fenceIndex.isInsideNonMarkdownCodeFence(atUTF16Offset: insideSwift)
         ) == nil)
 
-        // Quick Outline still ignores headings inside ```markmap fences
         let outline = MarkdownOutlineExtractor.extractHeadings(from: doc)
         #expect(outline.count == 1)
         #expect(outline[0].title == "Outer Heading")
@@ -365,7 +356,6 @@ struct MarkmapCoreTests {
         )
         try? await Task.sleep(nanoseconds: 30_000_000)
 
-        // Safe inline paragraph edit in block 0 triggers fast path; hasMarkmap must remain true
         let delta = EditDelta(utf16Location: 5, utf16Length: 0, replacement: " updated", generation: 2)
         let ok = await pipeline.enqueueDelta(delta)
         #expect(ok == true)
