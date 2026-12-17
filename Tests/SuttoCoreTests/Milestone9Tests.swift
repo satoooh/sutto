@@ -364,4 +364,45 @@ struct Milestone9Tests {
         let reloaded = store.load()
         #expect(reloaded == updated)
     }
+
+    @Test("Table dash-only body row, Unicode whitespace boundaries, and POSIXFileIO Int.max bound")
+    func refactorCrossReviewRegressions() throws {
+        // Tab from delimiter row moves cleanly into a dash-only body row without inserting a new row
+        let dashBody = "| a | b |\n|---|---|\n| - | - |\n" as NSString
+        let tabFromDelim = SmartMarkdownEditor.handleTableTab(
+            in: dashBody,
+            selectedRange: NSRange(location: 13, length: 0),
+            isBacktab: false
+        )
+        #expect(tabFromDelim?.replacementRange.length == 0)
+        #expect(tabFromDelim?.replacementText == "")
+        #expect(tabFromDelim?.newSelectedRange == NSRange(location: 22, length: 1))
+
+        // Outer full-width Japanese space on table row preserves Tab and Return behavior
+        let fwTable = "| a | b |\u{3000}\n|---|---|" as NSString
+        let fwTab = SmartMarkdownEditor.handleTableTab(in: fwTable, selectedRange: NSRange(location: 3, length: 0), isBacktab: false)
+        #expect(fwTab?.newSelectedRange == NSRange(location: 6, length: 1))
+        let fwRet = SmartMarkdownEditor.handleTableNewline(in: fwTable, selectedRange: NSRange(location: 3, length: 0))
+        #expect(fwRet?.replacementText == "\n|  |  |")
+
+        // Outer Unicode whitespace on thematic break prevents spurious list continuation
+        let fwBreak = "- - -\u{3000}" as NSString
+        #expect(SmartMarkdownEditor.handleNewline(in: fwBreak, selectedRange: NSRange(location: fwBreak.length, length: 0)) == nil)
+        let nbspBreak = "* * *\u{00A0}" as NSString
+        #expect(SmartMarkdownEditor.handleNewline(in: nbspBreak, selectedRange: NSRange(location: nbspBreak.length, length: 0)) == nil)
+
+        // POSIXFileIO handles 0, exact, one-under, and Int.max bounds without signed addition overflow
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("sutto-posix-\(UUID().uuidString).txt")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try Data("abc".utf8).write(to: tmp)
+
+        #expect(throws: POSIXFileReadError.tooLarge(maxBytes: 0)) {
+            _ = try POSIXFileIO.readRegularFileBounded(atPath: tmp.path, maxBytes: 0)
+        }
+        #expect(throws: POSIXFileReadError.tooLarge(maxBytes: 2)) {
+            _ = try POSIXFileIO.readRegularFileBounded(atPath: tmp.path, maxBytes: 2)
+        }
+        #expect(try POSIXFileIO.readRegularFileBounded(atPath: tmp.path, maxBytes: 3) == Data("abc".utf8))
+        #expect(try POSIXFileIO.readRegularFileBounded(atPath: tmp.path, maxBytes: Int.max) == Data("abc".utf8))
+    }
 }

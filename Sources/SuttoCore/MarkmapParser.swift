@@ -27,47 +27,41 @@ public enum MarkmapInlineToken: Codable, Sendable, Equatable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try container.decode(Kind.self, forKey: .kind)
+        func decodeText() throws -> String {
+            try container.decode(String.self, forKey: .text)
+        }
         switch kind {
-        case .text:
-            self = .text(try container.decode(String.self, forKey: .text))
-        case .strong:
-            self = .strong(try container.decode(String.self, forKey: .text))
-        case .emphasis:
-            self = .emphasis(try container.decode(String.self, forKey: .text))
-        case .code:
-            self = .code(try container.decode(String.self, forKey: .text))
-        case .strikethrough:
-            self = .strikethrough(try container.decode(String.self, forKey: .text))
+        case .text: self = .text(try decodeText())
+        case .strong: self = .strong(try decodeText())
+        case .emphasis: self = .emphasis(try decodeText())
+        case .code: self = .code(try decodeText())
+        case .strikethrough: self = .strikethrough(try decodeText())
         case .link:
-            let label = try container.decode(String.self, forKey: .label)
-            let url = try container.decode(String.self, forKey: .url)
-            self = .link(label: label, url: url)
+            self = .link(
+                label: try container.decode(String.self, forKey: .label),
+                url: try container.decode(String.self, forKey: .url)
+            )
         }
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
+        let kind: Kind
+        let text: String
         switch self {
-        case .text(let s):
-            try container.encode(Kind.text, forKey: .kind)
-            try container.encode(s, forKey: .text)
-        case .strong(let s):
-            try container.encode(Kind.strong, forKey: .kind)
-            try container.encode(s, forKey: .text)
-        case .emphasis(let s):
-            try container.encode(Kind.emphasis, forKey: .kind)
-            try container.encode(s, forKey: .text)
-        case .code(let s):
-            try container.encode(Kind.code, forKey: .kind)
-            try container.encode(s, forKey: .text)
-        case .strikethrough(let s):
-            try container.encode(Kind.strikethrough, forKey: .kind)
-            try container.encode(s, forKey: .text)
         case .link(let label, let url):
             try container.encode(Kind.link, forKey: .kind)
             try container.encode(label, forKey: .label)
             try container.encode(url, forKey: .url)
+            return
+        case .text(let s): (kind, text) = (.text, s)
+        case .strong(let s): (kind, text) = (.strong, s)
+        case .emphasis(let s): (kind, text) = (.emphasis, s)
+        case .code(let s): (kind, text) = (.code, s)
+        case .strikethrough(let s): (kind, text) = (.strikethrough, s)
         }
+        try container.encode(kind, forKey: .kind)
+        try container.encode(text, forKey: .text)
     }
 
     public var plainText: String {
@@ -239,13 +233,9 @@ public enum MarkmapParser {
         var lineIdx = 0
 
         while pos < total {
-            let nl = ns.range(of: "\n", options: [], range: NSRange(location: pos, length: total - pos))
-            let nextPos = (nl.location == NSNotFound) ? total : (nl.location + 1)
-            var endNoNL = (nl.location == NSNotFound) ? total : nl.location
-            if endNoNL > pos && ns.character(at: endNoNL - 1) == 0x0D {
-                endNoNL -= 1
-            }
-
+            let bounds = MarkdownLineScanner.nextLineBounds(in: ns, from: pos, limit: total)
+            let endNoNL = bounds.endNoNL
+            let nextPos = bounds.nextPos
             let absLine = bodyLineOffset + lineIdx
             let absUTF16 = bodyUTF16Offset + pos
 
@@ -255,131 +245,82 @@ public enum MarkmapParser {
                         activeFenceChar = 0
                         activeFenceCount = 0
                     }
-                    lineIdx += 1
-                    if nextPos <= pos { break }
-                    pos = nextPos
-                    continue
                 } else {
                     flushPendingPara()
                     activeFenceChar = fence.char
                     activeFenceCount = fence.count
-                    lineIdx += 1
-                    if nextPos <= pos { break }
-                    pos = nextPos
-                    continue
                 }
-            }
+            } else if activeFenceCount == 0 {
+                let (indentCols, firstNonWSIdx) = measureLeadingIndent(in: ns, start: pos, end: endNoNL)
 
-            if activeFenceCount > 0 {
-                lineIdx += 1
-                if nextPos <= pos { break }
-                pos = nextPos
-                continue
-            }
-
-            let rawLine = ns.substring(with: NSRange(location: pos, length: endNoNL - pos))
-            let (indentCols, firstNonWSIdx) = measureLeadingIndent(in: ns, start: pos, end: endNoNL)
-
-            if firstNonWSIdx >= endNoNL {
-                flushPendingPara()
-                lineIdx += 1
-                if nextPos <= pos { break }
-                pos = nextPos
-                continue
-            }
-
-            if let para = pendingPara,
-               indentCols <= 3,
-               let setextLevel = matchSetextUnderline(in: ns, start: firstNonWSIdx, end: endNoNL)
-            {
-                pendingPara = nil
-                appendHeading(level: setextLevel, rawTitle: para.text, line: para.line, utf16: para.utf16)
-                lineIdx += 1
-                if nextPos <= pos { break }
-                pos = nextPos
-                continue
-            }
-
-            if indentCols <= 3,
-               let atx = matchATXHeading(in: ns, start: firstNonWSIdx, end: endNoNL)
-            {
-                flushPendingPara()
-                appendHeading(level: atx.level, rawTitle: atx.title, line: absLine, utf16: absUTF16)
-                lineIdx += 1
-                if nextPos <= pos { break }
-                pos = nextPos
-                continue
-            }
-
-            if indentCols <= 3, isThematicBreak(in: ns, start: firstNonWSIdx, end: endNoNL) {
-                flushPendingPara()
-                lineIdx += 1
-                if nextPos <= pos { break }
-                pos = nextPos
-                continue
-            }
-
-            if let listItem = matchListItem(in: ns, firstNonWS: firstNonWSIdx, end: endNoNL) {
-                flushPendingPara()
-                let parsed = parseInline(listItem.content)
-                if !parsed.title.isEmpty || listItem.checked != nil {
-                    let displayTitle = parsed.title.isEmpty ? " " : parsed.title
-                    let node = NodeBuilder(
-                        title: displayTitle,
-                        tokens: parsed.tokens,
-                        lineStart: absLine,
-                        utf16Start: absUTF16,
-                        checked: listItem.checked
-                    )
-                    while let last = listStack.last, last.indent >= indentCols {
-                        listStack.removeLast()
-                    }
-                    if let parentList = listStack.last?.node {
-                        parentList.children.append(node)
-                    } else {
-                        attachToActiveHeading(node)
-                    }
-                    listStack.append((indent: indentCols, node: node))
-                }
-                lineIdx += 1
-                if nextPos <= pos { break }
-                pos = nextPos
-                continue
-            }
-
-            if indentCols <= 3, ns.character(at: firstNonWSIdx) == 0x3E {
-                flushPendingPara()
-                var q = firstNonWSIdx
-                while q < endNoNL && ns.character(at: q) == 0x3E {
-                    q += 1
-                    while q < endNoNL && (ns.character(at: q) == 0x20 || ns.character(at: q) == 0x09) {
-                        q += 1
-                    }
-                }
-                let quoteText = ns.substring(with: NSRange(location: q, length: max(0, endNoNL - q)))
-                    .trimmingCharacters(in: .whitespaces)
-                if !quoteText.isEmpty {
-                    let parsed = parseInline(quoteText)
-                    if !parsed.title.isEmpty {
-                        listStack.removeAll()
-                        attachToActiveHeading(NodeBuilder(
-                            title: parsed.title,
+                if firstNonWSIdx >= endNoNL {
+                    flushPendingPara()
+                } else if let para = pendingPara,
+                          indentCols <= 3,
+                          let setextLevel = MarkdownLineScanner.matchSetextUnderline(in: ns, start: firstNonWSIdx, end: endNoNL)
+                {
+                    pendingPara = nil
+                    appendHeading(level: setextLevel, rawTitle: para.text, line: para.line, utf16: para.utf16)
+                } else if indentCols <= 3,
+                          let atx = MarkdownLineScanner.matchATXHeading(in: ns, start: firstNonWSIdx, end: endNoNL)
+                {
+                    flushPendingPara()
+                    appendHeading(level: atx.level, rawTitle: atx.title, line: absLine, utf16: absUTF16)
+                } else if indentCols <= 3, MarkdownLineScanner.isThematicBreak(in: ns, start: firstNonWSIdx, end: endNoNL) {
+                    flushPendingPara()
+                } else if let listItem = matchListItem(in: ns, firstNonWS: firstNonWSIdx, end: endNoNL) {
+                    flushPendingPara()
+                    let parsed = parseInline(listItem.content)
+                    if !parsed.title.isEmpty || listItem.checked != nil {
+                        let displayTitle = parsed.title.isEmpty ? " " : parsed.title
+                        let node = NodeBuilder(
+                            title: displayTitle,
                             tokens: parsed.tokens,
                             lineStart: absLine,
-                            utf16Start: absUTF16
-                        ))
+                            utf16Start: absUTF16,
+                            checked: listItem.checked
+                        )
+                        while let last = listStack.last, last.indent >= indentCols {
+                            listStack.removeLast()
+                        }
+                        if let parentList = listStack.last?.node {
+                            parentList.children.append(node)
+                        } else {
+                            attachToActiveHeading(node)
+                        }
+                        listStack.append((indent: indentCols, node: node))
+                    }
+                } else if indentCols <= 3, ns.character(at: firstNonWSIdx) == 0x3E {
+                    flushPendingPara()
+                    var q = firstNonWSIdx
+                    while q < endNoNL && ns.character(at: q) == 0x3E {
+                        q += 1
+                        while q < endNoNL && MarkdownLineScanner.isSpaceOrTab(ns.character(at: q)) {
+                            q += 1
+                        }
+                    }
+                    let quoteText = ns.substring(with: NSRange(location: q, length: max(0, endNoNL - q)))
+                        .trimmingCharacters(in: .whitespaces)
+                    if !quoteText.isEmpty {
+                        let parsed = parseInline(quoteText)
+                        if !parsed.title.isEmpty {
+                            listStack.removeAll()
+                            attachToActiveHeading(NodeBuilder(
+                                title: parsed.title,
+                                tokens: parsed.tokens,
+                                lineStart: absLine,
+                                utf16Start: absUTF16
+                            ))
+                        }
+                    }
+                } else {
+                    flushPendingPara()
+                    let trimmedLine = ns.substring(with: NSRange(location: pos, length: endNoNL - pos))
+                        .trimmingCharacters(in: .whitespaces)
+                    if !trimmedLine.isEmpty {
+                        pendingPara = (text: trimmedLine, line: absLine, utf16: absUTF16)
                     }
                 }
-                lineIdx += 1
-                if nextPos <= pos { break }
-                pos = nextPos
-                continue
-            }
-
-            flushPendingPara()
-            let trimmedLine = rawLine.trimmingCharacters(in: .whitespaces)
-            if !trimmedLine.isEmpty {
-                pendingPara = (text: trimmedLine, line: absLine, utf16: absUTF16)
             }
 
             lineIdx += 1
@@ -491,124 +432,25 @@ public enum MarkmapParser {
         return (cols, i)
     }
 
-    private static func matchSetextUnderline(in text: NSString, start: Int, end: Int) -> Int? {
-        guard start < end else { return nil }
-        let ch = text.character(at: start)
-        guard ch == 0x3D || ch == 0x2D else { return nil }
-        var i = start
-        var run = 0
-        while i < end && text.character(at: i) == ch {
-            i += 1
-            run += 1
-        }
-        guard run >= 1 else { return nil }
-        while i < end {
-            let c = text.character(at: i)
-            if c != 0x20 && c != 0x09 { return nil }
-            i += 1
-        }
-        return ch == 0x3D ? 1 : 2
-    }
-
-    private static func matchATXHeading(in text: NSString, start: Int, end: Int) -> (level: Int, title: String)? {
-        guard start < end, text.character(at: start) == 0x23 else { return nil }
-        var h = start
-        while h < end && text.character(at: h) == 0x23 && (h - start) < 7 {
-            h += 1
-        }
-        let level = h - start
-        guard level >= 1 && level <= 6 else { return nil }
-        guard h == end || text.character(at: h) == 0x20 || text.character(at: h) == 0x09 else {
-            return nil
-        }
-        var titleStart = h
-        while titleStart < end && (text.character(at: titleStart) == 0x20 || text.character(at: titleStart) == 0x09) {
-            titleStart += 1
-        }
-        var titleEnd = end
-        while titleEnd > titleStart && (text.character(at: titleEnd - 1) == 0x20 || text.character(at: titleEnd - 1) == 0x09) {
-            titleEnd -= 1
-        }
-        var hashTrim = titleEnd
-        while hashTrim > titleStart && text.character(at: hashTrim - 1) == 0x23 {
-            hashTrim -= 1
-        }
-        if hashTrim < titleEnd && (hashTrim == titleStart || text.character(at: hashTrim - 1) == 0x20 || text.character(at: hashTrim - 1) == 0x09) {
-            titleEnd = hashTrim
-            while titleEnd > titleStart && (text.character(at: titleEnd - 1) == 0x20 || text.character(at: titleEnd - 1) == 0x09) {
-                titleEnd -= 1
-            }
-        }
-        let title = text.substring(with: NSRange(location: titleStart, length: max(0, titleEnd - titleStart)))
-        return (level, title)
-    }
-
-    private static func isThematicBreak(in text: NSString, start: Int, end: Int) -> Bool {
-        guard start < end else { return false }
-        let ch = text.character(at: start)
-        guard ch == 0x2D || ch == 0x2A || ch == 0x5F else { return false }
-        var count = 0
-        var i = start
-        while i < end {
-            let c = text.character(at: i)
-            if c == ch {
-                count += 1
-            } else if c != 0x20 && c != 0x09 {
-                return false
-            }
-            i += 1
-        }
-        return count >= 3
-    }
-
     private static func matchListItem(
         in text: NSString,
         firstNonWS: Int,
         end: Int
     ) -> (content: String, checked: Bool?)? {
-        guard firstNonWS < end else { return nil }
-        let ch = text.character(at: firstNonWS)
-        var afterMarker = -1
-
-        if (ch == 0x2D || ch == 0x2A || ch == 0x2B),
-           firstNonWS + 1 < end,
-           (text.character(at: firstNonWS + 1) == 0x20 || text.character(at: firstNonWS + 1) == 0x09)
-        {
-            afterMarker = firstNonWS + 2
-        } else if ch >= 0x30 && ch <= 0x39 {
-            var d = firstNonWS
-            while d < end && text.character(at: d) >= 0x30 && text.character(at: d) <= 0x39 && (d - firstNonWS) < 9 {
-                d += 1
-            }
-            if d > firstNonWS && d + 1 < end {
-                let punct = text.character(at: d)
-                let after = text.character(at: d + 1)
-                if (punct == 0x2E || punct == 0x29) && (after == 0x20 || after == 0x09) {
-                    afterMarker = d + 2
-                }
-            }
+        guard let marker = MarkdownLineScanner.matchListMarker(in: text, at: firstNonWS, end: end, allowTabAfterMarker: true) else {
+            return nil
         }
-
-        guard afterMarker >= 0 else { return nil }
-        while afterMarker < end && (text.character(at: afterMarker) == 0x20 || text.character(at: afterMarker) == 0x09) {
+        var afterMarker = marker.afterMarker
+        while afterMarker < end && MarkdownLineScanner.isSpaceOrTab(text.character(at: afterMarker)) {
             afterMarker += 1
         }
 
         var checked: Bool? = nil
-        if afterMarker + 3 <= end,
-           text.character(at: afterMarker) == 0x5B,
-           text.character(at: afterMarker + 2) == 0x5D
-        {
-            let mark = text.character(at: afterMarker + 1)
-            let afterBox = afterMarker + 3
-            if (mark == 0x20 || mark == 0x78 || mark == 0x58)
-                && (afterBox == end || text.character(at: afterBox) == 0x20 || text.character(at: afterBox) == 0x09)
-            {
-                checked = (mark == 0x78 || mark == 0x58)
-                afterMarker = afterBox
-                while afterMarker < end && (text.character(at: afterMarker) == 0x20 || text.character(at: afterMarker) == 0x09) {
-                    afterMarker += 1
-                }
+        if let box = MarkdownLineScanner.matchTaskCheckbox(in: text, at: afterMarker, end: end, allowTabAfterBox: true) {
+            checked = box.isChecked
+            afterMarker = box.boxEnd
+            while afterMarker < end && MarkdownLineScanner.isSpaceOrTab(text.character(at: afterMarker)) {
+                afterMarker += 1
             }
         }
 
@@ -632,11 +474,7 @@ public enum MarkmapParser {
             if !isIndented {
                 inMarkmapSection = false
                 inIgnoredSection = false
-                guard !trimmed.hasPrefix("- "), let colonIdx = trimmed.firstIndex(of: ":") else {
-                    continue
-                }
-                let rawKey = unquoteYAML(String(trimmed[..<colonIdx]).trimmingCharacters(in: .whitespaces))
-                let rawVal = unquoteYAML(String(trimmed[trimmed.index(after: colonIdx)...]).trimmingCharacters(in: .whitespaces))
+                guard let (rawKey, rawVal) = splitYAMLKeyValue(trimmed) else { continue }
                 if rawVal.isEmpty {
                     if rawKey.lowercased() == "markmap" {
                         inMarkmapSection = true
@@ -647,14 +485,8 @@ public enum MarkmapParser {
                 }
                 applyOption(key: rawKey, value: rawVal, into: &flat)
             } else if inMarkmapSection && !inIgnoredSection {
-                guard !trimmed.hasPrefix("- "), let colonIdx = trimmed.firstIndex(of: ":") else {
-                    continue
-                }
-                let rawKey = unquoteYAML(String(trimmed[..<colonIdx]).trimmingCharacters(in: .whitespaces))
-                let rawVal = unquoteYAML(String(trimmed[trimmed.index(after: colonIdx)...]).trimmingCharacters(in: .whitespaces))
-                if !rawVal.isEmpty {
-                    applyOption(key: rawKey, value: rawVal, into: &nested)
-                }
+                guard let (rawKey, rawVal) = splitYAMLKeyValue(trimmed), !rawVal.isEmpty else { continue }
+                applyOption(key: rawKey, value: rawVal, into: &nested)
             }
         }
 
@@ -663,6 +495,15 @@ public enum MarkmapParser {
             maxWidth: nested.maxWidth ?? flat.maxWidth,
             layout: nested.layout ?? flat.layout
         )
+    }
+
+    private static func splitYAMLKeyValue(_ trimmed: String) -> (key: String, value: String)? {
+        guard !trimmed.hasPrefix("- "), let colonIdx = trimmed.firstIndex(of: ":") else {
+            return nil
+        }
+        let key = MarkdownLineScanner.unquoteYAML(String(trimmed[..<colonIdx]).trimmingCharacters(in: .whitespaces))
+        let val = MarkdownLineScanner.unquoteYAML(String(trimmed[trimmed.index(after: colonIdx)...]).trimmingCharacters(in: .whitespaces))
+        return (key, val)
     }
 
     private static func applyOption(key: String, value: String, into opts: inout MarkmapOptions) {
@@ -702,14 +543,6 @@ public enum MarkmapParser {
         return line
     }
 
-    private static func unquoteYAML(_ s: String) -> String {
-        guard s.count >= 2 else { return s }
-        if (s.hasPrefix("\"") && s.hasSuffix("\"")) || (s.hasPrefix("'") && s.hasSuffix("'")) {
-            return String(s.dropFirst().dropLast())
-        }
-        return s
-    }
-
     private static func parseInline(_ raw: String) -> (title: String, tokens: [MarkmapInlineToken]) {
         let ns = raw as NSString
         let end = ns.length
@@ -741,7 +574,7 @@ public enum MarkmapParser {
                 while i + tickCount < end && ns.character(at: i + tickCount) == 0x60 {
                     tickCount += 1
                 }
-                if let closeIdx = findClosingBacktickRun(count: tickCount, in: ns, from: i + tickCount, end: end) {
+                if let closeIdx = MarkdownLineScanner.findClosingBacktickRun(in: ns, from: i + tickCount, end: end, count: tickCount) {
                     flushText()
                     var code = ns.substring(with: NSRange(location: i + tickCount, length: closeIdx - (i + tickCount)))
                     if code.count >= 2 && code.hasPrefix(" ") && code.hasSuffix(" ") && code.contains(where: { $0 != " " }) {
@@ -779,30 +612,29 @@ public enum MarkmapParser {
                 continue
             }
 
+            func emitDelimited(closeIdx: Int, delimLen: Int, makeToken: (String) -> MarkmapInlineToken) {
+                flushText()
+                let inner = unescapePlain(ns.substring(with: NSRange(location: i + delimLen, length: closeIdx - (i + delimLen))))
+                if !inner.isEmpty {
+                    appendToken(makeToken(inner), into: &tokens)
+                }
+                i = closeIdx + delimLen
+            }
+
             if (ch == 0x2A || ch == 0x5F), i + 1 < end, ns.character(at: i + 1) == ch {
                 let validBoundary = (ch == 0x2A) || isBoundaryBeforeUnderscore(in: ns, index: i)
                 if validBoundary,
-                   let closeIdx = findClosingDoubleDelimiter(char: ch, in: ns, from: i + 2, end: end)
+                   let closeIdx = findClosingDelimiter(char: ch, count: 2, in: ns, from: i + 2, end: end)
                 {
-                    flushText()
-                    let inner = unescapePlain(ns.substring(with: NSRange(location: i + 2, length: closeIdx - (i + 2))))
-                    if !inner.isEmpty {
-                        appendToken(.strong(inner), into: &tokens)
-                    }
-                    i = closeIdx + 2
+                    emitDelimited(closeIdx: closeIdx, delimLen: 2, makeToken: MarkmapInlineToken.strong)
                     continue
                 }
             }
 
             if ch == 0x7E, i + 1 < end, ns.character(at: i + 1) == 0x7E,
-               let closeIdx = findClosingDoubleDelimiter(char: 0x7E, in: ns, from: i + 2, end: end)
+               let closeIdx = findClosingDelimiter(char: 0x7E, count: 2, in: ns, from: i + 2, end: end)
             {
-                flushText()
-                let inner = unescapePlain(ns.substring(with: NSRange(location: i + 2, length: closeIdx - (i + 2))))
-                if !inner.isEmpty {
-                    appendToken(.strikethrough(inner), into: &tokens)
-                }
-                i = closeIdx + 2
+                emitDelimited(closeIdx: closeIdx, delimLen: 2, makeToken: MarkmapInlineToken.strikethrough)
                 continue
             }
 
@@ -811,15 +643,10 @@ public enum MarkmapParser {
                 if validBoundary,
                    i + 1 < end,
                    ns.character(at: i + 1) != ch,
-                   !isSpaceOrTab(ns.character(at: i + 1)),
-                   let closeIdx = findClosingSingleDelimiter(char: ch, in: ns, from: i + 1, end: end)
+                   !MarkdownLineScanner.isSpaceOrTab(ns.character(at: i + 1)),
+                   let closeIdx = findClosingDelimiter(char: ch, count: 1, in: ns, from: i + 1, end: end)
                 {
-                    flushText()
-                    let inner = unescapePlain(ns.substring(with: NSRange(location: i + 1, length: closeIdx - (i + 1))))
-                    if !inner.isEmpty {
-                        appendToken(.emphasis(inner), into: &tokens)
-                    }
-                    i = closeIdx + 1
+                    emitDelimited(closeIdx: closeIdx, delimLen: 1, makeToken: MarkmapInlineToken.emphasis)
                     continue
                 }
             }
@@ -849,10 +676,6 @@ public enum MarkmapParser {
             || (c >= 0x7B && c <= 0x7E)
     }
 
-    private static func isSpaceOrTab(_ c: unichar) -> Bool {
-        c == 0x20 || c == 0x09
-    }
-
     private static func isWordChar(_ c: unichar) -> Bool {
         (c >= 0x30 && c <= 0x39)
             || (c >= 0x41 && c <= 0x5A)
@@ -870,64 +693,35 @@ public enum MarkmapParser {
         return !isWordChar(ns.character(at: indexAfter))
     }
 
-    private static func findClosingBacktickRun(count: Int, in ns: NSString, from start: Int, end: Int) -> Int? {
+    private static func findClosingDelimiter(char: unichar, count: Int, in ns: NSString, from start: Int, end: Int) -> Int? {
         var i = start
-        while i < end {
-            if ns.character(at: i) == 0x60 {
-                var run = 0
-                while i + run < end && ns.character(at: i + run) == 0x60 {
-                    run += 1
-                }
-                if run == count {
-                    return i
-                }
-                i += run
-                continue
-            }
-            i += 1
-        }
-        return nil
-    }
-
-    private static func findClosingDoubleDelimiter(char: unichar, in ns: NSString, from start: Int, end: Int) -> Int? {
-        var i = start
-        while i + 1 < end {
-            let c = ns.character(at: i)
-            if c == 0x5C {
-                i += 2
-                continue
-            }
-            if c == char && ns.character(at: i + 1) == char && i > start && !isSpaceOrTab(ns.character(at: i - 1)) {
-                if char == 0x5F && !isBoundaryAfterUnderscore(in: ns, indexAfter: i + 2, end: end) {
-                    i += 2
-                    continue
-                }
-                return i
-            }
-            i += 1
-        }
-        return nil
-    }
-
-    private static func findClosingSingleDelimiter(char: unichar, in ns: NSString, from start: Int, end: Int) -> Int? {
-        var i = start
-        while i < end {
+        while i + count <= end {
             let c = ns.character(at: i)
             if c == 0x5C {
                 i += 2
                 continue
             }
             if c == char {
-                if i + 1 < end && ns.character(at: i + 1) == char {
-                    i += 2
-                    continue
-                }
-                if i > start && !isSpaceOrTab(ns.character(at: i - 1)) {
-                    if char == 0x5F && !isBoundaryAfterUnderscore(in: ns, indexAfter: i + 1, end: end) {
-                        i += 1
+                if count == 2 {
+                    if ns.character(at: i + 1) == char && i > start && !MarkdownLineScanner.isSpaceOrTab(ns.character(at: i - 1)) {
+                        if char == 0x5F && !isBoundaryAfterUnderscore(in: ns, indexAfter: i + 2, end: end) {
+                            i += 2
+                            continue
+                        }
+                        return i
+                    }
+                } else {
+                    if i + 1 < end && ns.character(at: i + 1) == char {
+                        i += 2
                         continue
                     }
-                    return i
+                    if i > start && !MarkdownLineScanner.isSpaceOrTab(ns.character(at: i - 1)) {
+                        if char == 0x5F && !isBoundaryAfterUnderscore(in: ns, indexAfter: i + 1, end: end) {
+                            i += 1
+                            continue
+                        }
+                        return i
+                    }
                 }
             }
             i += 1

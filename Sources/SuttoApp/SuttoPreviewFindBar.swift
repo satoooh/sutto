@@ -1,6 +1,5 @@
 import AppKit
 import QuartzCore
-import SuttoCore
 
 /// Floating Apple HIG find bar for Markdown Preview (`⌘F`, `⌘G`, `⇧⌘G`, `Esc`).
 /// Mounted top-right inside the document window below the melting header so it never adds a permanent chrome bar.
@@ -11,17 +10,13 @@ final class SuttoPreviewFindBar: NSView, NSTextFieldDelegate {
     var onFindPrevious: (() -> Void)?
     var onDismiss: (() -> Void)?
 
-    private let backgroundView = NSVisualEffectView()
+    private let backgroundView = NSVisualEffectView.makeSuttoHUDCard(cornerRadius: 10)
     private let searchField = NSTextField()
     private let countLabel = NSTextField(labelWithString: "")
     private let prevButton = NSButton()
     private let nextButton = NSButton()
     private let closeButton = NSButton()
     private weak var previousFirstResponder: NSResponder?
-
-    var currentQuery: String {
-        searchField.stringValue
-    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -36,7 +31,6 @@ final class SuttoPreviewFindBar: NSView, NSTextFieldDelegate {
     }
 
     private func setupUI() {
-        wantsLayer = true
         layer?.masksToBounds = false
         let shadow = NSShadow()
         shadow.shadowColor = NSColor.black.withAlphaComponent(0.18)
@@ -44,16 +38,8 @@ final class SuttoPreviewFindBar: NSView, NSTextFieldDelegate {
         shadow.shadowOffset = NSSize(width: 0, height: -4)
         self.shadow = shadow
 
-        backgroundView.material = .hudWindow
-        backgroundView.blendingMode = .withinWindow
-        backgroundView.state = .active
-        backgroundView.wantsLayer = true
-        backgroundView.layer?.cornerRadius = 10
-        backgroundView.layer?.cornerCurve = .continuous
-        backgroundView.layer?.borderWidth = 1
-        backgroundView.layer?.masksToBounds = true
-        backgroundView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(backgroundView)
+        backgroundView.pinToSuperview(self)
 
         let iconView = NSImageView()
         iconView.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
@@ -89,11 +75,6 @@ final class SuttoPreviewFindBar: NSView, NSTextFieldDelegate {
         backgroundView.addSubview(stack)
 
         NSLayoutConstraint.activate([
-            backgroundView.topAnchor.constraint(equalTo: topAnchor),
-            backgroundView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            backgroundView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            backgroundView.bottomAnchor.constraint(equalTo: bottomAnchor),
-
             stack.leadingAnchor.constraint(equalTo: backgroundView.leadingAnchor, constant: 10),
             stack.trailingAnchor.constraint(equalTo: backgroundView.trailingAnchor, constant: -8),
             stack.centerYAnchor.constraint(equalTo: backgroundView.centerYAnchor),
@@ -134,16 +115,10 @@ final class SuttoPreviewFindBar: NSView, NSTextFieldDelegate {
             isHidden = false
             updateAppearanceColors()
             if !SuttoTheme.shouldReduceMotion {
-                backgroundView.layer?.opacity = 0
-                let anim = CABasicAnimation(keyPath: "opacity")
-                anim.fromValue = Float(0.0)
-                anim.toValue = Float(1.0)
-                anim.duration = 0.14
-                anim.timingFunction = SuttoTheme.easeOutTimingFunction
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                backgroundView.layer?.opacity = 1
-                CATransaction.commit()
+                let anim = CABasicAnimation.suttoEaseOut(keyPath: "opacity", from: Float(0.0), to: Float(1.0), duration: 0.14)
+                CALayer.withoutImplicitActions {
+                    backgroundView.layer?.opacity = 1
+                }
                 backgroundView.layer?.add(anim, forKey: "findBarEnter")
             } else {
                 backgroundView.layer?.opacity = 1

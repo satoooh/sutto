@@ -65,13 +65,12 @@ final class SuttoMeltingHeaderView: NSView {
         super.layout()
         blurView.frame = bounds
         overlayView.frame = bounds
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        tintLayer.frame = overlayView.bounds
-        let scale = window?.backingScaleFactor ?? 2.0
-        let hairlineH = 1.0 / max(1.0, scale)
-        hairlineLayer.frame = CGRect(x: 0, y: 0, width: overlayView.bounds.width, height: hairlineH)
-        CATransaction.commit()
+        CALayer.withoutImplicitActions {
+            tintLayer.frame = overlayView.bounds
+            let scale = window?.backingScaleFactor ?? 2.0
+            let hairlineH = 1.0 / max(1.0, scale)
+            hairlineLayer.frame = CGRect(x: 0, y: 0, width: overlayView.bounds.width, height: hairlineH)
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -101,22 +100,14 @@ final class SuttoMeltingHeaderView: NSView {
             blurView.isHidden = !showBlur
 
             let settledTint: CGFloat = isDark ? 0.56 : 0.68
-            let tintOpacity: CGFloat
-            if reduceTransparency {
-                tintOpacity = 1.0
-            } else if !showBlur {
-                tintOpacity = 1.0
-            } else {
-                tintOpacity = 1.0 - p * (1.0 - settledTint)
-            }
+            let tintOpacity: CGFloat = showBlur ? (1.0 - p * (1.0 - settledTint)) : 1.0
 
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            tintLayer.backgroundColor = SuttoTheme.canvasBackground.cgColor
-            tintLayer.opacity = Float(tintOpacity)
-            hairlineLayer.backgroundColor = SuttoTheme.hairlineSeparator.cgColor
-            hairlineLayer.opacity = Float(p)
-            CATransaction.commit()
+            CALayer.withoutImplicitActions {
+                tintLayer.backgroundColor = SuttoTheme.canvasBackground.cgColor
+                tintLayer.opacity = Float(tintOpacity)
+                hairlineLayer.backgroundColor = SuttoTheme.hairlineSeparator.cgColor
+                hairlineLayer.opacity = Float(p)
+            }
         }
     }
 }

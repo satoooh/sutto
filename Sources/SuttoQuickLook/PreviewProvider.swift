@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import QuickLookUI
 import SuttoCore
@@ -22,7 +21,7 @@ final class PreviewProvider: QLPreviewProvider, QLPreviewingController {
             replyToUpdate.stringEncoding = .utf8
             replyToUpdate.title = title
 
-            let rawData = try Self.readRegularFileBounded(at: fileURL, maxBytes: Self.maxPreviewBytes)
+            let rawData = try Self.readPreviewData(at: fileURL)
             let decoded = try DocumentCodec.decode(rawData)
             let settings = ExtensionSettings(githubAlertsEnabled: true, texMathEnabled: false, mermaidEnabled: false, markmapEnabled: false)
             let rendered = MarkdownRenderer.render(decoded.text, settings: settings)
@@ -36,52 +35,19 @@ final class PreviewProvider: QLPreviewProvider, QLPreviewingController {
         handler(reply, nil)
     }
 
-    private static func readRegularFileBounded(at url: URL, maxBytes: Int) throws -> Data {
-        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW)
-        guard fd >= 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-        defer { Darwin.close(fd) }
-
-        var st = stat()
-        guard Darwin.fstat(fd, &st) == 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-        guard (st.st_mode & S_IFMT) == S_IFREG else {
+    private static func readPreviewData(at url: URL) throws -> Data {
+        do {
+            return try POSIXFileIO.readRegularFileBounded(atPath: url.path, maxBytes: maxPreviewBytes)
+        } catch POSIXFileReadError.posix(let code) {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        } catch POSIXFileReadError.notRegularFile {
             throw NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoPermissionError)
-        }
-        if st.st_size > maxBytes {
+        } catch POSIXFileReadError.tooLarge {
             throw NSError(
                 domain: NSCocoaErrorDomain,
                 code: NSFileReadTooLargeError,
                 userInfo: [NSLocalizedDescriptionKey: "Markdown file exceeds the 4 MiB Quick Look preview limit."]
             )
         }
-
-        let limit = maxBytes + 1
-        var out = Data()
-        out.reserveCapacity(Int(min(Int64(maxBytes), max(0, st.st_size))))
-        var buf = [UInt8](repeating: 0, count: 65536)
-
-        while true {
-            let n = buf.withUnsafeMutableBytes { raw -> Int in
-                guard let base = raw.baseAddress else { return -1 }
-                return Darwin.read(fd, base, min(raw.count, limit - out.count))
-            }
-            if n < 0 {
-                if errno == EINTR { continue }
-                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-            }
-            if n == 0 { break }
-            out.append(contentsOf: buf[0..<n])
-            if out.count > maxBytes {
-                throw NSError(
-                    domain: NSCocoaErrorDomain,
-                    code: NSFileReadTooLargeError,
-                    userInfo: [NSLocalizedDescriptionKey: "Markdown file exceeds the 4 MiB Quick Look preview limit."]
-                )
-            }
-        }
-        return out
     }
 }

@@ -22,21 +22,12 @@ public struct ExtensionSettings: Codable, Sendable, Equatable {
 }
 
 public final class ExtensionSettingsStore: @unchecked Sendable {
-    public static var activeDefaults: UserDefaults {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return _activeDefaults
-        }
-        set {
-            lock.lock()
-            _activeDefaults = newValue
-            lock.unlock()
-        }
-    }
+    private static let activeDefaultsBox = LockedUserDefaultsBox()
 
-    private static let lock = NSLock()
-    private nonisolated(unsafe) static var _activeDefaults: UserDefaults = .standard
+    public static var activeDefaults: UserDefaults {
+        get { activeDefaultsBox.value }
+        set { activeDefaultsBox.value = newValue }
+    }
 
     private let defaultsOverride: UserDefaults?
     private let alertsKey = "sutto.extension.githubAlerts"

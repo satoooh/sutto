@@ -1,8 +1,5 @@
 import AppKit
-import Darwin
-import ImageIO
 import SuttoCore
-import UniformTypeIdentifiers
 
 public enum EditorDropIntent: Equatable, Sendable {
     case openDocuments(Int)
@@ -82,10 +79,12 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
     private var lastHighlightedRange: NSRange?
     private var highlightScheduled = false
     private let observerBag = ObserverBag()
-    private var preDragSelectedRanges: [NSValue]?
-    private var preDragSelectionAffinity: NSSelectionAffinity = .downstream
-    private var cachedDragClassification: (mediaURLs: [URL], documentURLs: [URL], intent: EditorDropIntent?)?
-    private var lastPublishedDropIntent: EditorDropIntent?
+
+    // Drag-session state (used by SuttoTextView+DragAndPaste.swift)
+    var preDragSelectedRanges: [NSValue]?
+    var preDragSelectionAffinity: NSSelectionAffinity = .downstream
+    var cachedDragClassification: (mediaURLs: [URL], documentURLs: [URL], intent: EditorDropIntent?)?
+    var lastPublishedDropIntent: EditorDropIntent?
 
     public static func makeTextKit2Editor(frame: NSRect) -> SuttoTextView {
         let contentStorage = NSTextContentStorage()
@@ -193,21 +192,24 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         return style
     }
 
-    private func rebuildCachedTextAttributes() {
+    @discardableResult
+    private func rebuildCachedTextAttributes() -> (font: NSFont, paragraphStyle: NSParagraphStyle, attributes: [NSAttributedString.Key: Any]) {
         let f = editorFont(size: currentFontSize)
         let p = editorParagraphStyle(fontSize: currentFontSize)
-        cachedFont = f
-        cachedParagraphStyle = p
-        cachedTextAttributes = [
+        let attrs: [NSAttributedString.Key: Any] = [
             .font: f,
             .foregroundColor: SuttoTheme.primaryInk,
             .paragraphStyle: p
         ]
+        cachedFont = f
+        cachedParagraphStyle = p
+        cachedTextAttributes = attrs
+        return (f, p, attrs)
     }
 
     private func currentTextAttributes() -> [NSAttributedString.Key: Any] {
         if cachedTextAttributes.isEmpty {
-            rebuildCachedTextAttributes()
+            return rebuildCachedTextAttributes().attributes
         }
         return cachedTextAttributes
     }
@@ -242,11 +244,9 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         let clamped = min(max(size, Self.minFontSize), Self.maxFontSize)
         currentFontSize = clamped
 
-        rebuildCachedTextAttributes()
-        let attributes = cachedTextAttributes
-        let newFont = cachedFont ?? editorFont(size: clamped)
+        let (newFont, newParagraphStyle, attributes) = rebuildCachedTextAttributes()
         typingAttributes = attributes
-        defaultParagraphStyle = cachedParagraphStyle ?? editorParagraphStyle(fontSize: clamped)
+        defaultParagraphStyle = newParagraphStyle
 
         if let contentStorage = textContentStorage,
            let storage = contentStorage.textStorage,
@@ -298,7 +298,74 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         scheduleViewportSyntaxHighlight(immediate: true)
     }
 
-    private func currentFenceIndex(for nsText: NSString) -> MarkdownFenceIndex {
+    func replaceTextInTransaction(in range: NSRange, with replacement: String) {
+        if let contentStorage = textContentStorage, let storage = contentStorage.textStorage {
+            contentStorage.performEditingTransaction {
+                storage.replaceCharacters(in: range, with: replacement)
+            }
+        } else {
+            textStorage?.replaceCharacters(in: range, with: replacement)
+        }
+    }
+
+    @discardableResult
+    func restoreClampedSelection(
+        _ ranges: [NSValue],
+        affinity: NSSelectionAffinity,
+        snapToComposedCharacters: Bool = false
+    ) -> [NSValue] {
+        let clamped: [NSValue]
+        if snapToComposedCharacters {
+            var snapped: [NSRange] = []
+            for val in ranges {
+                let candidate = clampToComposedCharacterBoundaries(val.rangeValue)
+                if let last = snapped.last {
+                    let lastEnd = last.location + last.length
+                    if candidate.location <= lastEnd {
+                        let mergedEnd = max(lastEnd, candidate.location + candidate.length)
+                        snapped[snapped.count - 1] = NSRange(location: last.location, length: mergedEnd - last.location)
+                        continue
+                    }
+                }
+                snapped.append(candidate)
+            }
+            clamped = snapped.map { NSValue(range: $0) }
+        } else {
+            let maxLen = (string as NSString).length
+            clamped = ranges.map { val in
+                let r = val.rangeValue
+                let loc = max(0, min(r.location, maxLen))
+                let len = max(0, min(r.length, maxLen - loc))
+                return NSValue(range: NSRange(location: loc, length: len))
+            }
+        }
+        if !clamped.isEmpty {
+            setSelectedRanges(clamped, affinity: affinity, stillSelecting: false)
+        }
+        return clamped
+    }
+
+    @discardableResult
+    func reloadTextPreservingViewport(_ text: String, snapSelection: Bool) -> (ranges: [NSValue], affinity: NSSelectionAffinity) {
+        let scrollView = enclosingScrollView
+        let savedOrigin = scrollView?.contentView.bounds.origin
+        let priorRanges = selectedRanges
+        let priorAffinity = selectionAffinity
+
+        setPlainStringPreservingAttributes(text)
+        let clamped = restoreClampedSelection(
+            priorRanges,
+            affinity: priorAffinity,
+            snapToComposedCharacters: snapSelection
+        )
+        if let scrollView, let savedOrigin {
+            scrollView.contentView.scroll(to: savedOrigin)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+        return (clamped, priorAffinity)
+    }
+
+    func currentFenceIndex(for nsText: NSString) -> MarkdownFenceIndex {
         if let cached = fenceIndex {
             return cached
         }
@@ -340,15 +407,19 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
             return
         }
 
+        func textRange(for nsRange: NSRange) -> NSTextRange? {
+            guard nsRange.length > 0,
+                  let startLoc = contentStorage.location(docStart, offsetBy: nsRange.location),
+                  let endLoc = contentStorage.location(docStart, offsetBy: nsRange.location + nsRange.length)
+            else { return nil }
+            return NSTextRange(location: startLoc, end: endLoc)
+        }
+
         // Clear previously applied rendering attributes cleanly (zero NSTextStorage / Undo mutation)
         if let prev = lastHighlightedRange {
             let safeLoc = min(prev.location, totalLen)
             let safeEnd = min(prev.location + prev.length, totalLen)
-            if safeEnd > safeLoc,
-               let startLoc = contentStorage.location(docStart, offsetBy: safeLoc),
-               let endLoc = contentStorage.location(docStart, offsetBy: safeEnd),
-               let clearRange = NSTextRange(location: startLoc, end: endLoc)
-            {
+            if let clearRange = textRange(for: NSRange(location: safeLoc, length: max(0, safeEnd - safeLoc))) {
                 layoutManager.setRenderingAttributes([:], for: clearRange)
             }
             lastHighlightedRange = nil
@@ -368,10 +439,7 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         }
         guard baseRange.length > 0 else { return }
 
-        if let sLoc = contentStorage.location(docStart, offsetBy: baseRange.location),
-           let eLoc = contentStorage.location(docStart, offsetBy: baseRange.location + baseRange.length),
-           let clearRange = NSTextRange(location: sLoc, end: eLoc)
-        {
+        if let clearRange = textRange(for: baseRange) {
             layoutManager.setRenderingAttributes([:], for: clearRange)
         }
 
@@ -391,39 +459,32 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
             if marked.location != NSNotFound && NSIntersectionRange(clipped, marked).length > 0 {
                 continue
             }
-            guard let startLoc = contentStorage.location(docStart, offsetBy: clipped.location),
-                  let endLoc = contentStorage.location(docStart, offsetBy: clipped.location + clipped.length),
-                  let textRange = NSTextRange(location: startLoc, end: endLoc)
-            else { continue }
+            guard let range = textRange(for: clipped) else { continue }
 
             appliedUnion = NSUnionRange(appliedUnion, clipped)
 
             switch span.kind {
-            case .syntaxMarker:
-                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.syntaxMarkerInk, for: textRange)
+            case .syntaxMarker, .codeFence, .linkURL:
+                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.syntaxMarkerInk, for: range)
             case .heading:
-                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.syntaxHeadingInk, for: textRange)
+                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.syntaxHeadingInk, for: range)
             case .strong:
-                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.syntaxStrongInk, for: textRange)
+                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.syntaxStrongInk, for: range)
             case .emphasis:
-                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.syntaxEmphasisInk, for: textRange)
+                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.syntaxEmphasisInk, for: range)
             case .strikethrough:
-                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.secondaryInk, for: textRange)
-                layoutManager.addRenderingAttribute(.backgroundColor, value: SuttoTheme.syntaxStrikeBackground, for: textRange)
+                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.secondaryInk, for: range)
+                layoutManager.addRenderingAttribute(.backgroundColor, value: SuttoTheme.syntaxStrikeBackground, for: range)
             case .inlineCode:
-                layoutManager.addRenderingAttribute(.backgroundColor, value: SuttoTheme.syntaxCodeBackground, for: textRange)
-            case .codeFence:
-                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.syntaxMarkerInk, for: textRange)
+                layoutManager.addRenderingAttribute(.backgroundColor, value: SuttoTheme.syntaxCodeBackground, for: range)
             case .codeBlock:
-                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.syntaxCodeBlockInk, for: textRange)
+                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.syntaxCodeBlockInk, for: range)
             case .blockquote:
-                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.secondaryInk, for: textRange)
+                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.secondaryInk, for: range)
             case .linkText:
-                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.syntaxLinkInk, for: textRange)
-            case .linkURL:
-                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.syntaxMarkerInk, for: textRange)
+                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.syntaxLinkInk, for: range)
             case .taskChecked:
-                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.accentTint, for: textRange)
+                layoutManager.addRenderingAttribute(.foregroundColor, value: SuttoTheme.accentTint, for: range)
             }
         }
 
@@ -470,19 +531,12 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
     public func viewportTopSourceLine() -> Int {
         guard let contentStorage = textContentStorage,
               let layoutManager = textLayoutManager,
-              let storage = contentStorage.textStorage
+              let storage = contentStorage.textStorage,
+              let viewportRange = layoutManager.textViewportLayoutController.viewportRange
         else {
             return caretSourceLine()
         }
-
-        let startLoc: NSTextLocation
-        if let viewportRange = layoutManager.textViewportLayoutController.viewportRange {
-            startLoc = viewportRange.location
-        } else {
-            return caretSourceLine()
-        }
-
-        let utf16Offset = contentStorage.offset(from: contentStorage.documentRange.location, to: startLoc)
+        let utf16Offset = contentStorage.offset(from: contentStorage.documentRange.location, to: viewportRange.location)
         return lineNumber(forUTF16Offset: utf16Offset, in: storage.string as NSString)
     }
 
@@ -490,28 +544,6 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         guard let storage = textContentStorage?.textStorage else { return 0 }
         let caret = selectedRange().location
         return lineNumber(forUTF16Offset: caret, in: storage.string as NSString)
-    }
-
-    public func scrollToSourceLine(_ targetLine: Int) {
-        guard let storage = textContentStorage?.textStorage else { return }
-        let ns = storage.string as NSString
-        let total = ns.length
-        if targetLine <= 0 || total == 0 {
-            scrollRangeToVisible(NSRange(location: 0, length: 0))
-            return
-        }
-        var currentLine = 0
-        var idx = 0
-        while idx < total && currentLine < targetLine {
-            let nl = ns.range(of: "\n", options: [], range: NSRange(location: idx, length: total - idx))
-            if nl.location == NSNotFound {
-                idx = total
-                break
-            }
-            idx = nl.location + 1
-            currentLine += 1
-        }
-        scrollRangeToVisible(NSRange(location: min(idx, total), length: 0))
     }
 
     private func rebuildLineIndexIfNeeded(from ns: NSString) {
@@ -595,13 +627,11 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
             if safeEnd > seq.location {
                 safeEnd = min(maxLen, seq.location + seq.length)
             }
-        } else if safeEnd < safeStart {
-            safeEnd = safeStart
         }
         return NSRange(location: safeStart, length: safeEnd - safeStart)
     }
 
-    private func applySmartEdit(_ edit: SmartEditResult) {
+    func applySmartEdit(_ edit: SmartEditResult) {
         // Pure selection movement (e.g. Markdown table Tab/Shift+Tab): never dirty document or push no-op Undo.
         if edit.replacementRange.length == 0 && edit.replacementText.isEmpty {
             setSelectedRange(clampToComposedCharacterBoundaries(edit.newSelectedRange))
@@ -609,13 +639,7 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         }
         breakUndoCoalescing()
         guard shouldChangeText(in: edit.replacementRange, replacementString: edit.replacementText) else { return }
-        if let contentStorage = textContentStorage, let storage = contentStorage.textStorage {
-            contentStorage.performEditingTransaction {
-                storage.replaceCharacters(in: edit.replacementRange, with: edit.replacementText)
-            }
-        } else {
-            textStorage?.replaceCharacters(in: edit.replacementRange, with: edit.replacementText)
-        }
+        replaceTextInTransaction(in: edit.replacementRange, with: edit.replacementText)
         didChangeText()
         breakUndoCoalescing()
         setSelectedRange(clampToComposedCharacterBoundaries(edit.newSelectedRange))
@@ -638,98 +662,66 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         super.insertNewline(sender)
     }
 
-    public override func insertTab(_ sender: Any?) {
-        if isSmartMarkdownEditingEnabled, isEditable, !hasMarkedText() {
-            let ns = string as NSString
-            let sel = selectedRange()
-            let inFence = currentFenceIndex(for: ns).isInsideNonMarkdownCodeFence(atUTF16Offset: sel.location)
-            if let tableEdit = SmartMarkdownEditor.handleTableTab(in: ns, selectedRange: sel, isBacktab: false, isInsideCodeFence: inFence) {
-                applySmartEdit(tableEdit)
-                return
-            }
-            if let edit = SmartMarkdownEditor.handleTab(
-                in: ns,
-                selectedRange: sel,
-                isBacktab: false,
-                isInsideCodeFence: inFence,
-                tabWidth: tabWidth.rawValue
-            ) {
-                applySmartEdit(edit)
-                return
-            }
+    private func handleSmartTab(isBacktab: Bool) -> Bool {
+        guard isSmartMarkdownEditingEnabled, isEditable, !hasMarkedText() else { return false }
+        let ns = string as NSString
+        let sel = selectedRange()
+        let inFence = currentFenceIndex(for: ns).isInsideNonMarkdownCodeFence(atUTF16Offset: sel.location)
+        if let tableEdit = SmartMarkdownEditor.handleTableTab(in: ns, selectedRange: sel, isBacktab: isBacktab, isInsideCodeFence: inFence) {
+            applySmartEdit(tableEdit)
+            return true
         }
-        super.insertTab(sender)
+        if let edit = SmartMarkdownEditor.handleTab(
+            in: ns,
+            selectedRange: sel,
+            isBacktab: isBacktab,
+            isInsideCodeFence: inFence,
+            tabWidth: tabWidth.rawValue
+        ) {
+            applySmartEdit(edit)
+            return true
+        }
+        return false
+    }
+
+    public override func insertTab(_ sender: Any?) {
+        if !handleSmartTab(isBacktab: false) {
+            super.insertTab(sender)
+        }
     }
 
     public override func insertBacktab(_ sender: Any?) {
-        if isSmartMarkdownEditingEnabled, isEditable, !hasMarkedText() {
-            let ns = string as NSString
-            let sel = selectedRange()
-            let inFence = currentFenceIndex(for: ns).isInsideNonMarkdownCodeFence(atUTF16Offset: sel.location)
-            if let tableEdit = SmartMarkdownEditor.handleTableTab(in: ns, selectedRange: sel, isBacktab: true, isInsideCodeFence: inFence) {
-                applySmartEdit(tableEdit)
-                return
-            }
-            if let edit = SmartMarkdownEditor.handleTab(
-                in: ns,
-                selectedRange: sel,
-                isBacktab: true,
-                isInsideCodeFence: inFence,
-                tabWidth: tabWidth.rawValue
-            ) {
-                applySmartEdit(edit)
-                return
-            }
+        if !handleSmartTab(isBacktab: true) {
+            super.insertBacktab(sender)
         }
-        super.insertBacktab(sender)
+    }
+
+    private func toggleInlineDelimiter(_ delimiter: String) {
+        guard isSmartMarkdownEditingEnabled, !hasMarkedText() else { return }
+        let sel = selectedRange()
+        if sel.length > 0,
+           let edit = SmartMarkdownEditor.wrapSelection(in: string as NSString, selectedRange: sel, prefix: delimiter, suffix: delimiter)
+        {
+            applySmartEdit(edit)
+        } else {
+            applySmartEdit(SmartEditResult(
+                replacementRange: sel,
+                replacementText: delimiter + delimiter,
+                newSelectedRange: NSRange(location: sel.location + (delimiter as NSString).length, length: 0)
+            ))
+        }
     }
 
     @IBAction public func toggleBold(_ sender: Any?) {
-        guard isSmartMarkdownEditingEnabled, !hasMarkedText() else { return }
-        let sel = selectedRange()
-        if sel.length > 0,
-           let edit = SmartMarkdownEditor.wrapSelection(in: string as NSString, selectedRange: sel, prefix: "**", suffix: "**")
-        {
-            applySmartEdit(edit)
-        } else {
-            applySmartEdit(SmartEditResult(
-                replacementRange: sel,
-                replacementText: "****",
-                newSelectedRange: NSRange(location: sel.location + 2, length: 0)
-            ))
-        }
+        toggleInlineDelimiter("**")
     }
 
     @IBAction public func toggleItalic(_ sender: Any?) {
-        guard isSmartMarkdownEditingEnabled, !hasMarkedText() else { return }
-        let sel = selectedRange()
-        if sel.length > 0,
-           let edit = SmartMarkdownEditor.wrapSelection(in: string as NSString, selectedRange: sel, prefix: "*", suffix: "*")
-        {
-            applySmartEdit(edit)
-        } else {
-            applySmartEdit(SmartEditResult(
-                replacementRange: sel,
-                replacementText: "**",
-                newSelectedRange: NSRange(location: sel.location + 1, length: 0)
-            ))
-        }
+        toggleInlineDelimiter("*")
     }
 
     @IBAction public func toggleInlineCode(_ sender: Any?) {
-        guard isSmartMarkdownEditingEnabled, !hasMarkedText() else { return }
-        let sel = selectedRange()
-        if sel.length > 0,
-           let edit = SmartMarkdownEditor.wrapSelection(in: string as NSString, selectedRange: sel, prefix: "`", suffix: "`")
-        {
-            applySmartEdit(edit)
-        } else {
-            applySmartEdit(SmartEditResult(
-                replacementRange: sel,
-                replacementText: "``",
-                newSelectedRange: NSRange(location: sel.location + 1, length: 0)
-            ))
-        }
+        toggleInlineDelimiter("`")
     }
 
     @IBAction public func insertMarkdownLink(_ sender: Any?) {
@@ -750,159 +742,19 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         }
     }
 
-    public override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
-        if item.action == #selector(paste(_:)) || item.action == #selector(pasteAsPlainText(_:)) {
-            if isEditable && isSmartMarkdownEditingEnabled && !hasMarkedText() {
-                if Self.pasteboardHasPasteableMedia(NSPasteboard.general) {
-                    return true
-                }
-            }
+    private func notifyIMECompositionEnded(highlight: Bool) {
+        onIMEStateChanged?(false)
+        onCompositionEnded?()
+        if highlight {
+            scheduleViewportSyntaxHighlight()
         }
-        return super.validateUserInterfaceItem(item)
-    }
-
-    public override func paste(_ sender: Any?) {
-        pasteAsPlainText(sender)
-    }
-
-    public override func pasteAsPlainText(_ sender: Any?) {
-        pasteFromPasteboard(NSPasteboard.general)
-    }
-
-    public func pasteFromPasteboard(_ pb: NSPasteboard) {
-        let rawString = pb.string(forType: .string)
-
-        // Check Finder-copied media file URLs before plain text when `.string` is absent or only lists the filenames
-        if isSmartMarkdownEditingEnabled, !hasMarkedText(),
-           let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
-        {
-            let mediaURLs = urls.filter { url in
-                guard url.isFileURL, !url.hasDirectoryPath else { return false }
-                let cat = MediaAttachmentPolicy.classify(url: url)
-                return cat == .image || cat == .video
-            }
-            if !mediaURLs.isEmpty {
-                let isFilenameOnlyString: Bool
-                if let s = rawString {
-                    let trimmedLines = s
-                        .components(separatedBy: .newlines)
-                        .map { $0.trimmingCharacters(in: .whitespaces) }
-                        .filter { !$0.isEmpty }
-                    let expectedNames = Set(mediaURLs.map { $0.lastPathComponent })
-                    let expectedPaths = Set(mediaURLs.map { $0.path })
-                    isFilenameOnlyString = !trimmedLines.isEmpty && trimmedLines.allSatisfy {
-                        expectedNames.contains($0) || expectedPaths.contains($0)
-                    }
-                } else {
-                    isFilenameOnlyString = true
-                }
-                if isFilenameOnlyString {
-                    onMediaDropped?(mediaURLs, selectedRange().location)
-                    return
-                }
-            }
-        }
-
-        if let raw = rawString {
-            if isSmartMarkdownEditingEnabled, !hasMarkedText(), selectedRange().length > 0 {
-                let ns = string as NSString
-                let sel = selectedRange()
-                let inFence = currentFenceIndex(for: ns).isInsideNonMarkdownCodeFence(atUTF16Offset: sel.location)
-                if let linkEdit = SmartMarkdownEditor.linkifySelection(
-                    in: ns,
-                    selectedRange: sel,
-                    urlString: raw,
-                    requireValidURL: true,
-                    isInsideCodeFence: inFence
-                ) {
-                    applySmartEdit(linkEdit)
-                    return
-                }
-            }
-            let normalized = DocumentCodec.normalizeToLF(raw)
-            insertText(normalized, replacementRange: selectedRange())
-            return
-        }
-
-        // Clipboard image paste (screenshots / Copy Image) into Markdown when no plain text is present
-        guard isSmartMarkdownEditingEnabled, !hasMarkedText() else { return }
-        if let pngData = Self.extractSafeClipboardPNGData(from: pb) {
-            onClipboardImagePasted?(pngData, selectedRange())
-        }
-    }
-
-    private static let maxClipboardImageDimension = 12_000
-
-    private static func pasteboardHasPasteableMedia(_ pb: NSPasteboard) -> Bool {
-        if let types = pb.types, types.contains(.png) || types.contains(.tiff) {
-            return true
-        }
-        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
-            return urls.contains { url in
-                guard url.isFileURL, !url.hasDirectoryPath else { return false }
-                let cat = MediaAttachmentPolicy.classify(url: url)
-                return cat == .image || cat == .video
-            }
-        }
-        return false
-    }
-
-    /// Validates image dimensions via ImageIO BEFORE decoding full pixels and always normalizes
-    /// the output into genuine PNG bytes (even if a TIFF payload was mislabeled as `.png`).
-    private static func extractSafeClipboardPNGData(from pb: NSPasteboard) -> Data? {
-        let candidates: [(NSPasteboard.PasteboardType, Int)] = [
-            (.png, ClipboardImagePolicy.maxImageBytes),
-            (.tiff, ClipboardImagePolicy.maxImageBytes * 4)
-        ]
-        for (pbType, maxInputBytes) in candidates {
-            guard let raw = pb.data(forType: pbType),
-                  !raw.isEmpty,
-                  raw.count <= maxInputBytes,
-                  let source = CGImageSourceCreateWithData(raw as CFData, nil),
-                  CGImageSourceGetCount(source) > 0,
-                  let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-                  let width = props[kCGImagePropertyPixelWidth] as? Int,
-                  let height = props[kCGImagePropertyPixelHeight] as? Int,
-                  width > 0, height > 0,
-                  width <= maxClipboardImageDimension,
-                  height <= maxClipboardImageDimension
-            else {
-                continue
-            }
-
-            // If input is genuinely PNG and already within size cap, preserve bytes directly
-            if let sourceType = CGImageSourceGetType(source) as String?,
-               sourceType == UTType.png.identifier,
-               raw.count <= ClipboardImagePolicy.maxImageBytes
-            {
-                return raw
-            }
-
-            // Otherwise transcode cleanly to genuine PNG via ImageIO
-            guard let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else { continue }
-            let outData = NSMutableData()
-            guard let dest = CGImageDestinationCreateWithData(outData, UTType.png.identifier as CFString, 1, nil) else {
-                continue
-            }
-            CGImageDestinationAddImage(dest, cgImage, nil)
-            guard CGImageDestinationFinalize(dest),
-                  outData.length > 0,
-                  outData.length <= ClipboardImagePolicy.maxImageBytes
-            else {
-                continue
-            }
-            return outData as Data
-        }
-        return nil
     }
 
     public override func unmarkText() {
         let wasMarked = hasMarkedText()
         super.unmarkText()
         if wasMarked {
-            onIMEStateChanged?(false)
-            onCompositionEnded?()
-            scheduleViewportSyntaxHighlight()
+            notifyIMECompositionEnded(highlight: true)
         }
     }
 
@@ -937,18 +789,14 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
             }
         }
         if let str = string as? String {
-            let normalized = DocumentCodec.normalizeToLF(str)
-            super.insertText(normalized, replacementRange: replacementRange)
+            super.insertText(DocumentCodec.normalizeToLF(str), replacementRange: replacementRange)
         } else if let attr = string as? NSAttributedString {
-            let normalized = DocumentCodec.normalizeToLF(attr.string)
-            super.insertText(normalized, replacementRange: replacementRange)
+            super.insertText(DocumentCodec.normalizeToLF(attr.string), replacementRange: replacementRange)
         } else {
             super.insertText(string, replacementRange: replacementRange)
         }
         if wasMarked && !hasMarkedText() {
-            onIMEStateChanged?(false)
-            onCompositionEnded?()
-            scheduleViewportSyntaxHighlight()
+            notifyIMECompositionEnded(highlight: true)
         }
     }
 
@@ -970,9 +818,10 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         let isNowMarked = hasMarkedText()
         if isNowMarked != notifiedComposingTrue {
-            onIMEStateChanged?(isNowMarked)
-            if notifiedComposingTrue && !isNowMarked {
-                onCompositionEnded?()
+            if isNowMarked {
+                onIMEStateChanged?(true)
+            } else {
+                notifyIMECompositionEnded(highlight: false)
             }
         }
     }
@@ -981,166 +830,7 @@ public final class SuttoTextView: NSTextView, NSTextStorageDelegate {
         let wasMarked = hasMarkedText()
         super.doCommand(by: selector)
         if wasMarked && !hasMarkedText() {
-            onIMEStateChanged?(false)
-            onCompositionEnded?()
+            notifyIMECompositionEnded(highlight: false)
         }
-    }
-
-    public override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
-        var types = super.acceptableDragTypes
-        if !types.contains(.fileURL) {
-            types.append(.fileURL)
-        }
-        return types
-    }
-
-    public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        let classified = classifyDroppedFiles(sender)
-        cachedDragClassification = classified
-        if let intent = classified.intent {
-            if preDragSelectedRanges == nil {
-                preDragSelectedRanges = selectedRanges
-                preDragSelectionAffinity = selectionAffinity
-            }
-            publishDropIntent(intent)
-            if !classified.mediaURLs.isEmpty && !hasMarkedText() {
-                updateDropInsertionCaret(for: sender)
-            }
-            return .copy
-        }
-        return super.draggingEntered(sender)
-    }
-
-    public override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        let classified = cachedDragClassification ?? classifyDroppedFiles(sender)
-        if let intent = classified.intent {
-            publishDropIntent(intent)
-            if !classified.mediaURLs.isEmpty && !hasMarkedText() {
-                updateDropInsertionCaret(for: sender)
-            }
-            return .copy
-        }
-        return super.draggingUpdated(sender)
-    }
-
-    public override func draggingExited(_ sender: NSDraggingInfo?) {
-        restoreSelectionIfCancelled()
-        cachedDragClassification = nil
-        publishDropIntent(nil)
-        super.draggingExited(sender)
-    }
-
-    public override func draggingEnded(_ sender: NSDraggingInfo) {
-        restoreSelectionIfCancelled()
-        cachedDragClassification = nil
-        publishDropIntent(nil)
-        super.draggingEnded(sender)
-    }
-
-    public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        let classified = cachedDragClassification ?? classifyDroppedFiles(sender)
-        cachedDragClassification = nil
-        preDragSelectedRanges = nil
-        publishDropIntent(nil)
-        if !classified.mediaURLs.isEmpty {
-            let localPoint = convert(sender.draggingLocation, from: nil)
-            let dropIndex = min(characterIndexForInsertion(at: localPoint), (string as NSString).length)
-            onMediaDropped?(classified.mediaURLs, dropIndex)
-            if !classified.documentURLs.isEmpty {
-                onFilesDropped?(classified.documentURLs)
-            }
-            return true
-        }
-        if !classified.documentURLs.isEmpty {
-            onFilesDropped?(classified.documentURLs)
-            return true
-        }
-        return super.performDragOperation(sender)
-    }
-
-    private func publishDropIntent(_ intent: EditorDropIntent?) {
-        guard intent != lastPublishedDropIntent else { return }
-        lastPublishedDropIntent = intent
-        onDropIntentChanged?(intent)
-    }
-
-    private func restoreSelectionIfCancelled() {
-        guard let saved = preDragSelectedRanges else { return }
-        preDragSelectedRanges = nil
-        guard !hasMarkedText() else { return }
-        let maxLen = (string as NSString).length
-        let clamped: [NSValue] = saved.map { val in
-            let r = val.rangeValue
-            let loc = min(r.location, maxLen)
-            let len = min(r.length, maxLen - loc)
-            return NSValue(range: NSRange(location: loc, length: len))
-        }
-        if !clamped.isEmpty {
-            setSelectedRanges(clamped, affinity: preDragSelectionAffinity, stillSelecting: false)
-        }
-    }
-
-    private func updateDropInsertionCaret(for info: NSDraggingInfo) {
-        let localPoint = convert(info.draggingLocation, from: nil)
-        let idx = min(characterIndexForInsertion(at: localPoint), (string as NSString).length)
-        if selectedRange().location != idx || selectedRange().length != 0 {
-            setSelectedRange(NSRange(location: idx, length: 0))
-        }
-    }
-
-    private func classifyDroppedFiles(_ info: NSDraggingInfo) -> (mediaURLs: [URL], documentURLs: [URL], intent: EditorDropIntent?) {
-        let urls = extractDroppedFileURLs(info)
-        guard !urls.isEmpty else { return ([], [], nil) }
-        var images = 0
-        var videos = 0
-        var mediaURLs: [URL] = []
-        var docURLs: [URL] = []
-        for url in urls {
-            switch MediaAttachmentPolicy.classify(url: url) {
-            case .image:
-                images += 1
-                mediaURLs.append(url)
-            case .video:
-                videos += 1
-                mediaURLs.append(url)
-            case .document:
-                docURLs.append(url)
-            case .unsupported:
-                break
-            }
-        }
-        if !mediaURLs.isEmpty && !docURLs.isEmpty {
-            return (
-                mediaURLs,
-                docURLs,
-                .insertMediaAndOpenDocuments(mediaCount: mediaURLs.count, docCount: docURLs.count)
-            )
-        }
-        if !mediaURLs.isEmpty {
-            let intent: EditorDropIntent
-            if images > 0 && videos == 0 {
-                intent = .insertImages(images)
-            } else if videos > 0 && images == 0 {
-                intent = .insertVideos(videos)
-            } else {
-                intent = .insertMedia(mediaURLs.count)
-            }
-            return (mediaURLs, docURLs, intent)
-        }
-        if !docURLs.isEmpty {
-            return ([], docURLs, .openDocuments(docURLs.count))
-        }
-        return ([], [], nil)
-    }
-
-    private func extractDroppedFileURLs(_ info: NSDraggingInfo) -> [URL] {
-        let classes: [AnyClass] = [NSURL.self]
-        let options: [NSPasteboard.ReadingOptionKey: Any] = [
-            .urlReadingFileURLsOnly: true
-        ]
-        guard let urls = info.draggingPasteboard.readObjects(forClasses: classes, options: options) as? [URL] else {
-            return []
-        }
-        return urls.filter { !$0.hasDirectoryPath }
     }
 }

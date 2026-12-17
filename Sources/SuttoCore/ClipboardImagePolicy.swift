@@ -133,13 +133,6 @@ public enum ClipboardImagePolicy {
         }
         defer { Darwin.close(subFD) }
 
-        var dirStat = stat()
-        guard Darwin.fstat(subFD, &dirStat) == 0,
-              (dirStat.st_mode & S_IFMT) == S_IFDIR
-        else {
-            throw ClipboardImageSaveError.directoryCreationFailed(targetSubdirURL.path)
-        }
-
         if enforceDirMode {
             _ = Darwin.fchmod(subFD, dirMode)
         }
@@ -153,19 +146,7 @@ public enum ClipboardImagePolicy {
                 throw ClipboardImageSaveError.writeFailed(errno)
             }
 
-            let writeError: Int32? = pngData.withUnsafeBytes { rawBuf in
-                guard let base = rawBuf.baseAddress else { return EIO }
-                var written = 0
-                while written < pngData.count {
-                    let n = Darwin.write(fd, base.advanced(by: written), pngData.count - written)
-                    if n < 0 {
-                        if errno == EINTR { continue }
-                        return errno
-                    }
-                    written += n
-                }
-                return nil
-            }
+            let writeError = POSIXFileIO.writeAllEINTR(fd: fd, data: pngData)
             let closeStatus = Darwin.close(fd)
             if let writeError {
                 _ = Darwin.unlinkat(subFD, filename, 0)
@@ -245,7 +226,8 @@ public enum ClipboardImagePolicy {
                     continue
                 }
 
-                guard let bytes = readRegularFileBounded(dirFD: cacheFD, filename: decodedFilename, maxBytes: maxImageBytes),
+                guard let bytes = try? POSIXFileIO.readRegularFileBounded(dirFD: cacheFD, relativePath: decodedFilename, maxBytes: maxImageBytes),
+                      !bytes.isEmpty,
                       let saved = try? savePNGData(bytes, forDocumentURL: documentURL)
                 else {
                     searchStart = nameEnd
@@ -262,41 +244,6 @@ public enum ClipboardImagePolicy {
         }
 
         return MigratedImagesResult(updatedText: updated, migratedURLs: migratedURLs)
-    }
-
-    private static func readRegularFileBounded(dirFD: Int32, filename: String, maxBytes: Int) -> Data? {
-        let fd = Darwin.openat(dirFD, filename, O_RDONLY | O_NOFOLLOW)
-        guard fd >= 0 else { return nil }
-        defer { Darwin.close(fd) }
-
-        var st = stat()
-        guard Darwin.fstat(fd, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG,
-              st.st_size > 0,
-              st.st_size <= maxBytes
-        else { return nil }
-
-        let size = Int(st.st_size)
-        var data = Data(count: size)
-        var total = 0
-        let ok = data.withUnsafeMutableBytes { rawBuf -> Bool in
-            guard let base = rawBuf.baseAddress else { return false }
-            while total < size {
-                let n = Darwin.read(fd, base.advanced(by: total), size - total)
-                if n < 0 {
-                    if errno == EINTR { continue }
-                    return false
-                }
-                if n == 0 { break }
-                total += n
-            }
-            return true
-        }
-        guard ok, total > 0 else { return nil }
-        if total < size {
-            data.removeSubrange(total..<size)
-        }
-        return data
     }
 
     private static func formattedTimestamp(from date: Date) -> String {

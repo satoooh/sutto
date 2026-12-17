@@ -112,7 +112,10 @@ public enum MarkdownRenderer {
         var prefixBlocks: [RenderedBlock] = []
         if let fm = frontmatter {
             let fmHTML = FrontmatterParser.renderHTML(for: fm)
-            let fmHash = fnv1aHash(kind: BlockKind.frontmatter.rawValue, html: fmHTML)
+            let fmHash = FNV1a.hash(
+                fmHTML.utf8,
+                seed: (FNV1a.offsetBasis ^ UInt64(BlockKind.frontmatter.rawValue)) &* FNV1a.prime
+            )
             prefixBlocks.append(
                 RenderedBlock(
                     kind: .frontmatter,
@@ -226,17 +229,6 @@ public enum MarkdownRenderer {
         }
     }
 
-    private static func fnv1aHash(kind: UInt32, html: String) -> UInt64 {
-        var h: UInt64 = 14695981039346656037
-        h ^= UInt64(kind)
-        h &*= 1099511628211
-        for byte in html.utf8 {
-            h ^= UInt64(byte)
-            h &*= 1099511628211
-        }
-        return h
-    }
-
     public struct RenderedHeadingTarget: Sendable, Equatable {
         public let id: String
         public let lineStart: Int
@@ -303,7 +295,7 @@ public enum MarkdownRenderer {
                     let idStart = idAttr.upperBound
                     if let idEnd = tagSlice[idStart...].firstIndex(of: "\"") {
                         let rawID = String(tagSlice[idStart..<idEnd])
-                        let id = decodeBasicHTMLEntities(rawID)
+                        let id = MarkdownExportHTML.unescapeHTML(rawID)
                         if !id.isEmpty {
                             result.append(RenderedHeadingTarget(
                                 id: id,
@@ -331,16 +323,6 @@ public enum MarkdownRenderer {
             }
         }
         return String(decoding: bytes, as: UTF8.self)
-    }
-
-    private static func decodeBasicHTMLEntities(_ s: String) -> String {
-        guard s.contains("&") else { return s }
-        return s
-            .replacingOccurrences(of: "&quot;", with: "\"")
-            .replacingOccurrences(of: "&#39;", with: "'")
-            .replacingOccurrences(of: "&lt;", with: "<")
-            .replacingOccurrences(of: "&gt;", with: ">")
-            .replacingOccurrences(of: "&amp;", with: "&")
     }
 
     private static let markmapOpenMarker = "<div class=\"sutto-markmap-block\"><pre class=\"sutto-markmap-source\"><code class=\"language-markmap\">"
@@ -371,7 +353,7 @@ public enum MarkdownRenderer {
         {
             out.append(contentsOf: html[cursor..<openRange.lowerBound])
             let rawCode = String(html[openRange.upperBound..<closeRange.lowerBound])
-            let decodedBody = decodeBasicHTMLEntities(rawCode)
+            let decodedBody = MarkdownExportHTML.unescapeHTML(rawCode)
             let loc = fenceIdx < fenceLocations.count
                 ? fenceLocations[fenceIdx]
                 : (lineStart: blockLineStart + 1, utf16Start: blockUTF16Start)
@@ -413,12 +395,9 @@ public enum MarkdownRenderer {
         var activeFence: (char: unichar, count: Int)? = nil
 
         while pos < clampedEnd {
-            let nl = text.range(of: "\n", options: [], range: NSRange(location: pos, length: clampedEnd - pos))
-            let nextPos = (nl.location == NSNotFound) ? clampedEnd : (nl.location + 1)
-            var endNoNL = (nl.location == NSNotFound) ? clampedEnd : nl.location
-            if endNoNL > pos && text.character(at: endNoNL - 1) == 0x0D {
-                endNoNL -= 1
-            }
+            let bounds = MarkdownLineScanner.nextLineBounds(in: text, from: pos, limit: clampedEnd)
+            let endNoNL = bounds.endNoNL
+            let nextPos = bounds.nextPos
 
             let scanStart = skipContainerLinePrefixes(in: text, start: pos, end: endNoNL, allowListPrefix: activeFence == nil)
             if let fence = MarkdownSyntaxHighlighter.parseFenceLine(in: text, start: scanStart, end: endNoNL) {
@@ -450,7 +429,7 @@ public enum MarkdownRenderer {
     ) -> Int {
         var i = start
         while i < end {
-            while i < end && (text.character(at: i) == 0x20 || text.character(at: i) == 0x09) {
+            while i < end && MarkdownLineScanner.isSpaceOrTab(text.character(at: i)) {
                 i += 1
             }
             if i < end && text.character(at: i) == 0x3E {
@@ -458,26 +437,11 @@ public enum MarkdownRenderer {
                 if i < end && text.character(at: i) == 0x20 { i += 1 }
                 continue
             }
-            if allowListPrefix, i + 1 < end {
-                let c = text.character(at: i)
-                if (c == 0x2D || c == 0x2A || c == 0x2B) && (text.character(at: i + 1) == 0x20 || text.character(at: i + 1) == 0x09) {
-                    i += 2
-                    continue
-                }
-                if c >= 0x30 && c <= 0x39 {
-                    var d = i
-                    while d < end && text.character(at: d) >= 0x30 && text.character(at: d) <= 0x39 && (d - i) < 9 {
-                        d += 1
-                    }
-                    if d > i && d + 1 < end {
-                        let p = text.character(at: d)
-                        let a = text.character(at: d + 1)
-                        if (p == 0x2E || p == 0x29) && (a == 0x20 || a == 0x09) {
-                            i = d + 2
-                            continue
-                        }
-                    }
-                }
+            if allowListPrefix,
+               let marker = MarkdownLineScanner.matchListMarker(in: text, at: i, end: end, allowTabAfterMarker: true)
+            {
+                i = marker.afterMarker
+                continue
             }
             break
         }

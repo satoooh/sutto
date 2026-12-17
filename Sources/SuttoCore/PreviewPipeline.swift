@@ -193,17 +193,13 @@ public actor PreviewPipeline {
             invalidateFastPath()
         }
 
-        scheduledTask?.cancel()
-        scheduledTask = nil
-        firstUnscheduledEditNs = nil
+        cancelScheduledRender()
         renderNow(forceFullRefresh: forceFullRefresh || !hasRenderedOnce || settings != lastRenderedSettings)
     }
 
     public func deactivate() {
         active = false
-        scheduledTask?.cancel()
-        scheduledTask = nil
-        firstUnscheduledEditNs = nil
+        cancelScheduledRender()
     }
 
     public func updateSettings(_ newSettings: ExtensionSettings) {
@@ -212,9 +208,7 @@ public actor PreviewPipeline {
         settingsDirty = true
         invalidateFastPath()
         guard active, !isComposingIME, !needsSnapshotResync else { return }
-        scheduledTask?.cancel()
-        scheduledTask = nil
-        firstUnscheduledEditNs = nil
+        cancelScheduledRender()
         renderNow(forceFullRefresh: true)
     }
 
@@ -223,9 +217,7 @@ public actor PreviewPipeline {
         isComposingIME = composing
         if wasComposing && !composing && active && !needsSnapshotResync {
             if latestGeneration > renderedGeneration || settingsDirty {
-                scheduledTask?.cancel()
-                scheduledTask = nil
-                firstUnscheduledEditNs = nil
+                cancelScheduledRender()
                 renderNow(forceFullRefresh: settingsDirty)
             }
         }
@@ -239,8 +231,7 @@ public actor PreviewPipeline {
         }
         guard delta.generation == latestGeneration + 1 else {
             needsSnapshotResync = true
-            scheduledTask?.cancel()
-            scheduledTask = nil
+            cancelScheduledRender(resetLatency: false)
             invalidateFastPath()
             return false
         }
@@ -250,8 +241,7 @@ public actor PreviewPipeline {
         let oldSlice = mirror.substring(utf16Location: delta.utf16Location, utf16Length: delta.utf16Length)
         guard let oldSlice, mirror.apply(delta) else {
             needsSnapshotResync = true
-            scheduledTask?.cancel()
-            scheduledTask = nil
+            cancelScheduledRender(resetLatency: false)
             invalidateFastPath()
             return false
         }
@@ -289,15 +279,21 @@ public actor PreviewPipeline {
         return (0xD800...0xDBFF).contains(prev) && (0xDC00...0xDFFF).contains(next)
     }
 
+    private func cancelScheduledRender(resetLatency: Bool = true) {
+        scheduledTask?.cancel()
+        scheduledTask = nil
+        if resetLatency {
+            firstUnscheduledEditNs = nil
+        }
+    }
+
     private static func containsLinkRefMarkerUTF8(_ text: String) -> Bool {
-        let bytes = Array(text.utf8)
-        guard bytes.count >= 2 else { return false }
-        for i in 0..<(bytes.count - 1) {
-            let b0 = bytes[i]
-            let b1 = bytes[i + 1]
-            if (b0 == 0x5D && b1 == 0x3A) || (b0 == 0x5B && b1 == 0x5E) { // "]:" or "[^"
+        var prev: UInt8 = 0
+        for byte in text.utf8 {
+            if (prev == 0x5D && byte == 0x3A) || (prev == 0x5B && byte == 0x5E) { // "]:" or "[^"
                 return true
             }
+            prev = byte
         }
         return false
     }
@@ -448,9 +444,7 @@ public actor PreviewPipeline {
         }
         let elapsed = now &- (firstUnscheduledEditNs ?? now)
         if elapsed >= maxLatencyNs {
-            scheduledTask?.cancel()
-            scheduledTask = nil
-            firstUnscheduledEditNs = nil
+            cancelScheduledRender()
             renderNow(forceFullRefresh: settingsDirty)
             return
         }
@@ -588,27 +582,8 @@ public actor PreviewPipeline {
         var updatedBlocks = lastRenderedBlocks
         updatedBlocks[fast.blockIndex] = updatedBlock
         if fast.utf16Delta != 0 || fast.utf8Delta != 0 {
-            let startShift = fast.blockIndex + 1
-            if startShift < updatedBlocks.count {
-                for i in startShift..<updatedBlocks.count {
-                    let b = updatedBlocks[i]
-                    updatedBlocks[i] = RenderedBlock(
-                        kind: b.kind,
-                        srcByteStart: b.srcByteStart + fast.utf8Delta,
-                        srcByteEnd: b.srcByteEnd + fast.utf8Delta,
-                        lineStart: b.lineStart,
-                        lineEnd: b.lineEnd,
-                        utf16Start: b.utf16Start + fast.utf16Delta,
-                        utf16End: b.utf16End + fast.utf16Delta,
-                        contentHash: b.contentHash,
-                        hasMath: b.hasMath,
-                        hasMermaid: b.hasMermaid,
-                        hasAlert: b.hasAlert,
-                        hasMedia: b.hasMedia,
-                        hasMarkmap: b.hasMarkmap,
-                        html: b.html
-                    )
-                }
+            for i in (fast.blockIndex + 1)..<updatedBlocks.count {
+                updatedBlocks[i] = updatedBlocks[i].shifted(byteDelta: fast.utf8Delta, utf16Delta: fast.utf16Delta)
             }
         }
 
@@ -624,10 +599,16 @@ public actor PreviewPipeline {
             patch = BlockDiffPatch(hunks: [hunk])
         }
 
-        let docHasMath = updatedBlocks.contains(where: \.hasMath)
-        let docHasMermaid = updatedBlocks.contains(where: \.hasMermaid)
-        let docHasAlerts = updatedBlocks.contains(where: \.hasAlert)
-        let docHasMarkmap = updatedBlocks.contains(where: \.hasMarkmap)
+        var docHasMath = false
+        var docHasMermaid = false
+        var docHasAlerts = false
+        var docHasMarkmap = false
+        for block in updatedBlocks {
+            if block.hasMath { docHasMath = true }
+            if block.hasMermaid { docHasMermaid = true }
+            if block.hasAlert { docHasAlerts = true }
+            if block.hasMarkmap { docHasMarkmap = true }
+        }
         let renderedDoc = RenderedDocument(
             blocks: updatedBlocks,
             hasMath: docHasMath,
@@ -656,6 +637,27 @@ public actor PreviewPipeline {
             isFullRefresh: false,
             renderDurationMs: durationMs,
             usedIncrementalFastPath: true
+        )
+    }
+}
+
+private extension RenderedBlock {
+    func shifted(byteDelta: Int, utf16Delta: Int) -> RenderedBlock {
+        RenderedBlock(
+            kind: kind,
+            srcByteStart: srcByteStart + byteDelta,
+            srcByteEnd: srcByteEnd + byteDelta,
+            lineStart: lineStart,
+            lineEnd: lineEnd,
+            utf16Start: utf16Start + utf16Delta,
+            utf16End: utf16End + utf16Delta,
+            contentHash: contentHash,
+            hasMath: hasMath,
+            hasMermaid: hasMermaid,
+            hasAlert: hasAlert,
+            hasMedia: hasMedia,
+            hasMarkmap: hasMarkmap,
+            html: html
         )
     }
 }

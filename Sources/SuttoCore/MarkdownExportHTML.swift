@@ -315,30 +315,30 @@ public enum MarkdownExportHTML {
         if out.hasPrefix("<div class=\"sutto-table-wrap\">") && out.hasSuffix("</div>") {
             out = String(out.dropFirst("<div class=\"sutto-table-wrap\">".count).dropLast("</div>".count))
         }
-        if restoreImageTags && out.contains("sutto-image-placeholder") {
-            let ns = out as NSString
-            let matches = placeholderRegex.matches(in: out, range: NSRange(location: 0, length: ns.length))
-            if !matches.isEmpty {
-                var result = out
-                for m in matches.reversed() {
-                    let srcAttr = ns.substring(with: m.range(at: 1))
-                    let altAttr = ns.substring(with: m.range(at: 2))
-                    let decodedSrc = unescapeHTML(srcAttr).trimmingCharacters(in: .whitespacesAndNewlines)
-                    let lower = decodedSrc.lowercased()
-                    let isSafeSrc = lower.hasPrefix("https://")
-                        || lower.hasPrefix("http://")
-                        || (!lower.contains(":") && !decodedSrc.isEmpty)
-                    if isSafeSrc, let swiftRange = Range(m.range, in: result) {
-                        result.replaceSubrange(swiftRange, with: "<img src=\"\(srcAttr)\" alt=\"\(altAttr)\">")
-                    }
-                }
-                out = result
+        if restoreImageTags {
+            out = replacingImagePlaceholders(in: out) { srcAttr, altAttr in
+                let decodedSrc = unescapeHTML(srcAttr).trimmingCharacters(in: .whitespacesAndNewlines)
+                let lower = decodedSrc.lowercased()
+                let isSafeSrc = lower.hasPrefix("https://")
+                    || lower.hasPrefix("http://")
+                    || (!lower.contains(":") && !decodedSrc.isEmpty)
+                return isSafeSrc ? "<img src=\"\(srcAttr)\" alt=\"\(altAttr)\">" : nil
             }
         }
         return out
     }
 
     private static func inlineAuthorizedImages(in html: String, dataURIs: [String: String]) -> String {
+        replacingImagePlaceholders(in: html) { srcAttr, altAttr in
+            guard let dataURI = dataURIs[unescapeHTML(srcAttr)] else { return nil }
+            return "<img class=\"sutto-export-img\" src=\"\(dataURI)\" alt=\"\(altAttr)\">"
+        }
+    }
+
+    private static func replacingImagePlaceholders(
+        in html: String,
+        transform: (_ srcAttr: String, _ altAttr: String) -> String?
+    ) -> String {
         guard html.contains("sutto-image-placeholder") else { return html }
         let ns = html as NSString
         let matches = placeholderRegex.matches(in: html, range: NSRange(location: 0, length: ns.length))
@@ -347,15 +347,14 @@ public enum MarkdownExportHTML {
         for m in matches.reversed() {
             let srcAttr = ns.substring(with: m.range(at: 1))
             let altAttr = ns.substring(with: m.range(at: 2))
-            let rawSrc = unescapeHTML(srcAttr)
-            if let dataURI = dataURIs[rawSrc], let swiftRange = Range(m.range, in: result) {
-                result.replaceSubrange(swiftRange, with: "<img class=\"sutto-export-img\" src=\"\(dataURI)\" alt=\"\(altAttr)\">")
+            if let replacement = transform(srcAttr, altAttr), let swiftRange = Range(m.range, in: result) {
+                result.replaceSubrange(swiftRange, with: replacement)
             }
         }
         return result
     }
 
-    private static func unescapeHTML(_ value: String) -> String {
+    public static func unescapeHTML(_ value: String) -> String {
         guard value.contains("&") else { return value }
         return value
             .replacingOccurrences(of: "&quot;", with: "\"")

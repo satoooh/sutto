@@ -189,19 +189,8 @@ public enum AtomicFileWriter {
         }
         defer { close(fd) }
 
-        try data.withUnsafeBytes { rawBuffer in
-            guard let base = rawBuffer.baseAddress else { return }
-            var remaining = rawBuffer.count
-            var offset = 0
-            while remaining > 0 {
-                let written = Darwin.write(fd, base.advanced(by: offset), remaining)
-                if written < 0 {
-                    if errno == EINTR { continue }
-                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-                }
-                offset += written
-                remaining -= written
-            }
+        if let err = POSIXFileIO.writeAllEINTR(fd: fd, data: data) {
+            throw POSIXError(POSIXErrorCode(rawValue: err) ?? .EIO)
         }
 
         if fcntl(fd, F_FULLFSYNC) != 0 {

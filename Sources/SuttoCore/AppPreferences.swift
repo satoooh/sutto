@@ -87,22 +87,35 @@ public struct AppPreferences: Equatable, Sendable {
     }
 }
 
-public final class AppPreferencesStore: @unchecked Sendable {
-    public static var activeDefaults: UserDefaults {
+final class LockedUserDefaultsBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private nonisolated(unsafe) var storage: UserDefaults
+
+    init(_ initial: UserDefaults = .standard) {
+        self.storage = initial
+    }
+
+    var value: UserDefaults {
         get {
             lock.lock()
             defer { lock.unlock() }
-            return _activeDefaults
+            return storage
         }
         set {
             lock.lock()
-            _activeDefaults = newValue
+            storage = newValue
             lock.unlock()
         }
     }
+}
 
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var _activeDefaults: UserDefaults = .standard
+public final class AppPreferencesStore: @unchecked Sendable {
+    private static let activeDefaultsBox = LockedUserDefaultsBox()
+
+    public static var activeDefaults: UserDefaults {
+        get { activeDefaultsBox.value }
+        set { activeDefaultsBox.value = newValue }
+    }
 
     private let defaultsOverride: UserDefaults?
     private let keyPrefix: String

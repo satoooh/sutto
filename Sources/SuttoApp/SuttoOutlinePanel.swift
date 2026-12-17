@@ -8,8 +8,7 @@ final class SuttoOutlineOverlayView: NSView, NSTextFieldDelegate, NSTableViewDat
     var onSelectHeading: ((MarkdownHeadingItem) -> Void)?
     var onDismiss: (() -> Void)?
 
-    private let backdropButton = NSButton()
-    private let cardView = NSVisualEffectView()
+    private let cardView = NSVisualEffectView.makeSuttoHUDCard(cornerRadius: 12)
     private let searchField = NSTextField()
     private let emptyLabel = NSTextField(labelWithString: "")
     private let scrollView = NSScrollView()
@@ -34,24 +33,9 @@ final class SuttoOutlineOverlayView: NSView, NSTextFieldDelegate, NSTableViewDat
     }
 
     private func setupUI() {
-        backdropButton.title = ""
-        backdropButton.isBordered = false
-        backdropButton.isTransparent = true
-        backdropButton.setAccessibilityElement(false)
-        backdropButton.target = self
-        backdropButton.action = #selector(backdropClicked)
-        backdropButton.translatesAutoresizingMaskIntoConstraints = false
+        let backdropButton = NSButton.makeTransparentBackdrop(target: self, action: #selector(backdropClicked))
         addSubview(backdropButton)
-
-        cardView.material = .hudWindow
-        cardView.blendingMode = .withinWindow
-        cardView.state = .active
-        cardView.wantsLayer = true
-        cardView.layer?.cornerRadius = 12
-        cardView.layer?.cornerCurve = .continuous
-        cardView.layer?.borderWidth = 1
-        cardView.layer?.masksToBounds = true
-        cardView.translatesAutoresizingMaskIntoConstraints = false
+        backdropButton.pinToSuperview(self)
 
         let shadow = NSShadow()
         shadow.shadowColor = NSColor.black.withAlphaComponent(0.24)
@@ -122,11 +106,6 @@ final class SuttoOutlineOverlayView: NSView, NSTextFieldDelegate, NSTableViewDat
         cardHeightConstraint = heightConstraint
 
         NSLayoutConstraint.activate([
-            backdropButton.topAnchor.constraint(equalTo: topAnchor),
-            backdropButton.leadingAnchor.constraint(equalTo: leadingAnchor),
-            backdropButton.trailingAnchor.constraint(equalTo: trailingAnchor),
-            backdropButton.bottomAnchor.constraint(equalTo: bottomAnchor),
-
             cardView.centerXAnchor.constraint(equalTo: centerXAnchor),
             cardView.topAnchor.constraint(equalTo: topAnchor, constant: 64),
             cardView.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -20),

@@ -3,16 +3,19 @@ import Foundation
 public enum UpdateConfigurationPolicy: Sendable {
     public static let defaultFeedURL = "https://github.com/satoooh/sutto/releases/latest/download/appcast.xml"
 
+    private static func isPrintableNonEmpty(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        for scalar in raw.unicodeScalars where scalar.value <= 0x20 || scalar.value == 0x7F {
+            return nil
+        }
+        return raw
+    }
+
     /// Requires a strict HTTPS URL with a real hostname, optional valid port (1...65535),
     /// no embedded credentials, and no whitespace or control characters.
     public static func isValidFeedURL(_ raw: String?) -> Bool {
-        guard let raw, !raw.isEmpty else { return false }
-        for scalar in raw.unicodeScalars {
-            if scalar.value <= 0x20 || scalar.value == 0x7F {
-                return false
-            }
-        }
-        guard let components = URLComponents(string: raw),
+        guard let raw = isPrintableNonEmpty(raw),
+              let components = URLComponents(string: raw),
               components.scheme?.lowercased() == "https",
               components.user == nil,
               components.password == nil,
@@ -29,13 +32,10 @@ public enum UpdateConfigurationPolicy: Sendable {
 
     /// Sparkle 2 EdDSA public keys are Base64-encoded non-zero 32-byte Ed25519 keys.
     public static func isValidEdDSAPublicKey(_ raw: String?) -> Bool {
-        guard let raw, !raw.isEmpty else { return false }
-        for scalar in raw.unicodeScalars {
-            if scalar.value <= 0x20 || scalar.value == 0x7F {
-                return false
-            }
-        }
-        guard let decoded = Data(base64Encoded: raw), decoded.count == 32 else {
+        guard let raw = isPrintableNonEmpty(raw),
+              let decoded = Data(base64Encoded: raw),
+              decoded.count == 32
+        else {
             return false
         }
         return decoded.contains { $0 != 0 }

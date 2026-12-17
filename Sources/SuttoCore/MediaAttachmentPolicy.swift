@@ -247,28 +247,16 @@ public enum MediaAttachmentPolicy {
             return nil
         }
 
-        // Check explicit dropped-file allowlist first
+        // Check explicit dropped-file allowlist first; otherwise require strict containment in documentDirectory
+        let isAllowed: Bool
         if allowedDroppedURLs.contains(canonical) {
-            return ResolvedLocalMedia(
-                fileURL: canonical,
-                kind: kind,
-                mimeType: mime,
-                deviceID: st.st_dev,
-                inode: st.st_ino
-            )
+            isAllowed = true
+        } else if let docDir = documentDirectory?.resolvingSymlinksInPath().standardizedFileURL {
+            isAllowed = isStrictlyInsideDirectory(canonical, directory: docDir)
+        } else {
+            isAllowed = false
         }
-
-        // Otherwise require strict containment within canonical documentDirectory
-        guard let docDir = documentDirectory?.resolvingSymlinksInPath().standardizedFileURL else {
-            return nil
-        }
-        let docComponents = docDir.pathComponents
-        let targetComponents = canonical.pathComponents
-        guard targetComponents.count > docComponents.count,
-              Array(targetComponents.prefix(docComponents.count)) == docComponents
-        else {
-            return nil
-        }
+        guard isAllowed else { return nil }
         return ResolvedLocalMedia(
             fileURL: canonical,
             kind: kind,
@@ -292,14 +280,9 @@ public enum MediaAttachmentPolicy {
 
     public static func pinDirectory(_ directoryURL: URL) -> AuthorizedDirectoryPin? {
         let canonical = directoryURL.resolvingSymlinksInPath().standardizedFileURL
-        let fd = Darwin.open(canonical.path, O_RDONLY | O_DIRECTORY)
-        guard fd >= 0 else { return nil }
-        defer { Darwin.close(fd) }
-        var st = stat()
-        guard Darwin.fstat(fd, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFDIR
-        else { return nil }
-        return AuthorizedDirectoryPin(canonicalURL: canonical, deviceID: st.st_dev, inode: st.st_ino)
+        guard let dir = POSIXFileIO.openDirectoryPin(atPath: canonical.path) else { return nil }
+        defer { Darwin.close(dir.fd) }
+        return AuthorizedDirectoryPin(canonicalURL: canonical, deviceID: dir.stat.st_dev, inode: dir.stat.st_ino)
     }
 
     public struct ResolvedRelativeMarkdownLink: Equatable, Sendable {
@@ -317,15 +300,10 @@ public enum MediaAttachmentPolicy {
 
         /// Re-verifies that `fileURL` still resolves to the exact authorized regular file identity.
         public func verifyCurrentFileIdentity() -> Bool {
-            let fd = Darwin.open(fileURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
-            guard fd >= 0 else { return false }
-            defer { Darwin.close(fd) }
-            var st = stat()
-            guard Darwin.fstat(fd, &st) == 0,
-                  (st.st_mode & S_IFMT) == S_IFREG
-            else { return false }
+            guard let file = POSIXFileIO.openRegularFileNoFollow(atPath: fileURL.path) else { return false }
+            defer { Darwin.close(file.fd) }
             if inode != 0 {
-                return st.st_dev == deviceID && st.st_ino == inode
+                return file.stat.st_dev == deviceID && file.stat.st_ino == inode
             }
             return true
         }
@@ -377,23 +355,17 @@ public enum MediaAttachmentPolicy {
         }
 
         // Verify the authorized root directory via live descriptor + pinned identity (prevents directory-to-symlink swap)
-        let dirFD = Darwin.open(docDir.path, O_RDONLY | O_DIRECTORY)
-        guard dirFD >= 0 else { return nil }
-        defer { Darwin.close(dirFD) }
-
-        var dirStat = stat()
-        guard Darwin.fstat(dirFD, &dirStat) == 0,
-              (dirStat.st_mode & S_IFMT) == S_IFDIR
-        else { return nil }
+        guard let dir = POSIXFileIO.openDirectoryPin(atPath: docDir.path) else { return nil }
+        defer { Darwin.close(dir.fd) }
 
         if let pin = directoryPin {
-            guard dirStat.st_dev == pin.deviceID && dirStat.st_ino == pin.inode else {
+            guard dir.stat.st_dev == pin.deviceID && dir.stat.st_ino == pin.inode else {
                 return nil
             }
         }
 
         var pathBuf = [CChar](repeating: 0, count: Int(PATH_MAX))
-        guard Darwin.fcntl(dirFD, F_GETPATH, &pathBuf) == 0 else { return nil }
+        guard Darwin.fcntl(dir.fd, F_GETPATH, &pathBuf) == 0 else { return nil }
         let canonicalDirPath = pathBuf.withUnsafeBufferPointer { ptr -> String in
             let cstr = ptr.baseAddress!
             return String(cString: cstr)
@@ -403,37 +375,20 @@ public enum MediaAttachmentPolicy {
         let candidate = canonicalDir.appendingPathComponent(decodedPath)
         let canonicalTarget = candidate.resolvingSymlinksInPath().standardizedFileURL
 
-        let docComps = canonicalDir.pathComponents
-        let targetComps = canonicalTarget.pathComponents
-        guard targetComps.count > docComps.count,
-              Array(targetComps.prefix(docComps.count)) == docComps
+        guard isStrictlyInsideDirectory(canonicalTarget, directory: canonicalDir),
+              DocumentFileFormat.detect(from: canonicalTarget) == .markdown
         else {
             return nil
         }
 
-        guard DocumentFileFormat.detect(from: canonicalTarget) == .markdown else {
-            return nil
-        }
-
-        let targetFD = Darwin.open(canonicalTarget.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
-        guard targetFD >= 0 else { return nil }
-        defer { Darwin.close(targetFD) }
-
-        var targetStat = stat()
-        guard Darwin.fstat(targetFD, &targetStat) == 0,
-              (targetStat.st_mode & S_IFMT) == S_IFREG
-        else {
-            return nil
-        }
+        guard let target = POSIXFileIO.openRegularFileNoFollow(atPath: canonicalTarget.path) else { return nil }
+        defer { Darwin.close(target.fd) }
 
         // Re-verify root directory path identity after opening target (blocks concurrent directory swap)
-        let recheckFD = Darwin.open(docDir.path, O_RDONLY | O_DIRECTORY)
-        guard recheckFD >= 0 else { return nil }
-        defer { Darwin.close(recheckFD) }
-        var recheckDirStat = stat()
-        guard Darwin.fstat(recheckFD, &recheckDirStat) == 0,
-              recheckDirStat.st_dev == dirStat.st_dev,
-              recheckDirStat.st_ino == dirStat.st_ino
+        guard let recheck = POSIXFileIO.openDirectoryPin(atPath: docDir.path) else { return nil }
+        defer { Darwin.close(recheck.fd) }
+        guard recheck.stat.st_dev == dir.stat.st_dev,
+              recheck.stat.st_ino == dir.stat.st_ino
         else {
             return nil
         }
@@ -441,9 +396,15 @@ public enum MediaAttachmentPolicy {
         return ResolvedRelativeMarkdownLink(
             fileURL: canonicalTarget,
             fragment: fragmentPart,
-            deviceID: targetStat.st_dev,
-            inode: targetStat.st_ino
+            deviceID: target.stat.st_dev,
+            inode: target.stat.st_ino
         )
+    }
+
+    private static func isStrictlyInsideDirectory(_ target: URL, directory: URL) -> Bool {
+        let dirComps = directory.pathComponents
+        let targetComps = target.pathComponents
+        return targetComps.count > dirComps.count && targetComps.starts(with: dirComps)
     }
 
     private static func escapeMarkdownLabel(_ raw: String) -> String {

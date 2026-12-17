@@ -193,10 +193,191 @@ enum SuttoTheme {
         }
         return hex
     }
+
+    static func renderTintedSymbol(
+        name: String,
+        fallbackName: String? = nil,
+        pointSize: CGFloat,
+        weight: NSFont.Weight,
+        color: NSColor,
+        iconSize: CGFloat,
+        scale: CGFloat,
+        accessibilityDescription: String? = nil
+    ) -> CGImage? {
+        let baseSymbol = NSImage(systemSymbolName: name, accessibilityDescription: accessibilityDescription)
+            ?? fallbackName.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: accessibilityDescription) }
+        let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+        guard let image = baseSymbol?.withSymbolConfiguration(config) else { return nil }
+
+        let px = max(16, Int(ceil(iconSize * scale)))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: px,
+            pixelsHigh: px,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return nil
+        }
+        rep.size = NSSize(width: iconSize, height: iconSize)
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        guard let ctx = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+        NSGraphicsContext.current = ctx
+        ctx.imageInterpolation = .high
+
+        let drawRect: NSRect
+        if image.size.width > 0 && image.size.height > 0 {
+            let ratio = min(iconSize / image.size.width, iconSize / image.size.height)
+            let fitW = image.size.width * ratio
+            let fitH = image.size.height * ratio
+            drawRect = NSRect(
+                x: (iconSize - fitW) * 0.5,
+                y: (iconSize - fitH) * 0.5,
+                width: fitW,
+                height: fitH
+            )
+        } else {
+            drawRect = NSRect(origin: .zero, size: rep.size)
+        }
+        image.draw(in: drawRect)
+        color.set()
+        drawRect.fill(using: .sourceAtop)
+        return rep.cgImage
+    }
 }
 
 extension NSAppearance {
     var isDarkAppearance: Bool {
         bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+}
+
+extension CALayer {
+    static func withoutImplicitActions(_ body: () -> Void) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        body()
+        CATransaction.commit()
+    }
+}
+
+extension CABasicAnimation {
+    @MainActor
+    static func suttoEaseOut(
+        keyPath: String,
+        from fromValue: Any?,
+        to toValue: Any?,
+        duration: CFTimeInterval
+    ) -> CABasicAnimation {
+        let anim = CABasicAnimation(keyPath: keyPath)
+        anim.fromValue = fromValue
+        anim.toValue = toValue
+        anim.duration = duration
+        anim.timingFunction = SuttoTheme.easeOutTimingFunction
+        return anim
+    }
+}
+
+@MainActor
+extension NSView {
+    func pinToSuperview(_ superview: NSView) {
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            topAnchor.constraint(equalTo: superview.topAnchor),
+            leadingAnchor.constraint(equalTo: superview.leadingAnchor),
+            trailingAnchor.constraint(equalTo: superview.trailingAnchor),
+            bottomAnchor.constraint(equalTo: superview.bottomAnchor)
+        ])
+    }
+
+    func applyWritingQuietOpacity(isQuiet: Bool, isHovered: Bool, animated: Bool) {
+        let shouldDim = isQuiet && !isHovered && (window?.firstResponder !== self)
+        let dimAlpha: CGFloat = SuttoTheme.shouldIncreaseContrast ? 0.55 : 0.24
+        let target: CGFloat = shouldDim ? dimAlpha : 1.0
+        if animated && !SuttoTheme.shouldReduceMotion {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = shouldDim ? 0.42 : 0.14
+                ctx.timingFunction = SuttoTheme.easeOutTimingFunction
+                self.animator().alphaValue = target
+            }
+        } else {
+            alphaValue = target
+        }
+    }
+}
+
+@MainActor
+extension NSVisualEffectView {
+    static func makeSuttoHUDCard(cornerRadius: CGFloat) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .hudWindow
+        view.blendingMode = .withinWindow
+        view.state = .active
+        view.wantsLayer = true
+        view.layer?.cornerRadius = cornerRadius
+        view.layer?.cornerCurve = .continuous
+        view.layer?.borderWidth = 1
+        view.layer?.masksToBounds = true
+        view.translatesAutoresizingMaskIntoConstraints = false
+        return view
+    }
+}
+
+@MainActor
+extension NSButton {
+    static func makeTransparentBackdrop(target: AnyObject?, action: Selector) -> NSButton {
+        let button = NSButton()
+        button.title = ""
+        button.isBordered = false
+        button.isTransparent = true
+        button.setAccessibilityElement(false)
+        button.target = target
+        button.action = action
+        button.translatesAutoresizingMaskIntoConstraints = false
+        return button
+    }
+}
+
+@MainActor
+extension NSPopUpButton {
+    func populateFallbackEncodings(selected: FallbackTextEncoding? = nil) {
+        removeAllItems()
+        for enc in FallbackTextEncoding.allCases {
+            addItem(withTitle: enc.displayName)
+            lastItem?.representedObject = enc.rawValue
+        }
+        if let selected, let idx = FallbackTextEncoding.allCases.firstIndex(of: selected) {
+            selectItem(at: idx)
+        }
+    }
+}
+
+extension AppPreferencesStore {
+    @MainActor
+    @discardableResult
+    func update(_ mutate: (inout AppPreferences) -> Void) -> AppPreferences {
+        var prefs = load()
+        mutate(&prefs)
+        save(prefs)
+        NotificationCenter.default.post(name: AppDelegate.appPreferencesDidChangeNotification, object: nil)
+        return prefs
+    }
+}
+
+extension ExtensionSettingsStore {
+    @MainActor
+    @discardableResult
+    func update(_ mutate: (inout ExtensionSettings) -> Void) -> ExtensionSettings {
+        var settings = load()
+        mutate(&settings)
+        save(settings)
+        NotificationCenter.default.post(name: AppDelegate.extensionSettingsDidChangeNotification, object: nil)
+        return settings
     }
 }

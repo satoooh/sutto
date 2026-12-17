@@ -33,16 +33,8 @@ public struct BlockEditHunk: Sendable, Equatable, Codable {
 public struct BlockDiffPatch: Sendable, Equatable, Codable {
     public let hunks: [BlockEditHunk]
 
-    public var isNoOp: Bool {
-        hunks.isEmpty
-    }
-
     public var totalInsertedCount: Int {
         hunks.reduce(0) { $0 + $1.inserted.count }
-    }
-
-    public var totalDeletedCount: Int {
-        hunks.reduce(0) { $0 + $1.deleteCount }
     }
 
     public init(hunks: [BlockEditHunk]) {

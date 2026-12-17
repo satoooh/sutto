@@ -35,6 +35,31 @@ private final class PrintModalRunner: NSObject, @unchecked Sendable {
     }
 }
 
+@MainActor
+private func makeOffscreenHostWindow(
+    frame: NSRect,
+    alpha: CGFloat,
+    contentView: NSView,
+    orderBack: Bool = false
+) -> NSWindow {
+    let window = NSWindow(
+        contentRect: frame,
+        styleMask: [.borderless],
+        backing: .buffered,
+        defer: false
+    )
+    window.isReleasedWhenClosed = false
+    window.ignoresMouseEvents = true
+    window.collectionBehavior = [.transient, .ignoresCycle]
+    window.alphaValue = alpha
+    contentView.frame = NSRect(origin: .zero, size: frame.size)
+    window.contentView = contentView
+    if orderBack {
+        window.orderBack(nil)
+    }
+    return window
+}
+
 /// Isolated per-request offscreen WKWebView loader with full failure, termination, and timeout handling.
 @MainActor
 private final class OffscreenExportSession: NSObject, WKNavigationDelegate {
@@ -51,15 +76,7 @@ private final class OffscreenExportSession: NSObject, WKNavigationDelegate {
 
         let frame = NSRect(x: 0, y: 0, width: 612, height: 792)
         self.webView = WKWebView(frame: frame, configuration: config)
-        self.hostWindow = NSWindow(
-            contentRect: frame,
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        self.hostWindow.isReleasedWhenClosed = false
-        self.hostWindow.alphaValue = 0
-        self.hostWindow.contentView = self.webView
+        self.hostWindow = makeOffscreenHostWindow(frame: frame, alpha: 0, contentView: self.webView)
         super.init()
         self.webView.navigationDelegate = self
     }
@@ -142,19 +159,12 @@ private final class OffscreenRichExportSession {
             allowedDroppedURLs: allowedDroppedURLs,
             loadRemoteMediaEnabled: false
         )
-        self.hostWindow = NSWindow(
-            contentRect: frame,
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
+        self.hostWindow = makeOffscreenHostWindow(
+            frame: frame,
+            alpha: 0.01,
+            contentView: self.previewController.containerView,
+            orderBack: true
         )
-        self.hostWindow.isReleasedWhenClosed = false
-        self.hostWindow.ignoresMouseEvents = true
-        self.hostWindow.collectionBehavior = [.transient, .ignoresCycle]
-        self.hostWindow.alphaValue = 0.01
-        self.previewController.containerView.frame = NSRect(origin: .zero, size: frame.size)
-        self.hostWindow.contentView = self.previewController.containerView
-        self.hostWindow.orderBack(nil)
     }
 
     func renderAndWait(
@@ -232,6 +242,27 @@ final class SuttoExportController: NSObject {
     private static let maxSyncRTFBytes = 512 * 1024
     private static let maxInlineImageBytes = 8 * 1024 * 1024
     private static let maxTotalInlineImageBytes = 32 * 1024 * 1024
+
+    struct ExportSnapshot {
+        let title: String
+        let markdown: String
+        let isMarkdown: Bool
+        let fontSize: CGFloat
+        let settings: ExtensionSettings
+        let livePreviewWebView: WKWebView?
+        let livePreviewGeneration: UInt64?
+        let documentDirectory: URL?
+        let allowedDroppedURLs: Set<URL>
+        var previewPresentation: PreviewPresentation = .document
+        var documentTitle: String = "Mind Map"
+    }
+
+    private struct ResolvedMarkdownPrintTarget {
+        let webView: WKWebView
+        let hostWindow: NSWindow?
+        let keepAlive: AnyObject?
+        let cleanup: @MainActor @Sendable () async -> Void
+    }
 
     private var activeRunners: [UUID: PrintModalRunner] = [:]
 
@@ -348,23 +379,14 @@ final class SuttoExportController: NSObject {
         pasteboard.setString(semanticHTML, forType: .string)
     }
 
-    func printDocument(
-        window: NSWindow,
-        markdown: String,
-        title: String,
-        isMarkdown: Bool,
-        fontSize: CGFloat,
-        settings: ExtensionSettings,
-        livePreviewWebView: WKWebView?,
-        livePreviewGeneration: UInt64? = nil,
-        documentDirectory: URL?,
-        allowedDroppedURLs: Set<URL>,
-        previewPresentation: PreviewPresentation = .document,
-        documentTitle: String = "Mind Map"
-    ) {
+    func printDocument(window: NSWindow, snapshot: ExportSnapshot) {
         let printInfo = Self.defaultPrintInfo()
-        if !isMarkdown {
-            let printView = Self.makePlainTextPrintView(text: markdown, fontSize: fontSize, printInfo: printInfo)
+        if !snapshot.isMarkdown {
+            let printView = Self.makePlainTextPrintView(
+                text: snapshot.markdown,
+                fontSize: snapshot.fontSize,
+                printInfo: printInfo
+            )
             let op = NSPrintOperation(view: printView, printInfo: printInfo)
             op.showsPrintPanel = true
             op.showsProgressPanel = true
@@ -372,204 +394,30 @@ final class SuttoExportController: NSObject {
             return
         }
 
-        let rendered = MarkdownRenderer.render(markdown, settings: settings)
-        let needsRichExtensions = (settings.texMathEnabled && rendered.hasMath)
-            || (settings.mermaidEnabled && rendered.hasMermaid)
-            || (settings.markmapEnabled && rendered.hasMarkmap)
-            || previewPresentation == .mindmap
-        let mindMapTreeJSON: String? = previewPresentation == .mindmap
-            ? MarkmapParser.encodeJSON(MarkmapParser.parse(markdown, fallbackTitle: documentTitle))
-            : nil
-
-        if let wv = livePreviewWebView {
-            if !needsRichExtensions {
-                let op = wv.printOperation(with: printInfo)
-                op.showsPrintPanel = true
-                op.showsProgressPanel = true
-                runModalPrintOperation(op, in: window, keepAlive: nil) { _ in }
-                return
-            }
-            Task { @MainActor [weak self, weak window, weak wv] in
-                guard let self, let window else { return }
-                if let wv,
-                   await Self.waitForExtensionsIdle(
-                       in: wv,
-                       expectedGeneration: livePreviewGeneration,
-                       deadline: Date().addingTimeInterval(4.0)
-                   )
-                {
-                    await MarkdownPreviewController.prepareForPrint(in: wv)
-                    if previewPresentation == .mindmap,
-                       let bounds = await MarkdownPreviewController.getMindMapBounds(in: wv),
-                       bounds.width > bounds.height * 1.15
-                    {
-                        printInfo.orientation = .landscape
-                    }
-                    let op = wv.printOperation(with: printInfo)
-                    op.showsPrintPanel = true
-                    op.showsProgressPanel = true
-                    self.runModalPrintOperation(op, in: window, keepAlive: nil) { _ in
-                        Task { @MainActor in
-                            await MarkdownPreviewController.restoreAfterPrint(in: wv)
-                        }
-                    }
-                    return
-                }
-                self.printDocumentOffscreen(
-                    window: window,
-                    rendered: rendered,
-                    title: title,
-                    settings: settings,
-                    needsRichExtensions: needsRichExtensions,
-                    printInfo: printInfo,
-                    documentDirectory: documentDirectory,
-                    allowedDroppedURLs: allowedDroppedURLs,
-                    previewPresentation: previewPresentation,
-                    mindMapTreeJSON: mindMapTreeJSON
-                )
-            }
-            return
-        }
-
-        printDocumentOffscreen(
-            window: window,
-            rendered: rendered,
-            title: title,
-            settings: settings,
-            needsRichExtensions: needsRichExtensions,
-            printInfo: printInfo,
-            documentDirectory: documentDirectory,
-            allowedDroppedURLs: allowedDroppedURLs,
-            previewPresentation: previewPresentation,
-            mindMapTreeJSON: mindMapTreeJSON
-        )
-    }
-
-    private func printDocumentOffscreen(
-        window: NSWindow,
-        rendered: RenderedDocument,
-        title: String,
-        settings: ExtensionSettings,
-        needsRichExtensions: Bool,
-        printInfo: NSPrintInfo,
-        documentDirectory: URL?,
-        allowedDroppedURLs: Set<URL>,
-        previewPresentation: PreviewPresentation = .document,
-        mindMapTreeJSON: String? = nil
-    ) {
-        if needsRichExtensions && MarkdownPreviewController.hasBundledExtensionsDirectory() {
-            Task { @MainActor [weak self, weak window] in
-                guard let self, let window else { return }
-                let session = OffscreenRichExportSession(
-                    documentDirectory: documentDirectory,
-                    allowedDroppedURLs: allowedDroppedURLs
-                )
-                if let wv = await session.renderAndWait(
-                    rendered: rendered,
-                    settings: settings,
-                    presentation: previewPresentation,
-                    mindMapTreeJSON: mindMapTreeJSON
-                ) {
-                    await MarkdownPreviewController.prepareForPrint(in: wv)
-                    if previewPresentation == .mindmap,
-                       let bounds = await MarkdownPreviewController.getMindMapBounds(in: wv),
-                       bounds.width > bounds.height * 1.15
-                    {
-                        printInfo.orientation = .landscape
-                    }
-                    let op = wv.printOperation(with: printInfo)
-                    op.showsPrintPanel = true
-                    op.showsProgressPanel = true
-                    self.runModalPrintOperation(op, in: window, keepAlive: session) { _ in
-                        session.teardown()
-                    }
-                    return
-                }
-                session.teardown()
-                // Clean fallback to source-only standalone HTML if rich extension rendering timed out
-                let fallbackHTML = self.buildOfflineStandaloneHTML(
-                    title: title,
-                    rendered: rendered,
-                    documentDirectory: documentDirectory,
-                    allowedDroppedURLs: allowedDroppedURLs
-                )
-                let fallbackSession = OffscreenExportSession()
-                guard await fallbackSession.load(html: fallbackHTML) else {
-                    fallbackSession.teardown()
-                    self.presentExportError(message: L10n.tr("alert.exportFailed.title", fallback: "Could not prepare document for printing."))
-                    return
-                }
-                let op = fallbackSession.webView.printOperation(with: printInfo)
-                op.showsPrintPanel = true
-                op.showsProgressPanel = true
-                self.runModalPrintOperation(op, in: window, keepAlive: fallbackSession) { _ in
-                    fallbackSession.teardown()
-                }
-            }
-            return
-        }
-
-        let html = buildOfflineStandaloneHTML(
-            title: title,
-            rendered: rendered,
-            documentDirectory: documentDirectory,
-            allowedDroppedURLs: allowedDroppedURLs
-        )
         Task { @MainActor [weak self, weak window] in
-            guard let self, let window else { return }
-            let session = OffscreenExportSession()
-            let loaded = await session.load(html: html)
-            guard loaded else {
-                session.teardown()
+            guard let self else { return }
+            let context = self.makeMarkdownExportContext(snapshot: snapshot)
+            guard let target = await self.resolveFirstAvailableMarkdownTarget(
+                context: context,
+                printInfo: printInfo,
+                requireHostWindow: false
+            ) else {
                 self.presentExportError(message: L10n.tr("alert.exportFailed.title", fallback: "Could not prepare document for printing."))
                 return
             }
-            let op = session.webView.printOperation(with: printInfo)
+            guard let window else {
+                await target.cleanup()
+                return
+            }
+            let op = target.webView.printOperation(with: printInfo)
             op.showsPrintPanel = true
             op.showsProgressPanel = true
-            self.runModalPrintOperation(op, in: window, keepAlive: session) { _ in
-                session.teardown()
+            let cleanup = target.cleanup
+            self.runModalPrintOperation(op, in: window, keepAlive: target.keepAlive) { _ in
+                Task { @MainActor in
+                    await cleanup()
+                }
             }
-        }
-    }
-
-    struct ExportSnapshot {
-        let title: String
-        let markdown: String
-        let isMarkdown: Bool
-        let fontSize: CGFloat
-        let settings: ExtensionSettings
-        let livePreviewWebView: WKWebView?
-        let livePreviewGeneration: UInt64?
-        let documentDirectory: URL?
-        let allowedDroppedURLs: Set<URL>
-        let previewPresentation: PreviewPresentation
-        let documentTitle: String
-
-        init(
-            title: String,
-            markdown: String,
-            isMarkdown: Bool,
-            fontSize: CGFloat,
-            settings: ExtensionSettings,
-            livePreviewWebView: WKWebView?,
-            livePreviewGeneration: UInt64?,
-            documentDirectory: URL?,
-            allowedDroppedURLs: Set<URL>,
-            previewPresentation: PreviewPresentation = .document,
-            documentTitle: String = "Mind Map"
-        ) {
-            self.title = title
-            self.markdown = markdown
-            self.isMarkdown = isMarkdown
-            self.fontSize = fontSize
-            self.settings = settings
-            self.livePreviewWebView = livePreviewWebView
-            self.livePreviewGeneration = livePreviewGeneration
-            self.documentDirectory = documentDirectory
-            self.allowedDroppedURLs = allowedDroppedURLs
-            self.previewPresentation = previewPresentation
-            self.documentTitle = documentTitle
         }
     }
 
@@ -609,25 +457,23 @@ final class SuttoExportController: NSObject {
     }
 
     /// Generates genuine multi-page `@media print` paginated PDF bytes.
+    /// Retries eligible Markdown tiers (`live -> richOffscreen -> standaloneHTML`) on either preparation
+    /// or printing failure so a transient WebKit print failure still produces a valid PDF.
     func generatePDFData(snapshot: ExportSnapshot) async -> Data? {
-        let printInfo = Self.defaultPrintInfo()
+        let basePrintInfo = Self.defaultPrintInfo()
 
         if !snapshot.isMarkdown {
+            let tempPDF = FileManager.default.temporaryDirectory
+                .appendingPathComponent("sutto-pdf-\(UUID().uuidString).pdf")
+            defer { try? FileManager.default.removeItem(at: tempPDF) }
+            guard let saveInfo = Self.configurePDFSavePrintInfo(basePrintInfo, to: tempPDF) else {
+                return nil
+            }
             let printView = Self.makePlainTextPrintView(
                 text: snapshot.markdown,
                 fontSize: snapshot.fontSize,
-                printInfo: printInfo
+                printInfo: basePrintInfo
             )
-            let tempPDF = FileManager.default.temporaryDirectory
-                .appendingPathComponent("sutto-plain-pdf-\(UUID().uuidString).pdf")
-            defer { try? FileManager.default.removeItem(at: tempPDF) }
-
-            guard let saveInfo = printInfo.copy() as? NSPrintInfo else { return nil }
-            saveInfo.jobDisposition = .save
-            saveInfo.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = tempPDF
-            saveInfo.horizontalPagination = .fit
-            saveInfo.verticalPagination = .automatic
-
             let op = NSPrintOperation(view: printView, printInfo: saveInfo)
             op.showsPrintPanel = false
             op.showsProgressPanel = false
@@ -638,6 +484,58 @@ final class SuttoExportController: NSObject {
             return data
         }
 
+        let context = makeMarkdownExportContext(snapshot: snapshot)
+        for tier in MarkdownExportTier.allCases {
+            let tempPDF = FileManager.default.temporaryDirectory
+                .appendingPathComponent("sutto-pdf-\(UUID().uuidString).pdf")
+            defer { try? FileManager.default.removeItem(at: tempPDF) }
+            guard let saveInfo = Self.configurePDFSavePrintInfo(basePrintInfo, to: tempPDF),
+                  let target = await prepareMarkdownTarget(
+                      tier: tier,
+                      context: context,
+                      printInfo: saveInfo,
+                      requireHostWindow: true
+                  )
+            else {
+                continue
+            }
+            guard let hostWindow = target.hostWindow else {
+                await target.cleanup()
+                continue
+            }
+
+            let op = target.webView.printOperation(with: saveInfo)
+            op.showsPrintPanel = false
+            op.showsProgressPanel = false
+
+            let succeeded: Bool = await withCheckedContinuation { cont in
+                self.runModalPrintOperation(op, in: hostWindow, keepAlive: target.keepAlive) { ok in
+                    cont.resume(returning: ok)
+                }
+            }
+            await target.cleanup()
+
+            if succeeded, let data = try? Data(contentsOf: tempPDF), !data.isEmpty {
+                return data
+            }
+        }
+        return nil
+    }
+
+    private enum MarkdownExportTier: CaseIterable {
+        case live
+        case richOffscreen
+        case standaloneHTML
+    }
+
+    private struct MarkdownExportContext {
+        let snapshot: ExportSnapshot
+        let rendered: RenderedDocument
+        let needsRichExtensions: Bool
+        let mindMapTreeJSON: String?
+    }
+
+    private func makeMarkdownExportContext(snapshot: ExportSnapshot) -> MarkdownExportContext {
         let rendered = MarkdownRenderer.render(snapshot.markdown, settings: snapshot.settings)
         let needsRichExtensions = (snapshot.settings.texMathEnabled && rendered.hasMath)
             || (snapshot.settings.mermaidEnabled && rendered.hasMermaid)
@@ -646,120 +544,161 @@ final class SuttoExportController: NSObject {
         let mindMapTreeJSON: String? = snapshot.previewPresentation == .mindmap
             ? MarkmapParser.encodeJSON(MarkmapParser.parse(snapshot.markdown, fallbackTitle: snapshot.documentTitle))
             : nil
+        return MarkdownExportContext(
+            snapshot: snapshot,
+            rendered: rendered,
+            needsRichExtensions: needsRichExtensions,
+            mindMapTreeJSON: mindMapTreeJSON
+        )
+    }
 
-        if let liveWV = snapshot.livePreviewWebView, let liveWin = liveWV.window {
-            let ready: Bool
-            if needsRichExtensions {
-                ready = await Self.waitForExtensionsIdle(
+    private func resolveFirstAvailableMarkdownTarget(
+        context: MarkdownExportContext,
+        printInfo: NSPrintInfo,
+        requireHostWindow: Bool
+    ) async -> ResolvedMarkdownPrintTarget? {
+        for tier in MarkdownExportTier.allCases {
+            if let target = await prepareMarkdownTarget(
+                tier: tier,
+                context: context,
+                printInfo: printInfo,
+                requireHostWindow: requireHostWindow
+            ) {
+                return target
+            }
+        }
+        return nil
+    }
+
+    private func prepareMarkdownTarget(
+        tier: MarkdownExportTier,
+        context: MarkdownExportContext,
+        printInfo: NSPrintInfo,
+        requireHostWindow: Bool
+    ) async -> ResolvedMarkdownPrintTarget? {
+        let snapshot = context.snapshot
+        switch tier {
+        case .live:
+            guard let liveWV = snapshot.livePreviewWebView,
+                  liveWV.superview != nil,
+                  liveWV.navigationDelegate != nil,
+                  (!requireHostWindow || liveWV.window != nil)
+            else {
+                return nil
+            }
+            let liveReady: Bool = if context.needsRichExtensions {
+                await Self.waitForExtensionsIdle(
                     in: liveWV,
                     expectedGeneration: snapshot.livePreviewGeneration,
                     deadline: Date().addingTimeInterval(4.0)
                 )
             } else {
-                ready = true
+                true
             }
-            if ready, let pdf = await printWebViewToPaginatedPDF(
+            guard liveReady,
+                  liveWV.superview != nil,
+                  liveWV.navigationDelegate != nil,
+                  (!requireHostWindow || liveWV.window != nil)
+            else {
+                return nil
+            }
+            if context.needsRichExtensions {
+                await MarkdownPreviewController.prepareForPrint(in: liveWV)
+            }
+            guard liveWV.superview != nil,
+                  liveWV.navigationDelegate != nil,
+                  (!requireHostWindow || liveWV.window != nil)
+            else {
+                if context.needsRichExtensions {
+                    await MarkdownPreviewController.restoreAfterPrint(in: liveWV)
+                }
+                return nil
+            }
+            if snapshot.previewPresentation == .mindmap {
+                await Self.applyMindMapLandscapeIfNeeded(in: liveWV, printInfo: printInfo)
+            }
+            let hostWindow = liveWV.window
+            if requireHostWindow && hostWindow == nil {
+                if context.needsRichExtensions {
+                    await MarkdownPreviewController.restoreAfterPrint(in: liveWV)
+                }
+                return nil
+            }
+            return ResolvedMarkdownPrintTarget(
                 webView: liveWV,
-                hostWindow: liveWin,
-                printInfo: printInfo,
-                preparePrint: needsRichExtensions,
-                isMindMap: snapshot.previewPresentation == .mindmap
-            ) {
-                return pdf
+                hostWindow: hostWindow,
+                keepAlive: nil,
+                cleanup: {
+                    if context.needsRichExtensions {
+                        await MarkdownPreviewController.restoreAfterPrint(in: liveWV)
+                    }
+                }
+            )
+
+        case .richOffscreen:
+            guard context.needsRichExtensions && MarkdownPreviewController.hasBundledExtensionsDirectory() else {
+                return nil
             }
-        }
-        if needsRichExtensions && MarkdownPreviewController.hasBundledExtensionsDirectory() {
             let richSession = OffscreenRichExportSession(
                 documentDirectory: snapshot.documentDirectory,
                 allowedDroppedURLs: snapshot.allowedDroppedURLs
             )
-            let richWV = await richSession.renderAndWait(
-                rendered: rendered,
+            guard let richWV = await richSession.renderAndWait(
+                rendered: context.rendered,
                 settings: snapshot.settings,
                 presentation: snapshot.previewPresentation,
-                mindMapTreeJSON: mindMapTreeJSON
-            )
-            if let wv = richWV,
-               let pdf = await printWebViewToPaginatedPDF(
-                   webView: wv,
-                   hostWindow: richSession.hostWindow,
-                   printInfo: printInfo,
-                   preparePrint: true,
-                   isMindMap: snapshot.previewPresentation == .mindmap
-               )
-            {
+                mindMapTreeJSON: context.mindMapTreeJSON
+            ) else {
                 richSession.teardown()
-                return pdf
+                return nil
             }
-            richSession.teardown()
-            // Clean fallback to standalone source HTML below if rich rendering timed out
-        }
+            await MarkdownPreviewController.prepareForPrint(in: richWV)
+            if snapshot.previewPresentation == .mindmap {
+                await Self.applyMindMapLandscapeIfNeeded(in: richWV, printInfo: printInfo)
+            }
+            return ResolvedMarkdownPrintTarget(
+                webView: richWV,
+                hostWindow: richSession.hostWindow,
+                keepAlive: richSession,
+                cleanup: { richSession.teardown() }
+            )
 
-        let html = buildOfflineStandaloneHTML(
-            title: snapshot.title,
-            rendered: rendered,
-            documentDirectory: snapshot.documentDirectory,
-            allowedDroppedURLs: snapshot.allowedDroppedURLs
-        )
-        let session = OffscreenExportSession()
-        defer { session.teardown() }
-        let loaded = await session.load(html: html)
-        guard loaded else { return nil }
-        return await printWebViewToPaginatedPDF(
-            webView: session.webView,
-            hostWindow: session.hostWindow,
-            printInfo: printInfo,
-            preparePrint: false,
-            isMindMap: false
-        )
+        case .standaloneHTML:
+            let html = buildOfflineStandaloneHTML(
+                title: snapshot.title,
+                rendered: context.rendered,
+                documentDirectory: snapshot.documentDirectory,
+                allowedDroppedURLs: snapshot.allowedDroppedURLs
+            )
+            let session = OffscreenExportSession()
+            guard await session.load(html: html) else {
+                session.teardown()
+                return nil
+            }
+            return ResolvedMarkdownPrintTarget(
+                webView: session.webView,
+                hostWindow: session.hostWindow,
+                keepAlive: session,
+                cleanup: { session.teardown() }
+            )
+        }
     }
 
-    private func printWebViewToPaginatedPDF(
-        webView: WKWebView,
-        hostWindow: NSWindow,
-        printInfo baseInfo: NSPrintInfo,
-        preparePrint: Bool = false,
-        isMindMap: Bool = false
-    ) async -> Data? {
-        let tempDir = FileManager.default.temporaryDirectory
-        let tempPDF = tempDir.appendingPathComponent("sutto-pdf-\(UUID().uuidString).pdf")
-        defer { try? FileManager.default.removeItem(at: tempPDF) }
-
-        guard let saveInfo = baseInfo.copy() as? NSPrintInfo else { return nil }
-        saveInfo.jobDisposition = .save
-        saveInfo.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = tempPDF
-        saveInfo.horizontalPagination = .fit
-        saveInfo.verticalPagination = .automatic
-
-        if preparePrint {
-            await MarkdownPreviewController.prepareForPrint(in: webView)
-        }
-        if isMindMap,
-           let bounds = await MarkdownPreviewController.getMindMapBounds(in: webView),
+    private static func applyMindMapLandscapeIfNeeded(in webView: WKWebView, printInfo: NSPrintInfo) async {
+        if let bounds = await MarkdownPreviewController.getMindMapBounds(in: webView),
            bounds.width > bounds.height * 1.15
         {
-            saveInfo.orientation = .landscape
+            printInfo.orientation = .landscape
         }
+    }
 
-        let op = webView.printOperation(with: saveInfo)
-        op.showsPrintPanel = false
-        op.showsProgressPanel = false
-
-        let succeeded: Bool = await withCheckedContinuation { cont in
-            self.runModalPrintOperation(op, in: hostWindow, keepAlive: nil) { ok in
-                cont.resume(returning: ok)
-            }
-        }
-        if preparePrint {
-            await MarkdownPreviewController.restoreAfterPrint(in: webView)
-        }
-        guard succeeded,
-              let data = try? Data(contentsOf: tempPDF),
-              !data.isEmpty
-        else {
-            return nil
-        }
-        return data
+    private static func configurePDFSavePrintInfo(_ baseInfo: NSPrintInfo, to destinationURL: URL) -> NSPrintInfo? {
+        guard let saveInfo = baseInfo.copy() as? NSPrintInfo else { return nil }
+        saveInfo.jobDisposition = .save
+        saveInfo.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = destinationURL
+        saveInfo.horizontalPagination = .fit
+        saveInfo.verticalPagination = .automatic
+        return saveInfo
     }
 
     private func runModalPrintOperation(
@@ -817,12 +756,7 @@ final class SuttoExportController: NSObject {
                 guard let endQuote = html[valStart...].firstIndex(of: "\"") else { break }
                 let rawAttr = String(html[valStart..<endQuote])
                 searchStart = html.index(after: endQuote)
-                let rawSrc = rawAttr
-                    .replacingOccurrences(of: "&quot;", with: "\"")
-                    .replacingOccurrences(of: "&#39;", with: "'")
-                    .replacingOccurrences(of: "&lt;", with: "<")
-                    .replacingOccurrences(of: "&gt;", with: ">")
-                    .replacingOccurrences(of: "&amp;", with: "&")
+                let rawSrc = MarkdownExportHTML.unescapeHTML(rawAttr)
                 if rawSrc.isEmpty || result[rawSrc] != nil { continue }
 
                 guard let resolved = MediaAttachmentPolicy.resolveAuthorizedLocalMedia(

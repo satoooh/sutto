@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import SuttoCore
 
 enum CLIInstallStatus: Equatable {
     case installed(path: String)
@@ -21,14 +22,6 @@ enum CLIInstaller {
         (NSHomeDirectory() as NSString).appendingPathComponent(".local/bin/sutto")
     ]
 
-    static func stdinStagingDirectoryURL() -> URL {
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches", isDirectory: true)
-        return base
-            .appendingPathComponent("io.github.satoooh.Sutto", isDirectory: true)
-            .appendingPathComponent("cli-stdin", isDirectory: true)
-    }
-
     static func currentStatus() -> CLIInstallStatus {
         for path in statusCheckPaths {
             if isOwnedSuttoLauncher(atPath: path) || isBundledHomebrewSuttoSymlink(atPath: path) {
@@ -49,31 +42,25 @@ enum CLIInstaller {
             URL(fileURLWithPath: "/Applications/Sutto.app/Contents/Resources/sutto-cli").resolvingSymlinksInPath().standardizedFileURL
         ]
         guard allowedTargets.contains(resolved) else { return false }
-        var st = stat()
-        guard Darwin.lstat(resolved.path, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG,
-              (st.st_mode & 0o111) != 0,
-              st.st_size > 0,
-              st.st_size <= 65536,
-              let content = try? String(contentsOfFile: resolved.path, encoding: .utf8)
-        else { return false }
-        return content.contains("SUTTO_CLI_LAUNCHER")
+        return isValidLauncherFile(atPath: resolved.path, requireCurrentUserOwner: false)
     }
 
     /// Returns true ONLY when `path` is a regular non-symlink executable owned by the current user
     /// and contains the `SUTTO_CLI_LAUNCHER` marker.
     static func isOwnedSuttoLauncher(atPath path: String) -> Bool {
+        isValidLauncherFile(atPath: path, requireCurrentUserOwner: true)
+    }
+
+    private static func isValidLauncherFile(atPath path: String, requireCurrentUserOwner: Bool) -> Bool {
         var st = stat()
         guard Darwin.lstat(path, &st) == 0,
               (st.st_mode & S_IFMT) == S_IFREG,
-              st.st_uid == Darwin.getuid(),
+              (!requireCurrentUserOwner || st.st_uid == Darwin.getuid()),
               (st.st_mode & 0o111) != 0,
               st.st_size > 0,
-              st.st_size <= 65536
+              st.st_size <= 65536,
+              let content = try? String(contentsOfFile: path, encoding: .utf8)
         else {
-            return false
-        }
-        guard let content = try? String(contentsOfFile: path, encoding: .utf8) else {
             return false
         }
         return content.contains("SUTTO_CLI_LAUNCHER")
@@ -81,7 +68,7 @@ enum CLIInstaller {
 
     static func install() throws -> String {
         let appPath = resolveAppBundlePath()
-        let script = buildLauncherScript(appPath: appPath)
+        let script = try buildLauncherScript(appPath: appPath)
         let fm = FileManager.default
 
         var lastError: Error?
@@ -110,24 +97,11 @@ enum CLIInstaller {
                 guard fd >= 0 else {
                     throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
                 }
-                let scriptBytes = Array(script.utf8)
-                var written = 0
-                let writeOK = scriptBytes.withUnsafeBytes { rawBuf -> Bool in
-                    guard let base = rawBuf.baseAddress else { return false }
-                    while written < scriptBytes.count {
-                        let n = Darwin.write(fd, base.advanced(by: written), scriptBytes.count - written)
-                        if n < 0 {
-                            if errno == EINTR { continue }
-                            return false
-                        }
-                        written += n
-                    }
-                    return true
-                }
-                let chmodOK = (Darwin.fchmod(fd, 0o755) == 0)
+                let writeErr = POSIXFileIO.writeAllEINTR(fd: fd, data: Data(script.utf8))
+                let chmodErr: Int32? = (writeErr == nil && Darwin.fchmod(fd, 0o755) != 0) ? errno : nil
                 Darwin.close(fd)
-                guard writeOK && chmodOK else {
-                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                if let err = writeErr ?? chmodErr {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
                 }
 
                 if exists {
@@ -284,96 +258,24 @@ enum CLIInstaller {
         return "/Applications/Sutto.app"
     }
 
-    static func buildLauncherScript(appPath: String) -> String {
+    private static let bundledAppPathPlaceholder = #"APP_PATH="$(resolve_app_path)""#
+
+    static func buildLauncherScript(appPath: String) throws -> String {
         let escapedApp = appPath.replacingOccurrences(of: "'", with: "'\\''")
-        return """
-        #!/bin/sh
-        # SUTTO_CLI_LAUNCHER
-        set -eu
-        APP_PATH='\(escapedApp)'
-        if [ ! -d "$APP_PATH" ]; then
-          APP_PATH="/Applications/Sutto.app"
-        fi
-        if [ ! -d "$APP_PATH" ]; then
-          echo "sutto: Sutto.app not found at $APP_PATH" >&2
-          exit 1
-        fi
+        let pinnedAppPath = "APP_PATH='\(escapedApp)'"
 
-        case "${1:-}" in
-          -h|--help)
-            echo "Usage: sutto [file ...] | command | sutto"
-            echo "  sutto              Open a blank window"
-            echo "  sutto README.md    Open a file in Sutto"
-            echo "  cat file | sutto   Open piped UTF-8 text in a new window (up to 10 MiB)"
-            echo "  sutto -            Read UTF-8 text from stdin explicitly"
-            exit 0
-            ;;
-          -v|--version)
-            /usr/bin/defaults read "$APP_PATH/Contents/Info.plist" CFBundleShortVersionString 2>/dev/null || echo "Sutto"
-            exit 0
-            ;;
-        esac
-
-        IS_STDIN=0
-        if [ "$#" -eq 0 ] && [ ! -t 0 ] && { [ -p /dev/stdin ] || [ -f /dev/stdin ]; }; then
-          IS_STDIN=1
-        elif [ "$#" -eq 1 ] && [ "${1:-}" = "-" ]; then
-          IS_STDIN=1
-        fi
-
-        if [ "$IS_STDIN" -eq 1 ]; then
-          umask 077
-          CACHE_ROOT="$HOME/Library/Caches"
-          APP_CACHE="$CACHE_ROOT/io.github.satoooh.Sutto"
-          STAGE_DIR="$APP_CACHE/cli-stdin"
-          if [ -L "$CACHE_ROOT" ] || [ -L "$APP_CACHE" ] || [ -L "$STAGE_DIR" ]; then
-            echo "sutto: refusing to use symlinked staging directory" >&2
-            exit 1
-          fi
-          /bin/mkdir -p "$STAGE_DIR"
-          if [ -L "$APP_CACHE" ] || [ -L "$STAGE_DIR" ] || [ ! -d "$STAGE_DIR" ]; then
-            echo "sutto: invalid staging directory" >&2
-            exit 1
-          fi
-          /bin/chmod 700 "$STAGE_DIR"
-          TMP_FILE="$(/usr/bin/mktemp "$STAGE_DIR/stdin-$$-XXXXXXXX")"
-          trap '/bin/rm -f "$TMP_FILE"' INT TERM HUP
-          /bin/chmod 600 "$TMP_FILE"
-          if ! /usr/bin/head -c 10485761 > "$TMP_FILE"; then
-            /bin/rm -f "$TMP_FILE"
-            exit 1
-          fi
-          BYTE_COUNT="$(/usr/bin/wc -c < "$TMP_FILE" | /usr/bin/tr -d '[:space:]')"
-          if [ "$BYTE_COUNT" -gt 10485760 ]; then
-            /bin/rm -f "$TMP_FILE"
-            echo "sutto: piped input exceeds 10 MiB limit" >&2
-            exit 1
-          fi
-          trap - INT TERM HUP
-          if ! /usr/bin/open -a "$APP_PATH" -- "$TMP_FILE"; then
-            /bin/rm -f "$TMP_FILE"
-            exit 1
-          fi
-          exit 0
-        fi
-
-        if [ "$#" -eq 0 ]; then
-          exec /usr/bin/open -a "$APP_PATH"
-        fi
-
-        for arg in "$@"; do
-          case "$arg" in
-            -*)
-              set -- "$@" "./$arg"
-              ;;
-            *)
-              set -- "$@" "$arg"
-              ;;
-          esac
-          shift
-        done
-
-        exec /usr/bin/open -a "$APP_PATH" -- "$@"
-        """
+        guard let templateURL = Bundle.main.url(forResource: "sutto-cli", withExtension: nil),
+              let template = try? String(contentsOf: templateURL, encoding: .utf8),
+              template.contains(bundledAppPathPlaceholder)
+        else {
+            throw NSError(
+                domain: NSCocoaErrorDomain,
+                code: NSFileReadNoSuchFileError,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "Bundled sutto-cli launcher template is missing or invalid in Sutto.app."
+                ]
+            )
+        }
+        return template.replacingOccurrences(of: bundledAppPathPlaceholder, with: pinnedAppPath)
     }
 }
