@@ -55,27 +55,27 @@ One window holds one file. The titlebar shows only the file name and a compact i
 
 ## Performance
 
-Measured on Apple M5 Max (`arm64`), 120 Hz display, local SSD, Release build — all rows measured together on **`v1.9.0`**.
+Measured on Apple M5 Max (`arm64`), 120 Hz display, local SSD, Release build — all rows measured together on **`v1.9.2`**.
 
 | Metric | Target | Measured |
 | --- | ---: | ---: |
-| Repeated process launch to cursor (30 runs, spawn-to-ready incl. `dyld`, p95) | <= 300 ms | **282.15 ms** (p50 209.04 ms) |
-| Edit and layout commit, 100 KiB Japanese doc, Editor (p95) | <= 8.33 ms | **3.22 ms** (p50 2.14 ms) |
-| Edit and layout commit, 100 KiB Japanese doc, Split (p95) | <= 8.33 ms | **3.98 ms** (p50 2.30 ms) |
-| Editor-only memory (10 s settled, no WebView) | <= 50 MiB | **27.88 MiB** |
-| 100 KiB C Markdown full render and source map (p95) | <= 5 ms | **0.96 ms** (p50 0.88 ms) |
-| 100 KiB incremental single-line paragraph fast path (docs without `]:` / `[^`, p95) | — | **0.015 ms** (15.0 µs, 61.3× vs render, 65.1× vs render + diff) |
-| First preview from switch (100 KiB doc, p95) | <= 500 ms | **290.95 ms** (p50 219.39 ms) |
-| Split live update after edit (100 KiB doc, p95) | <= 100 ms | **32.93 ms** (p50 9.79 ms) |
+| Repeated process launch to cursor (30 runs, spawn-to-ready incl. `dyld`, p95) | <= 300 ms | **241.12 ms** (p50 197.23 ms) |
+| Edit and layout commit, 100 KiB Japanese doc, Editor (p95) | <= 8.33 ms | **1.93 ms** (p50 1.50 ms) |
+| Edit and layout commit, 100 KiB Japanese doc, Split (p95) | <= 8.33 ms | **2.64 ms** (p50 2.07 ms) |
+| Editor-only memory (10 s settled, no WebView) | <= 50 MiB | **32.17 MiB** |
+| 100 KiB C Markdown full render and source map (p95) | <= 5 ms | **0.96 ms** (p50 0.90 ms) |
+| 100 KiB incremental single-line paragraph fast path (docs without `]:` / `[^`, p95) | — | **0.015 ms** (15.2 µs, 61.4× vs render, 65.0× vs render + diff) |
+| First preview from switch (100 KiB doc, p95) | <= 500 ms | **228.76 ms** (p50 216.69 ms) |
+| Split live update after edit (100 KiB doc, p95) | <= 100 ms | **30.26 ms** (p50 9.23 ms) |
 | Incremental DOM patch (single block, p95) | <= 3 ms | **1.00 ms** (p50 0.00 ms) |
-| Split memory (app + 3 WebKit helpers) | <= 150 MiB | **143.01 MiB** |
-| Idle CPU after split render (60 s window) | < 0.50% | **0.30%** |
-| Distribution archive (`Sutto-1.9.1-arm64.zip`, with Sparkle 2 + Quick Look) | <= 20 MiB | **5.20 MiB** |
+| Split memory (app + 3 WebKit helpers) | <= 150 MiB | **147.77 MiB** |
+| Idle CPU after split render (60 s window) | < 0.50% | **0.35%** |
+| Distribution archive (`Sutto-1.9.2-arm64.zip`, with Sparkle 2 + Quick Look) | <= 20 MiB | **5.20 MiB** |
 
 Run the full acceptance suite locally:
 
 ```sh
-bash scripts/build-app.sh 1.9.1
+bash scripts/build-app.sh 1.9.2
 bash scripts/bench-v10.sh 60
 ```
 
@@ -104,7 +104,7 @@ See [docs/RELEASING.md](docs/RELEASING.md) for Developer ID signing, Apple Notar
 Requires an Apple Silicon Mac (`arm64`), macOS 14.0+, and Xcode / Swift 6.
 
 ```sh
-bash scripts/verify.sh 1.9.1
+bash scripts/verify.sh 1.9.2
 open build/Sutto.app
 ```
 
