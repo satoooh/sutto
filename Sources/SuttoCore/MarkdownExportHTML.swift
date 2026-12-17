@@ -354,7 +354,7 @@ public enum MarkdownExportHTML {
         return result
     }
 
-    static func unescapeHTML(_ value: String) -> String {
+    public static func unescapeHTML(_ value: String) -> String {
         guard value.contains("&") else { return value }
         return value
             .replacingOccurrences(of: "&quot;", with: "\"")
