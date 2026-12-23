@@ -1221,6 +1221,7 @@ SuttoRenderResult sutto_md4c_render(const char *utf8_data, size_t utf8_len, uint
     }
 
     SuttoPosition position = {0};
+    const SuttoRenderedBlock *last_by_kind[SUTTO_BLOCK_FOOTNOTE_SECTION + 1] = {0};
     for (size_t i = 0; i < ctx.pending_count; i++) {
         SuttoPendingBlock *pb = &ctx.pending[i];
         SuttoRenderedBlock *ob = &blocks[i];
@@ -1250,7 +1251,17 @@ SuttoRenderResult sutto_md4c_render(const char *utf8_data, size_t utf8_len, uint
         ob->html = html_ptr;
         ob->html_len = pb->html_len;
         ob->flags = pb->flags;
-        ob->content_hash = fnv1a_hash((uint32_t)pb->kind, pb->flags, html_ptr, pb->html_len);
+        /* Repeated tables, lists and code blocks need one hash and one Swift
+         * String allocation. The comparison is exact and local to this render. */
+        const SuttoRenderedBlock *last = last_by_kind[pb->kind];
+        if (last && last->flags == pb->flags && last->html_len == pb->html_len &&
+            memcmp(last->html, html_ptr, pb->html_len) == 0) {
+            ob->content_hash = last->content_hash;
+            ob->html_backref = (uint32_t)(ob - last);
+        } else {
+            ob->content_hash = fnv1a_hash((uint32_t)pb->kind, pb->flags, html_ptr, pb->html_len);
+        }
+        last_by_kind[pb->kind] = ob;
     }
 
     storage->arena = ctx.arena;

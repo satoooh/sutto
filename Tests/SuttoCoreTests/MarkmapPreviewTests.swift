@@ -34,6 +34,29 @@ struct MarkmapPreviewTests {
         #expect(!patch.hunks.flatMap(\.inserted).contains { $0.hasMarkmap })
     }
 
+    @Test("Identical source blocks after frontmatter keep independent embedded positions")
+    func repeatedBlocks() throws {
+        let text = "---\ntitle: テスト\n---\n\n" + String(repeating: """
+        本文 & 🌱
+
+        ```markmap
+        # Same
+        - leaf
+        ```
+
+
+        """, count: 3)
+        let rendered = MarkdownRenderer.render(text, settings: settings)
+        let paragraphs = rendered.blocks.filter { $0.kind == .paragraph }
+        #expect(paragraphs.map(\.html) == Array(repeating: "<p>本文 &amp; 🌱</p>", count: 3))
+        let maps = rendered.blocks.filter(\.hasMarkmap)
+        try #require(maps.count == 3)
+        #expect(Set(maps.map(\.contentHash)).count == 1)
+        let decoded = try trees(in: maps.map(\.html))
+        #expect(decoded.map(\.root.utf16Start) == maps.map { $0.utf16Start + "```markmap\n".utf16.count })
+        #expect(decoded.map(\.root.lineStart) == maps.map { $0.lineStart + 1 })
+    }
+
     @Test("Typing before an open fence moves the root in both the rendered block and the patch")
     func openFence() async throws {
         let outputs = try await render("a\n```markmap", edits: [

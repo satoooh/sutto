@@ -175,8 +175,12 @@ public enum MarkdownRenderer {
 
             for i in 0..<cResult.block_count {
                 let b = cBlocks[i]
+                let blockHasMarkmap = (b.flags & SUTTO_BLOCK_FLAG_HAS_MARKMAP.rawValue) != 0
                 let rawHTML: String
-                if let htmlPtr = b.html, b.html_len > 0 {
+                // Embedded trees acquire absolute positions after the C comparison.
+                if b.html_backref != 0 && !blockHasMarkmap {
+                    rawHTML = blocks[blocks.count - Int(b.html_backref)].html
+                } else if let htmlPtr = b.html, b.html_len > 0 {
                     let bytes = UnsafeBufferPointer(
                         start: UnsafeRawPointer(htmlPtr).assumingMemoryBound(to: UInt8.self),
                         count: b.html_len
@@ -185,7 +189,6 @@ public enum MarkdownRenderer {
                 } else {
                     rawHTML = ""
                 }
-                let blockHasMarkmap = (b.flags & SUTTO_BLOCK_FLAG_HAS_MARKMAP.rawValue) != 0
                 let blockLineStart = Int(b.line_start) + lineOffset
                 let blockUTF16Start = Int(b.utf16_start) + utf16Offset
                 let blockUTF16End = Int(b.utf16_end) + utf16Offset
