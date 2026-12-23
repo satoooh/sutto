@@ -203,38 +203,6 @@ static int href_has_uri_scheme(const char *href, size_t len) {
     return 0;
 }
 
-typedef struct {
-    uint32_t byte_start;
-    uint32_t utf16_start;
-} SuttoLineEntry;
-
-typedef struct {
-    SuttoLineEntry *lines;
-    size_t line_count;
-    size_t line_cap;
-    const char *input;
-    size_t input_len;
-} SuttoLineIndex;
-
-static int line_index_push(SuttoLineIndex *idx, uint32_t byte_start, uint32_t utf16_start) {
-    if (idx->line_count >= idx->line_cap) {
-        size_t next = idx->line_cap == 0 ? 64 : idx->line_cap * 2;
-        if (next < idx->line_cap || next > SIZE_MAX / sizeof(SuttoLineEntry)) {
-            return -1;
-        }
-        SuttoLineEntry *grown = (SuttoLineEntry *)realloc(idx->lines, next * sizeof(SuttoLineEntry));
-        if (grown == NULL) {
-            return -1;
-        }
-        idx->lines = grown;
-        idx->line_cap = next;
-    }
-    idx->lines[idx->line_count].byte_start = byte_start;
-    idx->lines[idx->line_count].utf16_start = utf16_start;
-    idx->line_count++;
-    return 0;
-}
-
 static inline size_t utf8_step(unsigned char c, size_t remaining, uint32_t *utf16) {
     if (c < 0x80) {
         *utf16 += 1;
@@ -254,70 +222,26 @@ static inline size_t utf8_step(unsigned char c, size_t remaining, uint32_t *utf1
     }
 }
 
-static int line_index_build(SuttoLineIndex *idx, const char *data, size_t len) {
-    memset(idx, 0, sizeof(*idx));
-    idx->input = data;
-    idx->input_len = len;
-    if (line_index_push(idx, 0, 0) != 0) {
-        return -1;
-    }
+typedef struct {
+    uint32_t byte;
+    uint32_t line;
+    uint32_t utf16;
+} SuttoPosition;
 
-    uint32_t utf16 = 0;
-    size_t i = 0;
-    while (i < len) {
-        unsigned char c = (unsigned char)data[i];
-        if (c == '\r') {
-            utf16 += 1;
-            i += 1;
-            if (i < len && data[i] == '\n') {
-                utf16 += 1;
-                i += 1;
-            }
-            if (line_index_push(idx, (uint32_t)i, utf16) != 0) return -1;
-        } else if (c == '\n') {
-            utf16 += 1;
-            i += 1;
-            if (line_index_push(idx, (uint32_t)i, utf16) != 0) return -1;
-        } else {
-            i += utf8_step(c, len - i, &utf16);
-        }
+/* Top-level spans arrive in source order. Walk once, including gaps between
+ * blocks. A CRLF advances the line only after its second UTF-16 unit. */
+static void advance_position(SuttoPosition *pos, const char *input, size_t len, uint32_t end) {
+    if (end > len) end = (uint32_t)len;
+    if (end < pos->byte) *pos = (SuttoPosition){0};
+    size_t i = pos->byte;
+    uint32_t utf16 = pos->utf16;
+    uint32_t line = pos->line;
+    while (i < end) {
+        unsigned char c = (unsigned char)input[i];
+        if (c == '\n' || (c == '\r' && (i + 1 == len || input[i + 1] != '\n'))) line++;
+        i += utf8_step(c, end - i, &utf16);
     }
-    return 0;
-}
-
-static void line_index_free(SuttoLineIndex *idx) {
-    free(idx->lines);
-    idx->lines = NULL;
-    idx->line_count = 0;
-    idx->line_cap = 0;
-}
-
-static void line_index_lookup(const SuttoLineIndex *idx, uint32_t byte_off, uint32_t *out_line, uint32_t *out_utf16) {
-    if (byte_off > idx->input_len) byte_off = (uint32_t)idx->input_len;
-    if (idx->line_count == 0) {
-        *out_line = 0;
-        *out_utf16 = 0;
-        return;
-    }
-
-    size_t lo = 0;
-    size_t hi = idx->line_count;
-    while (lo + 1 < hi) {
-        size_t mid = lo + (hi - lo) / 2;
-        if (idx->lines[mid].byte_start <= byte_off) {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-
-    *out_line = (uint32_t)lo;
-    uint32_t utf16 = idx->lines[lo].utf16_start;
-    size_t i = idx->lines[lo].byte_start;
-    while (i < byte_off) {
-        i += utf8_step((unsigned char)idx->input[i], byte_off - i, &utf16);
-    }
-    *out_utf16 = utf16;
+    *pos = (SuttoPosition){end, line, utf16};
 }
 
 static uint64_t fnv1a_hash(uint32_t kind, uint32_t flags, const char *data, size_t len) {
@@ -383,7 +307,9 @@ static const char *const kSpecialCodeOpen[] = {
 
 typedef struct {
     uint32_t options;
-    SuttoLineIndex line_index;
+    const char *input;
+    uint32_t task_base;
+    SuttoPosition task_position;
     SuttoBuf arena;
     SuttoPendingBlock *pending;
     size_t pending_count;
@@ -842,14 +768,18 @@ static int on_enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
         case MD_BLOCK_LI: {
             const MD_BLOCK_LI_DETAIL *d = (const MD_BLOCK_LI_DETAIL *)detail;
             if (d && d->is_task) {
-                uint32_t block_line = 0, block_utf16 = 0;
-                uint32_t task_line = 0, task_utf16 = 0;
-                line_index_lookup(&r->line_index, r->cur_top.src_byte_start, &block_line, &block_utf16);
-                line_index_lookup(&r->line_index, d->task_mark_offset, &task_line, &task_utf16);
                 buf_append_cstr(&r->arena, "<li class=\"task-list-item\"><input type=\"checkbox\" disabled");
-                if (task_utf16 >= block_utf16) {
+                uint32_t start = r->cur_top.src_byte_start;
+                if (d->task_mark_offset >= start) {
+                    /* Task positions are relative to the outer block. Resume at the
+                     * last checkbox so a long list never rescans all earlier items. */
+                    if (r->task_base != start || r->task_position.byte > d->task_mark_offset) {
+                        r->task_base = start;
+                        r->task_position = (SuttoPosition){.byte = start};
+                    }
+                    advance_position(&r->task_position, r->input, r->input_utf8_len, d->task_mark_offset);
                     char attr[48];
-                    snprintf(attr, sizeof(attr), " data-task-rel-utf16=\"%u\"", task_utf16 - block_utf16);
+                    snprintf(attr, sizeof(attr), " data-task-rel-utf16=\"%u\"", r->task_position.utf16);
                     buf_append_cstr(&r->arena, attr);
                 }
                 if (d->task_mark == 'x' || d->task_mark == 'X') {
@@ -1315,13 +1245,10 @@ SuttoRenderResult sutto_md4c_render(const char *utf8_data, size_t utf8_len, uint
     SuttoRenderCtx ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.options = options;
+    ctx.input = utf8_data;
     ctx.input_utf8_len = (uint32_t)utf8_len;
     SuttoResultStorage *storage = NULL;
     SuttoRenderedBlock *blocks = NULL;
-
-    if (line_index_build(&ctx.line_index, utf8_data, utf8_len) != 0) {
-        goto fail;
-    }
 
     size_t initial_arena = utf8_len <= (SIZE_MAX / 2 - 256) ? (utf8_len + (utf8_len / 2) + 256) : utf8_len;
     buf_init(&ctx.arena, initial_arena);
@@ -1376,6 +1303,7 @@ SuttoRenderResult sutto_md4c_render(const char *utf8_data, size_t utf8_len, uint
         goto fail;
     }
 
+    SuttoPosition position = {0};
     for (size_t i = 0; i < ctx.pending_count; i++) {
         SuttoPendingBlock *pb = &ctx.pending[i];
         SuttoRenderedBlock *ob = &blocks[i];
@@ -1383,24 +1311,23 @@ SuttoRenderResult sutto_md4c_render(const char *utf8_data, size_t utf8_len, uint
         ob->src_byte_start = pb->src_byte_start;
         ob->src_byte_end = pb->src_byte_end >= pb->src_byte_start ? pb->src_byte_end : pb->src_byte_start;
 
-        line_index_lookup(&ctx.line_index, ob->src_byte_start, &ob->line_start, &ob->utf16_start);
-        uint32_t end_lookup_byte = ob->src_byte_end;
-        if (end_lookup_byte > ob->src_byte_start) {
-            uint32_t end_line = 0;
-            uint32_t end_utf16 = 0;
-            line_index_lookup(&ctx.line_index, end_lookup_byte, &end_line, &end_utf16);
-            ob->utf16_end = end_utf16;
-            uint32_t last_content_byte = end_lookup_byte - 1;
-            while (last_content_byte > ob->src_byte_start &&
-                   (utf8_data[last_content_byte] == '\n' || utf8_data[last_content_byte] == '\r')) {
-                last_content_byte--;
-            }
-            uint32_t dummy_u16 = 0;
-            line_index_lookup(&ctx.line_index, last_content_byte, &ob->line_end, &dummy_u16);
-        } else {
-            ob->line_end = ob->line_start;
-            ob->utf16_end = ob->utf16_start;
+        advance_position(&position, utf8_data, utf8_len, ob->src_byte_start);
+        ob->line_start = position.line;
+        ob->utf16_start = position.utf16;
+
+        /* line_end names the last content line, while utf16_end includes any
+         * trailing newline bytes in the source span. */
+        uint32_t content_end = ob->src_byte_end;
+        while (content_end > ob->src_byte_start &&
+               (utf8_data[content_end - 1] == '\n' || utf8_data[content_end - 1] == '\r')) {
+            content_end--;
         }
+        advance_position(&position, utf8_data, utf8_len, content_end);
+        ob->line_end = position.line;
+        if (content_end != ob->src_byte_end) {
+            advance_position(&position, utf8_data, utf8_len, ob->src_byte_end);
+        }
+        ob->utf16_end = position.utf16;
 
         const char *html_ptr = ctx.arena.data + pb->html_offset;
         ob->html = html_ptr;
@@ -1412,7 +1339,6 @@ SuttoRenderResult sutto_md4c_render(const char *utf8_data, size_t utf8_len, uint
     storage->arena = ctx.arena;
     storage->blocks = blocks;
 
-    line_index_free(&ctx.line_index);
     free(ctx.pending);
 
     result.blocks = blocks;
@@ -1431,7 +1357,6 @@ fail:
     buf_free(&ctx.heading_text);
     slugs_free(&ctx);
     fn_refs_free(&ctx);
-    line_index_free(&ctx.line_index);
     buf_free(&ctx.arena);
     free(ctx.pending);
     result.status = -1;

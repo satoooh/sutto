@@ -118,6 +118,32 @@ struct PreviewDifferentialTests {
         }
     }
 
+    @Test("Task offsets are relative to each container across CR, CRLF, LF and surrogate pairs")
+    func taskPositions() throws {
+        for newline in ["\r", "\r\n", "\n"] {
+            let lines = ["# 🌷", "", "- [ ] 漢字🎌", "  - [x] nested", "- [ ] last", "",
+                         "text", "", "> - [x] second", "> - [ ] end", "", "note[^1]", "", "[^1]: final"]
+            let source = lines.joined(separator: newline)
+            let document = MarkdownRenderer.render(source)
+            let list = try #require(document.blocks.first { $0.kind == .list })
+            let quote = try #require(document.blocks.first { $0.kind == .quote })
+            let ns = source as NSString
+            for (block, indices) in [(list, [2, 3, 4]), (quote, [8, 9])] {
+                for index in indices {
+                    let line = lines[index] as NSString
+                    let check = ns.range(of: lines[index]).location + line.range(of: "[").location + 1
+                    #expect(block.html.contains("data-task-rel-utf16=\"\(check - block.utf16Start)\""))
+                }
+                #expect(block.lineStart == indices.first)
+                #expect(block.lineEnd == indices.last)
+            }
+            let notes = try #require(document.blocks.last)
+            #expect(notes.kind == .footnoteSection)
+            #expect(notes.utf16Start == ns.length && notes.utf16End == ns.length)
+            #expect(notes.lineStart == lines.count - 1 && notes.lineEnd == notes.lineStart)
+        }
+    }
+
     @Test("A large table, long list, repeated headings and multiple embedded trees")
     func largeContainers() async throws {
         let table = "| A | B |\n| - | - |\n" + String(repeating: "| 🐳 | 値 & 行 |\n", count: 4096)
