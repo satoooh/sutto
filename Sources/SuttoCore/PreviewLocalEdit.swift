@@ -66,7 +66,7 @@ struct PreviewLocalEdit {
               scope == .inline || isolated(in: mirror, block: start, end: end),
               let slice = mirror.substring(utf16Location: start.utf16Start, utf16Length: length),
               let firstByte = slice.utf8.first, firstByte != 0x20, firstByte != 0x09,
-              !Self.containsLinkRefMarkerUTF8(slice)
+              !Self.containsLinkRefMarker(in: slice.utf8)
         else { return nil }
 
         let local = MarkdownRenderer.render(slice, settings: settings)
@@ -149,7 +149,7 @@ struct PreviewLocalEdit {
                       let line = mirror.substring(utf16Location: start, utf16Length: end - start)
                 else { return nil }
                 if index == first {
-                    guard !line.utf8.contains(10), !line.utf8.contains(13), !Self.containsLinkRefMarkerUTF8(line)
+                    guard !line.utf8.contains(10), !line.utf8.contains(13), !Self.containsLinkRefMarker(in: line.utf8)
                     else { return nil }
                     byteDelta = line.utf8.count - (block.srcByteEnd - block.srcByteStart)
                 }
@@ -264,9 +264,9 @@ struct PreviewLocalEdit {
         return nil
     }
 
-    static func containsLinkRefMarkerUTF8(_ text: String) -> Bool {
+    static func containsLinkRefMarker(in bytes: some Sequence<UInt8>) -> Bool {
         var prev: UInt8 = 0
-        for byte in text.utf8 {
+        for byte in bytes {
             if (prev == 0x5D && byte == 0x3A) || (prev == 0x5B && byte == 0x5E) { // "]:" or "[^"
                 return true
             }

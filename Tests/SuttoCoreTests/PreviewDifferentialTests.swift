@@ -312,6 +312,22 @@ struct PreviewDifferentialTests {
         try await check(.init(initial: initial, edits: edits))
     }
 
+    @Test("Only the parsed YAML region affects the frontmatter decision")
+    func bodyAfterFrontmatter() async throws {
+        for title in ["普通の文書", "\"[ref]: 表示用\""] {
+            let prefix = "---\ntitle: \(title)\n---\n\n"
+            let body = "Body 日本語\n\n```markmap\n# 同期\n```"
+            let edit = EditDelta(utf16Location: prefix.utf16.count + 4, utf16Length: 0,
+                                 replacement: "🌱", generation: 2)
+            try await check(.init(initial: prefix + body, edits: [edit]), local: true)
+            try await check(.init(initial: prefix + body + "\n\n[ref]: https://example.org", edits: [edit]), local: false)
+            try await check(.init(initial: prefix + body, edits: [
+                EditDelta(utf16Location: prefix.utf16.count - 4, utf16Length: 1,
+                          replacement: "", generation: 2)
+            ]), local: false)
+        }
+    }
+
     private func check(_ batch: PreviewEditCases.Batch, ime: Bool = false, local: Bool? = nil) async throws {
         let pipeline = PreviewPipeline(documentID: UUID(), debounceNs: 0, maxLatencyNs: 0)
         let box = Latest()

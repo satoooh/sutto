@@ -120,7 +120,7 @@ public actor PreviewPipeline {
     private var hasRenderedOnce = false
     private var settingsDirty = false
     private var documentHasLinkRefCandidate = false
-    private var documentStartsWithFrontmatterFence = false
+    private var protectedPrefixUTF16 = 0
     private var pendingFastEdit: PreviewLocalEdit?
     private var fastPathDisqualifiedForBatch = false
 
@@ -312,10 +312,7 @@ public actor PreviewPipeline {
             return
         }
 
-        // If the document begins with a YAML frontmatter opening fence (`---`), any edit within
-        // the 64 KiB frontmatter candidate prefix (even if frontmatter did not parse before) could
-        // make a key/value or `---`/`...` closer valid or invalid — always force a full parse.
-        if documentStartsWithFrontmatterFence && delta.utf16Location <= 65_536 {
+        if delta.utf16Location < protectedPrefixUTF16 {
             invalidateFastPath()
             return
         }
@@ -399,13 +396,24 @@ public actor PreviewPipeline {
             patch = local.patch
         } else {
             let text = mirror.snapshotString()
-            documentHasLinkRefCandidate = PreviewLocalEdit.containsLinkRefMarkerUTF8(text)
-            documentStartsWithFrontmatterFence = Self.startsWithFrontmatterFenceUTF8(text)
-
             rendered = MarkdownRenderer.render(text, settings: currentSettings)
             guard !rendered.didFail else {
                 fastPathDisqualifiedForBatch = true
                 return
+            }
+            if let first = rendered.blocks.first, first.kind == .frontmatter {
+                // Body edits cannot invalidate a parsed closer. YAML content
+                // never contributes link or footnote definitions to MD4C.
+                protectedPrefixUTF16 = first.utf16End
+                documentHasLinkRefCandidate = PreviewLocalEdit.containsLinkRefMarker(
+                    in: text.utf8.dropFirst(first.srcByteEnd)
+                )
+            } else {
+                // An incomplete candidate can become valid anywhere up to and
+                // including the byte limit. UTF-16 length never exceeds UTF-8 length.
+                protectedPrefixUTF16 = Self.startsWithFrontmatterFenceUTF8(text)
+                    ? FrontmatterParser.maxFrontmatterBytes + 1 : 0
+                documentHasLinkRefCandidate = PreviewLocalEdit.containsLinkRefMarker(in: text.utf8)
             }
             let oldBlocks = (forceFullRefresh || !hasRenderedOnce) ? [] : lastRenderedBlocks
             patch = BlockDiffer.diff(old: oldBlocks, new: rendered.blocks)
