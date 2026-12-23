@@ -102,7 +102,6 @@ public struct PreviewRenderOutput: Sendable, Equatable {
 private struct PendingFastParagraphEdit {
     var blockIndex: Int
     var utf16Delta: Int
-    var utf8Delta: Int
 }
 
 public actor PreviewPipeline {
@@ -352,14 +351,12 @@ public actor PreviewPipeline {
 
         let replacementUTF16Len = (delta.replacement as NSString).length
         let utf16Delta = replacementUTF16Len - delta.utf16Length
-        let utf8Delta = delta.replacement.utf8.count - oldSlice.utf8.count
 
         if var existing = pendingFastEdit {
             let b = lastRenderedBlocks[existing.blockIndex]
             let currentEnd = b.utf16End + existing.utf16Delta
             if delta.utf16Location > b.utf16Start && delta.utf16Location + delta.utf16Length <= currentEnd {
                 existing.utf16Delta += utf16Delta
-                existing.utf8Delta += utf8Delta
                 pendingFastEdit = existing
             } else {
                 invalidateFastPath()
@@ -384,11 +381,7 @@ public actor PreviewPipeline {
             return
         }
 
-        pendingFastEdit = PendingFastParagraphEdit(
-            blockIndex: blockIdx,
-            utf16Delta: utf16Delta,
-            utf8Delta: utf8Delta
-        )
+        pendingFastEdit = PendingFastParagraphEdit(blockIndex: blockIdx, utf16Delta: utf16Delta)
     }
 
     private func findContainingParagraphBlockIndex(utf16Start: Int, utf16End: Int) -> Int? {
@@ -586,7 +579,10 @@ public actor PreviewPipeline {
         updatedBlocks.append(updatedBlock)
         let suffix = lastRenderedBlocks[(fast.blockIndex + 1)...]
         var shiftedMarkmap = false
-        if fast.utf16Delta != 0 || fast.utf8Delta != 0 {
+        // Deleting between unpaired surrogates can join them into one scalar.
+        // Measure the repaired slice, including any whitespace MD4C trims.
+        let byteDelta = slice.utf8.count - (oldBlock.srcByteEnd - oldBlock.srcByteStart)
+        if fast.utf16Delta != 0 || byteDelta != 0 {
             for block in suffix {
                 let html: String
                 if block.hasMarkmap && fast.utf16Delta != 0 {
@@ -596,7 +592,7 @@ public actor PreviewPipeline {
                 } else {
                     html = block.html
                 }
-                updatedBlocks.append(block.shifted(byteDelta: fast.utf8Delta, utf16Delta: fast.utf16Delta, html: html))
+                updatedBlocks.append(block.shifted(byteDelta: byteDelta, utf16Delta: fast.utf16Delta, html: html))
             }
         } else {
             updatedBlocks.append(contentsOf: suffix)

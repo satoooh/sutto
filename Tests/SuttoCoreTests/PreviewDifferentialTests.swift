@@ -118,6 +118,16 @@ struct PreviewDifferentialTests {
         }
     }
 
+    @Test("Deleting between two unpaired UTF-16 units restores the correct UTF-8 suffix offsets")
+    func rejoinedSurrogate() async throws {
+        let initial = "hello 😀 word\n\nNext paragraph\n\n```markmap\n# pos\n```"
+        try await check(.init(initial: initial, edits: [
+            EditDelta(utf16Location: 7, utf16Length: 0, replacement: "a", generation: 2),
+            EditDelta(utf16Location: 7, utf16Length: 1, replacement: "", generation: 3),
+            EditDelta(utf16Location: 8, utf16Length: 0, replacement: "漢", generation: 4)
+        ]))
+    }
+
     @Test("Escaping matches Character boundaries around combining marks, emoji and CJK")
     func escapeHTML() {
         let entities: [Character: String] = ["&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"]
