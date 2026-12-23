@@ -6,6 +6,15 @@ import Testing
 struct MarkmapPreviewTests {
     private let settings = ExtensionSettings(markmapEnabled: true)
 
+    @Test("Code entities decode exactly once, including literal HTML entity names")
+    func escapedSource() throws {
+        let opening = "```markmap\n"
+        let body = "# &amp; &lt; &gt; &quot; &#39;\n- < & > \" ' 日本語 &amp;lt;\n"
+        let rendered = MarkdownRenderer.render(opening + body + "```", settings: settings)
+        let decoded = try trees(in: rendered.blocks.map(\.html))
+        #expect(decoded == [MarkmapParser.parse(body, baseLineOffset: 1, baseUTF16Offset: opening.utf16.count)])
+    }
+
     @Test("Independent maps preserve input order, positions and bytes across repeated full renders")
     func orderedMaps() throws {
         var source = "---\ntitle: 地図\n---\n\n"

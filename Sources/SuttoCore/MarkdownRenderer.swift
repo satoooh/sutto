@@ -366,9 +366,43 @@ public enum MarkdownRenderer {
 
     private typealias FenceLocation = (lineStart: Int, utf16Start: Int)
 
+    // MD4C escapes exactly five ASCII characters in code bodies. Decode them
+    // once, without interpreting a literal '&amp;lt;' as '<'. Preserve the
+    // existing Foundation behavior for nonstandard or joined entity boundaries.
+    private static func markmapSource(_ escaped: String) -> String {
+        let bytes = escaped.utf8
+        guard bytes.contains(0x26) else { return escaped }
+        var output: [UInt8] = []
+        output.reserveCapacity(bytes.count)
+        var i = bytes.startIndex
+        while i < bytes.endIndex {
+            guard bytes[i] == 0x26 else {
+                output.append(bytes[i])
+                i = bytes.index(after: i)
+                continue
+            }
+            let rest = bytes[i...]
+            let decoded: UInt8
+            let length: Int
+            if rest.starts(with: "&amp;".utf8) { (decoded, length) = (0x26, 5) }
+            else if rest.starts(with: "&lt;".utf8) { (decoded, length) = (0x3C, 4) }
+            else if rest.starts(with: "&gt;".utf8) { (decoded, length) = (0x3E, 4) }
+            else if rest.starts(with: "&quot;".utf8) { (decoded, length) = (0x22, 6) }
+            else if rest.starts(with: "&#39;".utf8) { (decoded, length) = (0x27, 5) }
+            else { return MarkdownExportHTML.unescapeHTML(escaped) }
+            let end = bytes.index(i, offsetBy: length)
+            guard i.samePosition(in: escaped) != nil, end.samePosition(in: escaped) != nil else {
+                return MarkdownExportHTML.unescapeHTML(escaped)
+            }
+            output.append(decoded)
+            i = end
+        }
+        return String(decoding: output, as: UTF8.self)
+    }
+
     private static func markmapHTML(rawCode: String, at location: FenceLocation) -> String? {
         let document = MarkmapParser.parse(
-            MarkdownExportHTML.unescapeHTML(rawCode),
+            markmapSource(rawCode),
             baseLineOffset: location.lineStart,
             baseUTF16Offset: location.utf16Start
         )
