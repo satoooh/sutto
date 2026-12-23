@@ -163,7 +163,9 @@ extension PreviewShellHTML {
                         block.querySelectorAll('.sutto-mermaid-block').forEach(n => mermaidNodes.push(n));
                     }
                     if (opts.markmapEnabled) {
-                        block.querySelectorAll('.sutto-markmap-block[data-markmap-tree]').forEach(n => markmapNodes.push(n));
+                        block.querySelectorAll('.sutto-markmap-block[data-markmap-tree]').forEach(n => {
+                            if (!n._suttoMarkmap || n.dataset.renderedMarkmapKey !== n.dataset.markmapTree) markmapNodes.push(n);
+                        });
                     }
                 }
 
@@ -467,6 +469,10 @@ extension PreviewShellHTML {
                     const insertedNodes = [];
                     const hunks = patch.hunks || [];
                     const mediaMap = payload.mediaMap || null;
+                    // Keep the original ordinal: embedded fold state is keyed by document order.
+                    const previousMaps = !payload.isFullRefresh && payload.markmapEnabled && window.SuttoMarkmap
+                        && hunks.some(h => h.inserted && h.inserted.some(item => item.hasMarkmap))
+                        ? root.querySelectorAll('.sutto-markmap-block') : null;
                     if (payload.isFullRefresh && hunks.length === 1 && hunks[0].inserted && hunks[0].inserted.length > 0) {
                         const items = hunks[0].inserted;
                         const parts = new Array(items.length);
@@ -505,6 +511,14 @@ extension PreviewShellHTML {
                         }
                     }
 
+                    if (previousMaps && previousMaps.length) {
+                        root.querySelectorAll('.sutto-markmap-block').forEach((node, i) => {
+                            const previous = previousMaps[i];
+                            if (previous && !previous.isConnected && !node._suttoMarkmap) {
+                                window.SuttoMarkmap.reuseEmbedded(previous, node, 'embedded:' + i);
+                            }
+                        });
+                    }
                     metrics.patchCount += 1;
                     const domMs = performance.now() - t0;
 
