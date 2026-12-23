@@ -1,6 +1,16 @@
 import Foundation
 import SuttoCore
 
+if CommandLine.arguments.contains("--large-doc") {
+    let done = DispatchSemaphore(value: 0)
+    Task.detached {
+        await LargeDocumentBench.run()
+        done.signal()
+    }
+    done.wait()
+    exit(0)
+}
+
 func percentile(_ sorted: [Double], _ p: Double) -> Double {
     guard !sorted.isEmpty else { return 0 }
     let idx = min(sorted.count - 1, max(0, Int(ceil(p * Double(sorted.count))) - 1))
