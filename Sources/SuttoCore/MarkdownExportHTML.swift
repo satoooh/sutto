@@ -365,18 +365,30 @@ public enum MarkdownExportHTML {
     }
 
     public static func escapeHTML(_ raw: String) -> String {
-        var out = ""
-        out.reserveCapacity(raw.count)
-        for ch in raw {
-            switch ch {
-            case "&": out.append("&amp;")
-            case "<": out.append("&lt;")
-            case ">": out.append("&gt;")
-            case "\"": out.append("&quot;")
-            case "'": out.append("&#39;")
-            default: out.append(ch)
+        let bytes = raw.utf8
+        var escaped: [UInt8] = []
+        escaped.reserveCapacity(bytes.count)
+        for index in bytes.indices {
+            let byte = bytes[index]
+            let entity: String
+            switch byte {
+            case 0x26: entity = "&amp;"
+            case 0x3C: entity = "&lt;"
+            case 0x3E: entity = "&gt;"
+            case 0x22: entity = "&quot;"
+            case 0x27: entity = "&#39;"
+            default:
+                escaped.append(byte)
+                continue
+            }
+            // Preserve the original Character-based treatment of punctuation
+            // joined to a combining mark, prepend character or variation selector.
+            if index.samePosition(in: raw) != nil && bytes.index(after: index).samePosition(in: raw) != nil {
+                escaped.append(contentsOf: entity.utf8)
+            } else {
+                escaped.append(byte)
             }
         }
-        return out
+        return String(decoding: escaped, as: UTF8.self)
     }
 }

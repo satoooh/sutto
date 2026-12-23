@@ -118,6 +118,19 @@ struct PreviewDifferentialTests {
         }
     }
 
+    @Test("Escaping matches Character boundaries around combining marks, emoji and CJK")
+    func escapeHTML() {
+        let entities: [Character: String] = ["&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"]
+        let neighbors = ["", "a", "日", "😀", "👩‍💻", "\u{301}", "\u{600}", "\u{fe0f}", "\u{200d}", "\r\n"]
+        for left in neighbors {
+            for right in neighbors {
+                let text = ["&", "\"", "'", "<", ">"].map { left + $0 + right }.joined(separator: " ")
+                let reference = text.map { entities[$0] ?? String($0) }.joined()
+                #expect(MarkdownExportHTML.escapeHTML(text).utf8.elementsEqual(reference.utf8))
+            }
+        }
+    }
+
     @Test("Task offsets are relative to each container across CR, CRLF, LF and surrogate pairs")
     func taskPositions() throws {
         for newline in ["\r", "\r\n", "\n"] {
