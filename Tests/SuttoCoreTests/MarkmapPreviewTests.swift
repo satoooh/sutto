@@ -6,6 +6,26 @@ import Testing
 struct MarkmapPreviewTests {
     private let settings = ExtensionSettings(markmapEnabled: true)
 
+    @Test("Standalone map fences retain their raw body, escaping and absolute tree locations")
+    func standaloneFences() throws {
+        for newline in ["\n", "\r\n"] {
+            for fence in ["```", "````", "~~~~"] {
+                let prefix = "前文 🌱" + newline + newline + fence + "MARKMAP extra" + newline
+                let body = "# 日本語 <&> \"引用\"" + newline + "- [x] 🍀"
+                for suffix in ["", newline + fence] {
+                    let output = MarkdownRenderer.render(prefix + body + suffix, settings: settings)
+                    let map = try #require(output.blocks.last)
+                    let tree = try #require(try trees(in: [map.html]).first)
+                    #expect(tree.root.title == "日本語 <&> \"引用\"")
+                    #expect(tree.root.lineStart == 3)
+                    #expect(tree.root.utf16Start == prefix.utf16.count)
+                    #expect(tree.root.children.first?.checked == true)
+                    #expect(map.html.contains("&lt;&amp;&gt; &quot;引用&quot;"))
+                }
+            }
+        }
+    }
+
     @Test("Every tree uses sorted JSON keys and equal-position edits preserve unrelated maps")
     func stableAttributes() throws {
         let text = PreviewEditCases.mixed

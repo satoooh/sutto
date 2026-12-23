@@ -195,6 +195,7 @@ public enum MarkdownRenderer {
                 let html = blockHasMarkmap
                     ? attachMarkmapTrees(
                         inHTML: rawHTML,
+                        standalone: b.kind == SUTTO_BLOCK_CODE,
                         sourceNS: markdownNS,
                         blockUTF16Start: blockUTF16Start,
                         blockUTF16End: blockUTF16End,
@@ -331,52 +332,59 @@ public enum MarkdownRenderer {
     private static let markmapOpenMarker = "<div class=\"sutto-markmap-block\"><pre class=\"sutto-markmap-source\"><code class=\"language-markmap\">"
     private static let markmapCloseMarker = "</code></pre></div>"
 
+    private typealias FenceLocation = (lineStart: Int, utf16Start: Int)
+
+    private static func markmapHTML(rawCode: String, at location: FenceLocation) -> String? {
+        let document = MarkmapParser.parse(
+            MarkdownExportHTML.unescapeHTML(rawCode),
+            baseLineOffset: location.lineStart,
+            baseUTF16Offset: location.utf16Start
+        )
+        guard let json = MarkmapParser.encodeJSON(document) else { return nil }
+        let attribute = MarkdownExportHTML.escapeHTML(json)
+        return "<div class=\"sutto-markmap-block\" data-markmap-tree=\"\(attribute)\"><pre class=\"sutto-markmap-source\"><code class=\"language-markmap\">\(rawCode)\(markmapCloseMarker)"
+    }
+
     private static func attachMarkmapTrees(
         inHTML html: String,
+        standalone: Bool,
         sourceNS: NSString,
         blockUTF16Start: Int,
         blockUTF16End: Int,
         blockLineStart: Int
     ) -> String {
-        guard html.contains(markmapOpenMarker) else { return html }
-        let fenceLocations = findMarkmapFenceBodyLocations(
+        let locations = findMarkmapFenceBodyLocations(
             in: sourceNS,
             utf16Start: blockUTF16Start,
             utf16End: blockUTF16End,
-            startLine: blockLineStart
+            startLine: blockLineStart,
+            firstOnly: standalone
         )
+        let fallback = (lineStart: blockLineStart + 1, utf16Start: blockUTF16Start)
+
+        // A top-level MD_BLOCK_CODE emits exactly one wrapper. Only containers
+        // can have surrounding markup, more fences, or several sibling trees.
+        if standalone, html.hasPrefix(markmapOpenMarker), html.hasSuffix(markmapCloseMarker) {
+            let body = html.utf8.dropFirst(markmapOpenMarker.utf8.count).dropLast(markmapCloseMarker.utf8.count)
+            return markmapHTML(rawCode: String(decoding: body, as: UTF8.self), at: locations.first ?? fallback) ?? html
+        }
 
         var out = ""
-        out.reserveCapacity(html.count + 256)
+        out.reserveCapacity(html.utf8.count + 256)
         var cursor = html.startIndex
-        var fenceIdx = 0
-
-        while let openRange = html.range(of: markmapOpenMarker, range: cursor..<html.endIndex),
-              let closeRange = html.range(of: markmapCloseMarker, range: openRange.upperBound..<html.endIndex)
-        {
-            out.append(contentsOf: html[cursor..<openRange.lowerBound])
-            let rawCode = String(html[openRange.upperBound..<closeRange.lowerBound])
-            let decodedBody = MarkdownExportHTML.unescapeHTML(rawCode)
-            let loc = fenceIdx < fenceLocations.count
-                ? fenceLocations[fenceIdx]
-                : (lineStart: blockLineStart + 1, utf16Start: blockUTF16Start)
-            fenceIdx += 1
-
-            let doc = MarkmapParser.parse(
-                decodedBody,
-                fallbackTitle: "Mind Map",
-                baseLineOffset: loc.lineStart,
-                baseUTF16Offset: loc.utf16Start
-            )
-            if let json = MarkmapParser.encodeJSON(doc) {
-                let escapedJSON = MarkdownExportHTML.escapeHTML(json)
-                out.append("<div class=\"sutto-markmap-block\" data-markmap-tree=\"\(escapedJSON)\"><pre class=\"sutto-markmap-source\"><code class=\"language-markmap\">")
-                out.append(rawCode)
-                out.append(markmapCloseMarker)
+        var index = 0
+        while let open = html.range(of: markmapOpenMarker, range: cursor..<html.endIndex),
+              let close = html.range(of: markmapCloseMarker, range: open.upperBound..<html.endIndex) {
+            out.append(contentsOf: html[cursor..<open.lowerBound])
+            let raw = String(html[open.upperBound..<close.lowerBound])
+            let location = index < locations.count ? locations[index] : fallback
+            if let rendered = markmapHTML(rawCode: raw, at: location) {
+                out.append(rendered)
             } else {
-                out.append(contentsOf: html[openRange.lowerBound..<closeRange.upperBound])
+                out.append(contentsOf: html[open.lowerBound..<close.upperBound])
             }
-            cursor = closeRange.upperBound
+            cursor = close.upperBound
+            index += 1
         }
         out.append(contentsOf: html[cursor...])
         return out
@@ -386,13 +394,14 @@ public enum MarkdownRenderer {
         in text: NSString,
         utf16Start: Int,
         utf16End: Int,
-        startLine: Int
-    ) -> [(lineStart: Int, utf16Start: Int)] {
+        startLine: Int,
+        firstOnly: Bool
+    ) -> [FenceLocation] {
         let clampedStart = max(0, min(utf16Start, text.length))
         let clampedEnd = max(clampedStart, min(utf16End, text.length))
         guard clampedStart < clampedEnd else { return [] }
 
-        var results: [(lineStart: Int, utf16Start: Int)] = []
+        var results: [FenceLocation] = []
         var pos = clampedStart
         var line = startLine
         var activeFence: (char: unichar, count: Int)? = nil
@@ -412,6 +421,7 @@ public enum MarkdownRenderer {
                     activeFence = (fence.char, fence.count)
                     if fence.infoLanguage == "markmap" {
                         results.append((lineStart: line + 1, utf16Start: nextPos))
+                        if firstOnly { break }
                     }
                 }
             }
