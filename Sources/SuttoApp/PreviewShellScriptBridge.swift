@@ -464,10 +464,13 @@ extension PreviewShellHTML {
                         blockedMermaidHashes = new Set(payload.blockedMermaidHashes);
                     }
                     currentGeneration = payload.generation;
-                    const patch = payload.patch;
-
+                    const hunks = payload.patch.hunks || [];
+                    // Source positions and click generations can advance without
+                    // a DOM edit. Preserve active find ranges in that case.
+                    if (!payload.isFullRefresh && hunks.length === 0) {
+                        return { skipped: false, domMs: performance.now() - t0, blockCount: root.childElementCount };
+                    }
                     const insertedNodes = [];
-                    const hunks = patch.hunks || [];
                     const mediaMap = payload.mediaMap || null;
                     // Keep the original ordinal: embedded fold state is keyed by document order.
                     const previousMaps = !payload.isFullRefresh && payload.markmapEnabled && window.SuttoMarkmap

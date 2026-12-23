@@ -576,6 +576,16 @@ extension BenchAndCaptureRunner {
                 """)
         }
 
+        let unchangedOK = await evalPreviewBool(wc, """
+            (() => {
+                const api = window.__sutto;
+                const generation = api.isExtensionsIdle().generation;
+                const before = api.getMetrics().patchCount;
+                const result = api.applyPatch({ generation, isFullRefresh: false, patch: { hunks: [] } });
+                return !result.skipped && api.getMetrics().patchCount === before;
+            })()
+            """)
+
         let wholeDocMD = """
         # Sutto プロダクト戦略 2026
 
@@ -680,6 +690,7 @@ extension BenchAndCaptureRunner {
             && embeddedRenderedOK
             && embeddedInteractiveOK
             && savedMap && movedMapOK
+            && unchangedOK
             && embeddedPDFOK
             && wholeDocRenderedOK
             && fullPreviewWidthOK
@@ -687,7 +698,7 @@ extension BenchAndCaptureRunner {
             && revertedToolbarOK
             && revertedDomOK
         if !ok {
-            fputs("SUTTO_MARKMAP_E2E_FAIL toolbar=\(toolbarShowOK) embedded=\(embeddedRenderedOK) interactive=\(embeddedInteractiveOK) moved=\(savedMap && movedMapOK) embedded_pdf=\(embeddedPDFOK) wholedoc=\(wholeDocRenderedOK) full_preview_w=\(fullPreviewWidthOK) wholedoc_pdf=\(wholeDocPDFOK) rev_toolbar=\(revertedToolbarOK) rev_dom=\(revertedDomOK)\n", stderr)
+            fputs("SUTTO_MARKMAP_E2E_FAIL toolbar=\(toolbarShowOK) embedded=\(embeddedRenderedOK) interactive=\(embeddedInteractiveOK) moved=\(savedMap && movedMapOK) unchanged=\(unchangedOK) embedded_pdf=\(embeddedPDFOK) wholedoc=\(wholeDocRenderedOK) full_preview_w=\(fullPreviewWidthOK) wholedoc_pdf=\(wholeDocPDFOK) rev_toolbar=\(revertedToolbarOK) rev_dom=\(revertedDomOK)\n", stderr)
         }
         return ok
     }
