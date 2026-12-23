@@ -131,6 +131,20 @@ struct PreviewDifferentialTests {
         }
     }
 
+    @Test("Generated suffixes, pre-existing numeric suffixes and reserved IDs share one collision domain")
+    func headingCollisions() {
+        let names = ["A", "a", "A 1", "A-1", "a-1-1", "A", "sutto-root", "sutto-root-1",
+                     "sutto-fn-2", "sutto-fn-2", "sutto-fnref-1-2", "A", "🔥 日本", "🔥 日本"]
+        var text = names.map { "## \($0)" }.joined(separator: "\n")
+        text += "\n\n" + String(repeating: "# A\n", count: 200)
+        let headings = MarkdownRenderer.extractHeadingTargets(from: MarkdownRenderer.render(text).blocks)
+        #expect(headings.prefix(names.count).map(\.id) == [
+            "a", "a-1", "a-1-1", "a-1-2", "a-1-1-1", "a-2", "sutto-root-1", "sutto-root-1-1",
+            "sutto-fn-2-1", "sutto-fn-2-2", "sutto-fnref-1-2-1", "a-3", "🔥-日本", "🔥-日本-1"
+        ])
+        #expect(headings.last?.id == "a-203")
+    }
+
     @Test("Task offsets are relative to each container across CR, CRLF, LF and surrogate pairs")
     func taskPositions() throws {
         for newline in ["\r", "\r\n", "\n"] {
