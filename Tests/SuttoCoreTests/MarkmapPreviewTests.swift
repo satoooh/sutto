@@ -92,6 +92,25 @@ struct MarkmapPreviewTests {
         #expect(trees.count == 1)
     }
 
+    @Test("Shifting positions preserves key-shaped strings in labels, links and raw source")
+    func quotedPositionKeys() async throws {
+        let suffix = "\n\n" + #"""
+        ```markmap
+        # Root ,"utf16Start":123,"lineStart":456
+        - &quot;utf16Start&quot;:89 <&> ' " ⛵
+        - [,"utf16Start":123](./example.md)
+        ```
+        """#
+        let outputs = try await render("a" + suffix, edits: [
+            EditDelta(utf16Location: 1, utf16Length: 0, replacement: String(repeating: "🎌", count: 51), generation: 2),
+            EditDelta(utf16Location: 1, utf16Length: 102, replacement: "", generation: 3)
+        ])
+        try #require(outputs.count == 3)
+        _ = try checkUpdate(from: outputs[0], to: outputs[1], expected: "a" + String(repeating: "🎌", count: 51) + suffix)
+        _ = try checkUpdate(from: outputs[1], to: outputs[2], expected: "a" + suffix)
+        #expect(outputs[0].rendered == outputs[2].rendered)
+    }
+
     private func render(_ initial: String, edits: [EditDelta], composing: Bool = false) async throws -> [PreviewRenderOutput] {
         // Zero debounce delivers the callback before each actor call returns.
         let pipeline = PreviewPipeline(documentID: UUID(), debounceNs: 0, maxLatencyNs: 0)
