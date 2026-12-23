@@ -57,6 +57,23 @@ struct MarkmapPreviewTests {
         #expect(decoded.map(\.root.lineStart) == maps.map { $0.lineStart + 1 })
     }
 
+    @Test("Renumbering repeated headings preserves the map and paragraph between them")
+    func alignedHeadingPatch() async throws {
+        let before = "# X\n\n```markmap\n# Keep\n```\n\n# A\n\nStable\n\n# A"
+        let after = before.replacingOccurrences(of: "# X", with: "# A")
+        let outputs = try await render(before, edits: [
+            EditDelta(utf16Location: 2, utf16Length: 1, replacement: "A", generation: 2)
+        ])
+        try #require(outputs.count == 2)
+        _ = try checkUpdate(from: outputs[0], to: outputs[1], expected: after)
+        let direct = BlockDiffer.diff(old: outputs[0].rendered.blocks, new: outputs[1].rendered.blocks)
+        for patch in [direct, outputs[1].patch] {
+            #expect(patch.hunks.map(\.oldStart) == [0, 2, 4])
+            #expect(patch.hunks.map(\.deleteCount) == [1, 1, 1])
+            #expect(!patch.hunks.flatMap(\.inserted).contains { $0.hasMarkmap })
+        }
+    }
+
     @Test("Typing before an open fence moves the root in both the rendered block and the patch")
     func openFence() async throws {
         let outputs = try await render("a\n```markmap", edits: [

@@ -181,6 +181,21 @@ struct PreviewDifferentialTests {
         }
     }
 
+    @Test("A hash match still requires identical HTML bytes and media flags")
+    func patchIdentity() {
+        func block(_ html: String, media: Bool = false) -> RenderedBlock {
+            RenderedBlock(kind: .paragraph, srcByteStart: 0, srcByteEnd: 1, lineStart: 0, lineEnd: 0,
+                          utf16Start: 0, utf16End: 1, contentHash: 42, hasMath: false, hasMermaid: false,
+                          hasAlert: false, hasMedia: media, html: html)
+        }
+        let a = block("é")
+        let b = block("e\u{301}")
+        let c = block("é", media: true)
+        #expect(BlockDiffer.diff(old: [a], new: [b]).totalInsertedCount == 1)
+        #expect(BlockDiffer.diff(old: [a], new: [c]).totalInsertedCount == 1)
+        #expect(BlockDiffer.diff(old: [a, b, c], new: [a, b, c]).hunks.isEmpty)
+    }
+
     @Test("Paragraph splits and joins, list additions and closed-fence edits only parse the affected blocks")
     func isolatedEdits() async throws {
         let source = """
