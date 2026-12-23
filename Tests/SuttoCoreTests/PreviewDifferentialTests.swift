@@ -249,6 +249,22 @@ struct PreviewDifferentialTests {
         #expect(BlockDiffer.diff(old: [a, b, c], new: [a, b, c]).hunks.isEmpty)
     }
 
+    @Test("The same array is a no-op until an edit detaches its storage")
+    func sharedBlockStorage() {
+        let blocks = MarkdownRenderer.render("# Title\n\nA\n\nB").blocks
+        var copy = blocks
+        #expect(BlockDiffer.diff(old: [], new: []).hunks.isEmpty)
+        #expect(BlockDiffer.diff(old: blocks, new: copy).hunks.isEmpty)
+        copy[1] = blocks[2]
+        let changed = BlockDiffer.diff(old: blocks, new: copy)
+        #expect(changed.hunks == [BlockEditHunk(oldStart: 1, deleteCount: 1, inserted: [BlockPatchItem(block: blocks[2])])])
+        copy = blocks
+        copy.removeLast()
+        #expect(BlockDiffer.diff(old: blocks, new: copy).hunks == [
+            BlockEditHunk(oldStart: 2, deleteCount: 1, inserted: [])
+        ])
+    }
+
     @Test("Paragraph splits and joins, list additions and closed-fence edits only parse the affected blocks")
     func isolatedEdits() async throws {
         let source = """

@@ -46,6 +46,9 @@ public enum BlockDiffer {
     public static func diff(old: [RenderedBlock], new: [RenderedBlock]) -> BlockDiffPatch {
         let oldCount = old.count
         let newCount = new.count
+        if oldCount == newCount && sharesStorage(old, new) {
+            return BlockDiffPatch(hunks: [])
+        }
 
         var prefix = 0
         let maxPrefix = min(oldCount, newCount)
@@ -85,6 +88,14 @@ public enum BlockDiffer {
             appendChanges(old: old[oldStart..<oldEnd], new: new[newStart..<newEnd], to: &hunks)
         }
         return BlockDiffPatch(hunks: hunks)
+    }
+
+    // Compare addresses only while both immutable buffers are alive. Independent
+    // arrays still need the exact byte and flag comparisons below.
+    private static func sharesStorage(_ a: [RenderedBlock], _ b: [RenderedBlock]) -> Bool {
+        a.withUnsafeBufferPointer { lhs in
+            b.withUnsafeBufferPointer { rhs in lhs.baseAddress == rhs.baseAddress }
+        }
     }
 
     // The C hash precedes tree embedding. Bucket identical fences by their
