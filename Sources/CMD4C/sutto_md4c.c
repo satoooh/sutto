@@ -62,15 +62,17 @@ static int buf_reserve(SuttoBuf *b, size_t extra) {
     return 0;
 }
 
-static void buf_append(SuttoBuf *b, const char *s, size_t n) {
+/* Most callbacks append a short HTML literal. Let Clang see the constant
+ * length at the copy site, leaving growth and overflow handling out of line. */
+static inline __attribute__((always_inline)) void buf_append(SuttoBuf *b, const char *s, size_t n) {
     if (n == 0 || b->oom) return;
-    if (buf_reserve(b, n) != 0) return;
+    if (n >= b->cap - b->len && buf_reserve(b, n) != 0) return;
     memcpy(b->data + b->len, s, n);
     b->len += n;
     b->data[b->len] = '\0';
 }
 
-static void buf_append_cstr(SuttoBuf *b, const char *s) {
+static inline __attribute__((always_inline)) void buf_append_cstr(SuttoBuf *b, const char *s) {
     buf_append(b, s, strlen(s));
 }
 
