@@ -181,6 +181,66 @@ struct PreviewDifferentialTests {
         }
     }
 
+    @Test("Paragraph splits and joins, list additions and closed-fence edits only parse the affected blocks")
+    func isolatedEdits() async throws {
+        let source = """
+        はじめに。
+
+        ここに改行と段落を追加します。
+
+        - task A
+        - task B
+
+        ```swift
+        let example = 1
+        ```
+
+        ````markmap
+        # 根
+        - 対象
+        ````
+
+        > ~~~markmap
+        > # 真ん中 ,"lineStart":99
+        > ~~~
+
+        ```markmap
+        ```
+        """
+        let edits = [
+            ("に改行", "に\n改行"), ("と段落", "と\n\n段落"),
+            ("task A", "task A\n- 日本語 🎌"), ("let example", "print(123)\nlet example"),
+            ("対象", "変更 🌱\n  - 孫"), ("対象", "🌱")
+        ]
+        for (old, new) in edits {
+            let range = (source as NSString).range(of: old)
+            try await check(.init(initial: source, edits: [
+                EditDelta(utf16Location: range.location, utf16Length: range.length, replacement: new, generation: 2),
+                EditDelta(utf16Location: range.location, utf16Length: new.utf16.count, replacement: old, generation: 3)
+            ]), local: true)
+        }
+    }
+
+    @Test("Ambiguous boundaries, reference definitions and changed fence structure require global parsing")
+    func structuralFallbacks() async throws {
+        let cases = [
+            ("```markmap\n# Root\n- 末尾\n```\n\nnext", "- 末尾", "```\nnew"),
+            ("A test\n\nNext", "test", "para\n\n# Next"),
+            ("[a]\n\n[a]: https://example.org", "example", "test"),
+            ("## A\n\n- simple\n- list\n\n## A", "list", "# A"),
+            ("Header\n===\n\n> quote\n\n- [ ] list\n\nend", "[ ] lis", "```"),
+            ("a paragraph\n\ntext", "paragraph", "paragraph\n```"),
+            ("---\ntitle:X\n\n...\n\nBody", ":X", ": X")
+        ]
+        for (initial, key, replacement) in cases {
+            let range = (initial as NSString).range(of: key)
+            try await check(.init(initial: initial, edits: [
+                EditDelta(utf16Location: range.location, utf16Length: range.length,
+                          replacement: replacement, generation: 2)
+            ]), local: false)
+        }
+    }
+
     @Test("A large table, long list, repeated headings and multiple embedded trees")
     func largeContainers() async throws {
         let table = "| A | B |\n| - | - |\n" + String(repeating: "| 🐳 | 値 & 行 |\n", count: 4096)
@@ -198,7 +258,7 @@ struct PreviewDifferentialTests {
         try await check(.init(initial: initial, edits: edits))
     }
 
-    private func check(_ batch: PreviewEditCases.Batch, ime: Bool = false) async throws {
+    private func check(_ batch: PreviewEditCases.Batch, ime: Bool = false, local: Bool? = nil) async throws {
         let pipeline = PreviewPipeline(documentID: UUID(), debounceNs: 0, maxLatencyNs: 0)
         let box = Latest()
         let settings = PreviewEditCases.settings
@@ -221,6 +281,7 @@ struct PreviewDifferentialTests {
 
             let current = try #require(box.output)
             try #require(current.generation == edit.generation && current.baseGeneration == previous.generation)
+            if let local { #expect(current.usedIncrementalFastPath == local, "Edit \(edit)") }
             let expected = MarkdownRenderer.render(String(source), settings: settings)
             try #require(!expected.didFail && !current.isFullRefresh)
             // String equality alone would allow canonically equivalent Unicode sequences.

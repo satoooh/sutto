@@ -121,7 +121,7 @@ public enum BlockDiffer {
         return BlockDiffPatch(hunks: hunks)
     }
 
-    private static func sameVisualContent(_ a: RenderedBlock, _ b: RenderedBlock) -> Bool {
+    static func sameVisualContent(_ a: RenderedBlock, _ b: RenderedBlock) -> Bool {
         a.contentHash == b.contentHash
             && a.kind == b.kind
             && a.hasMath == b.hasMath
