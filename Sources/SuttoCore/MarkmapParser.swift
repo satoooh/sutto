@@ -353,7 +353,8 @@ public enum MarkmapParser {
 
     public static func encodeJSON(_ doc: MarkmapDocument) -> String? {
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.withoutEscapingSlashes]
+        // The escaped tree is part of block HTML and therefore of DOM patch identity.
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         guard let data = try? encoder.encode(doc) else { return nil }
         return String(data: data, encoding: .utf8)
     }

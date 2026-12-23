@@ -6,6 +6,34 @@ import Testing
 struct MarkmapPreviewTests {
     private let settings = ExtensionSettings(markmapEnabled: true)
 
+    @Test("Every tree uses sorted JSON keys and equal-position edits preserve unrelated maps")
+    func stableAttributes() throws {
+        let text = PreviewEditCases.mixed
+        let reference = MarkdownRenderer.render(text, settings: settings)
+        let html = reference.blocks.map(\.html)
+        let decoded = try trees(in: html)
+        try #require(decoded.count >= 4)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        for tree in decoded {
+            let expected = String(decoding: try encoder.encode(tree), as: UTF8.self)
+            let json = try #require(MarkmapParser.encodeJSON(tree))
+            try #require(json.utf8.elementsEqual(expected.utf8))
+            let attribute = "data-markmap-tree=\"\(MarkdownExportHTML.escapeHTML(expected))\""
+            #expect(html.contains { $0.range(of: attribute, options: .literal) != nil })
+        }
+        for _ in 0..<16 {
+            let again = MarkdownRenderer.render(text, settings: settings)
+            #expect(again.blocks.count == reference.blocks.count)
+            #expect(zip(again.blocks, reference.blocks).allSatisfy { $0.html.utf8.elementsEqual($1.html.utf8) })
+            #expect(BlockDiffer.diff(old: reference.blocks, new: again.blocks).hunks.isEmpty)
+        }
+        let edited = MarkdownRenderer.render(text.replacingOccurrences(of: "Text", with: "Body"), settings: settings)
+        let patch = BlockDiffer.diff(old: reference.blocks, new: edited.blocks)
+        #expect(patch.totalInsertedCount == 1)
+        #expect(!patch.hunks.flatMap(\.inserted).contains { $0.hasMarkmap })
+    }
+
     @Test("Typing before an open fence moves the root in both the rendered block and the patch")
     func openFence() async throws {
         let outputs = try await render("a\n```markmap", edits: [
@@ -101,7 +129,7 @@ struct MarkmapPreviewTests {
         }
         #expect(display == blocks.map(BlockPatchItem.init))
 
-        // JSON object key order can differ between independent renders.
+        #expect(blocks == expected.blocks)
         let actual = try trees(in: display.map(\.html))
         let reference = try trees(in: expected.blocks.map(\.html))
         #expect(actual == reference)

@@ -1,0 +1,190 @@
+import Foundation
+import Testing
+@testable import SuttoCore
+
+// Keep this generator independent of the renderer so the same stream can be
+// replayed against a separately compiled, unmodified SuttoCore.
+enum PreviewEditCases {
+    static let settings = ExtensionSettings(
+        githubAlertsEnabled: true, texMathEnabled: true, mermaidEnabled: true, markmapEnabled: true
+    )
+    static let mixed = """
+    # 重複
+
+    Text é e\u{301} 日本語 👩🏽‍💻 and **bold** & <markup>.
+
+    ````markmap
+    # "根" & 葉
+    - [x] **項目** / 🌱
+      - [リンク](https://example.org)
+    ```
+    ````
+
+    - item
+      ```markmap
+      # inner
+      ```
+    - tail
+
+    > ~~~markmap
+    > # quote
+    > ~~~
+    >
+    > ~~~markmap
+    > ~~~
+
+    # 重複
+
+    | A | B |
+    | - | - |
+    | 1 | 2 |
+
+    ```swift
+    let x = "🐋"
+    ```
+
+    ```markmap
+    ---
+    layout: balanced
+    ---
+    # root
+    - A
+      - child
+    ```
+    """
+
+    struct Batch {
+        let initial: String
+        let edits: [EditDelta]
+    }
+
+    static func batches(seed: UInt64 = 0x5A77_022, count: Int = 192) -> [Batch] {
+        var state = seed
+        func choose(_ n: Int) -> Int {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return Int(state >> 32) % n
+        }
+        let starts = [
+            mixed, "Intro\n\n" + mixed, mixed.replacingOccurrences(of: "\n", with: "\r\n"),
+            "---\ntitle: 例 🎌\n---\n\n" + mixed,
+            "One\nTwo\n\n- first\n- second\n\n## Heading\n\nText\n\n```markmap\n# Root\n- leaf\n```\n",
+            "foo\n\nbar\n\n```markmap\n", "Header\n===\n\n> quote\n\n- [ ] list\n\nend",
+            "[ref]\n\n[ref]: https://example.org\n\nA[^n]\n\n[^n]: note\n",
+            "---\ntitle:X\n\n...\n\nplain text", "空\r文\r\r~~~markmap\r# map\r~~~", ""
+        ]
+        let pastes = [
+            "", "", "", "x", "あ", "文書", "🌸", "か\u{3099}", "\u{301}", "👩‍💻", "&\"<>'",
+            "\n", "\r", "\r\n", "\n\n", "\n- 新規", "\n\n## 重複\n\n", "   ", "\t",
+            "```", "\n````\n", "\n~~~\n", "\n```markmap\n# 根\n- 新🌸\n```\n", "---\n",
+            "## ", "[x]", "[ref]: /url", "[^n]", "- ", ">", " | ", "`code`", "*", "_", "$y$",
+            "---\ntitle: 設定\n---\n", "\n| A | B |\n| - | - |\n| 1 | 2 |\n", "\\", "\u{0}"
+        ]
+        return (0..<count).map { id in
+            let initial = starts[id % starts.count]
+            let buffer = NSMutableString(string: initial)
+            var edits: [EditDelta] = []
+            for step in 0..<20 {
+                var start = choose(buffer.length + 1)
+                if step.isMultiple(of: 5) {
+                    let target = ["根", "日本語", "```", "重複", "leaf", "title:", "item"][choose(7)]
+                    let range = buffer.range(of: target)
+                    if range.location != NSNotFound { start = range.location + range.length }
+                }
+                let end = start + choose(min(buffer.length - start, step.isMultiple(of: 4) ? 25 : 3) + 1)
+                let replacement = pastes[choose(pastes.count)]
+                let delta = EditDelta(utf16Location: start, utf16Length: end - start,
+                                      replacement: replacement, generation: UInt64(step + 2))
+                buffer.replaceCharacters(in: NSRange(location: start, length: end - start), with: replacement)
+                edits.append(delta)
+            }
+            return Batch(initial: initial, edits: edits)
+        }
+    }
+}
+
+@Suite("Preview differential rendering")
+struct PreviewDifferentialTests {
+    private final class Latest: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: PreviewRenderOutput?
+        func record(_ output: PreviewRenderOutput) { lock.withLock { value = output } }
+        var output: PreviewRenderOutput? { lock.withLock { value } }
+    }
+
+    @Test("Replay 3,840 seeded UTF-16 edits, including IME batches and partial surrogate pairs")
+    func randomizedEdits() async throws {
+        for (index, batch) in PreviewEditCases.batches().enumerated() {
+            try await check(batch, ime: index.isMultiple(of: 7))
+        }
+    }
+
+    @Test("A large table, long list, repeated headings and multiple embedded trees")
+    func largeContainers() async throws {
+        let table = "| A | B |\n| - | - |\n" + String(repeating: "| 🐳 | 値 & 行 |\n", count: 4096)
+        let list = String(repeating: "- [ ] 項目 👩‍💻\n", count: 4096)
+        let initial = PreviewEditCases.mixed + "\n\n" + table + "\n" + list + "\n" + PreviewEditCases.mixed
+        let buffer = NSMutableString(string: initial)
+        var edits: [EditDelta] = []
+        for (key, text) in [("Text", "Text🌸"), ("項目 👩‍💻", "項目\n- 追加"), ("値 & 行", "値"),
+                            ("重複", "別名"), ("# root", "# 根\n- もう一つ"), ("```swift", "````swift")] {
+            let range = buffer.range(of: key)
+            edits.append(EditDelta(utf16Location: range.location, utf16Length: range.length,
+                                   replacement: text, generation: UInt64(edits.count + 2)))
+            buffer.replaceCharacters(in: range, with: text)
+        }
+        try await check(.init(initial: initial, edits: edits))
+    }
+
+    private func check(_ batch: PreviewEditCases.Batch, ime: Bool = false) async throws {
+        let pipeline = PreviewPipeline(documentID: UUID(), debounceNs: 0, maxLatencyNs: 0)
+        let box = Latest()
+        let settings = PreviewEditCases.settings
+        let source = NSMutableString(string: batch.initial)
+        await pipeline.setOutputHandler { box.record($0) }
+        await pipeline.activate(snapshot: batch.initial, generation: 1, settings: settings, isComposingIME: false)
+        var previous = try #require(box.output)
+        var display = previous.rendered.blocks.map(BlockPatchItem.init)
+        for (i, edit) in batch.edits.enumerated() {
+            if ime && i.isMultiple(of: 2) { await pipeline.setIMEComposing(true) }
+            let accepted = await pipeline.enqueueDelta(edit)
+            try #require(accepted)
+            source.replaceCharacters(in: NSRange(location: edit.utf16Location, length: edit.utf16Length),
+                                     with: edit.replacement)
+            if ime {
+                try #require(box.output?.generation == previous.generation)
+                if i.isMultiple(of: 2) && i + 1 < batch.edits.count { continue }
+                await pipeline.setIMEComposing(false)
+            }
+
+            let current = try #require(box.output)
+            try #require(current.generation == edit.generation && current.baseGeneration == previous.generation)
+            let expected = MarkdownRenderer.render(String(source), settings: settings)
+            try #require(!expected.didFail && !current.isFullRefresh)
+            // String equality alone would allow canonically equivalent Unicode sequences.
+            let matches = current.rendered == expected && zip(current.rendered.blocks, expected.blocks).allSatisfy {
+                $0.html.utf8.elementsEqual($1.html.utf8)
+            }
+            if !matches {
+                let difference = zip(current.rendered.blocks, expected.blocks).first {
+                    $0 != $1 || !$0.html.utf8.elementsEqual($1.html.utf8)
+                }
+                Issue.record("Edit \(edit) on \(String(source).debugDescription.prefix(1024)), fast=\(current.usedIncrementalFastPath), mismatch \(String(describing: difference).prefix(2048))")
+                throw Mismatch.render
+            }
+            // Mirror PreviewShellScriptBridge.applyPatch, which uses old indices in reverse.
+            for hunk in current.patch.hunks.reversed() {
+                let end = hunk.oldStart + hunk.deleteCount
+                try #require(hunk.oldStart >= 0 && hunk.deleteCount >= 0 && end <= display.count)
+                display.replaceSubrange(hunk.oldStart..<end, with: hunk.inserted)
+            }
+            let target = expected.blocks.map(BlockPatchItem.init)
+            let correctPatch = display == target && zip(display, target).allSatisfy {
+                $0.html.utf8.elementsEqual($1.html.utf8)
+            }
+            try #require(correctPatch, "Patch mismatch at \(edit)")
+            previous = current
+        }
+    }
+
+    private enum Mismatch: Error { case render }
+}
