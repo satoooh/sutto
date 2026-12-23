@@ -4,7 +4,7 @@ import Foundation
 /// Reparse only when the block types and surrounding separators rule out
 /// changes to Markdown outside that region.
 struct PreviewLocalEdit {
-    private enum Scope { case inline, paragraphs, list, code, table }
+    private enum Scope { case inline, isolated, headings }
 
     private let first: Int
     private let last: Int
@@ -25,13 +25,14 @@ struct PreviewLocalEdit {
         case .paragraph where blocks[last].kind == .paragraph:
             scope = first == last && block.lineStart == block.lineEnd
                 && Self.isSafeInlineParagraphText(oldSlice) && Self.isSafeInlineParagraphText(delta.replacement)
-                ? .inline : .paragraphs
+                ? .inline : .isolated
         case .list where first == last && start >= block.utf16Start + 2:
-            scope = .list
-        case .code where first == last:
-            scope = .code
-        case .table where first == last:
-            scope = .table
+            scope = .isolated
+        case .code, .table:
+            guard first == last else { return nil }
+            scope = .isolated
+        case .heading where first == last:
+            scope = .headings
         default:
             return nil
         }
@@ -55,11 +56,14 @@ struct PreviewLocalEdit {
     func render(
         in mirror: PreviewDocumentMirror, replacing old: [RenderedBlock], settings: ExtensionSettings
     ) -> (document: RenderedDocument, patch: BlockDiffPatch)? {
+        if scope == .headings {
+            return renderHeadings(in: mirror, replacing: old, settings: settings)
+        }
         let start = old[first]
         let end = old[last].utf16End + utf16Delta
         let length = end - start.utf16Start
         guard length > 0,
-              scope == .inline || isolated(in: mirror, start: start.utf16Start, end: end),
+              scope == .inline || isolated(in: mirror, block: start, end: end),
               let slice = mirror.substring(utf16Location: start.utf16Start, utf16Length: length),
               let firstByte = slice.utf8.first, firstByte != 0x20, firstByte != 0x09,
               !Self.containsLinkRefMarkerUTF8(slice)
@@ -109,6 +113,10 @@ struct PreviewLocalEdit {
             ])
         }
 
+        return (Self.document(with: blocks), patch)
+    }
+
+    private static func document(with blocks: [RenderedBlock]) -> RenderedDocument {
         var math = false, mermaid = false, alerts = false, markmap = false
         for block in blocks {
             math = math || block.hasMath
@@ -116,17 +124,80 @@ struct PreviewLocalEdit {
             alerts = alerts || block.hasAlert
             markmap = markmap || block.hasMarkmap
         }
-        return (RenderedDocument(blocks: blocks, hasMath: math, hasMermaid: mermaid,
-                                 hasAlerts: alerts, hasMarkmap: markmap), patch)
+        return RenderedDocument(blocks: blocks, hasMath: math, hasMermaid: mermaid,
+                                hasAlerts: alerts, hasMarkmap: markmap)
     }
 
-    private func isolated(in mirror: PreviewDocumentMirror, start: Int, end: Int) -> Bool {
+    // Slug assignment depends on every preceding heading, including generated
+    // numeric suffixes. Reparse the ordered ATX headings through MD4C itself.
+    // Setext headings, trimmed closing markers and headings inside containers
+    // require their surrounding Markdown, so leave those documents to the full parser.
+    private func renderHeadings(
+        in mirror: PreviewDocumentMirror, replacing old: [RenderedBlock], settings: ExtensionSettings
+    ) -> (document: RenderedDocument, patch: BlockDiffPatch)? {
+        var source = ""
+        var byteDelta = 0
+        var count = 0
+        for (index, block) in old.enumerated() {
+            switch block.kind {
+            case .heading:
+                let start = block.utf16Start + (index > first ? utf16Delta : 0)
+                let end = block.utf16End + (index >= first ? utf16Delta : 0)
+                guard block.lineStart == block.lineEnd,
+                      mirror.utf16Unit(at: start) == 0x23,
+                      end == mirror.utf16Length || mirror.utf16Unit(at: end) == 10 || mirror.utf16Unit(at: end) == 13,
+                      let line = mirror.substring(utf16Location: start, utf16Length: end - start)
+                else { return nil }
+                if index == first {
+                    guard !line.utf8.contains(10), !line.utf8.contains(13), !Self.containsLinkRefMarkerUTF8(line)
+                    else { return nil }
+                    byteDelta = line.utf8.count - (block.srcByteEnd - block.srcByteStart)
+                }
+                source.append(line)
+                source.append("\n\n")
+                count += 1
+            case .list, .quote, .alert, .footnoteSection, .other:
+                if block.html.contains("<h") { return nil }
+            default:
+                continue
+            }
+        }
+
+        let headings = MarkdownRenderer.render(source, settings: settings)
+        guard !headings.didFail, headings.blocks.count == count else { return nil }
+        var blocks: [RenderedBlock] = []
+        blocks.reserveCapacity(old.count)
+        var cursor = 0
+        for (index, block) in old.enumerated() {
+            let bytes = index > first ? byteDelta : 0
+            let units = index > first ? utf16Delta : 0
+            if block.kind == .heading {
+                let heading = headings.blocks[cursor]
+                cursor += 1
+                guard heading.kind == .heading,
+                      let positioned = heading.shifted(bytes: block.srcByteStart + bytes - heading.srcByteStart,
+                                                       units: block.utf16Start + units - heading.utf16Start,
+                                                       lines: block.lineStart - heading.lineStart)
+                else { return nil }
+                blocks.append(positioned)
+            } else if bytes == 0 && units == 0 {
+                blocks.append(block)
+            } else {
+                guard let moved = block.shifted(bytes: bytes, units: units, lines: 0) else { return nil }
+                blocks.append(moved)
+            }
+        }
+        return (Self.document(with: blocks), BlockDiffer.diff(old: old, new: blocks))
+    }
+
+    private func isolated(in mirror: PreviewDocumentMirror, block: RenderedBlock, end: Int) -> Bool {
+        let start = block.utf16Start
         // A blank line on each side prevents lazy continuation and Setext/table lookahead.
         guard start == 0 || (mirror.utf16Unit(at: start - 2) == 10 && mirror.utf16Unit(at: start - 1) == 10)
         else { return false }
         if end == mirror.utf16Length { return true }
         guard mirror.utf16Unit(at: end) == 10 && mirror.utf16Unit(at: end + 1) == 10 else { return false }
-        if scope == .list, let next = mirror.utf16Unit(at: end + 2) {
+        if block.kind == .list, let next = mirror.utf16Unit(at: end + 2) {
             // A following indented line or sibling marker can extend the list across the gap.
             return ![9, 10, 13, 32, 45].contains(next)
         }
@@ -134,11 +205,9 @@ struct PreviewLocalEdit {
     }
 
     private func matchesScope(_ blocks: [RenderedBlock], slice: String, old: RenderedBlock) -> Bool {
-        switch scope {
-        case .inline:
-            return blocks.count == 1 && blocks[0].kind == .paragraph
-        case .paragraphs:
-            return blocks.allSatisfy { $0.kind == .paragraph }
+        switch old.kind {
+        case .paragraph:
+            return (scope != .inline || blocks.count == 1) && blocks.allSatisfy { $0.kind == .paragraph }
         case .table:
             return blocks.count == 1 && blocks[0].kind == .table
         case .list:
@@ -162,6 +231,8 @@ struct PreviewLocalEdit {
                   let closer = MarkdownSyntaxHighlighter.parseFenceLine(in: ns, start: lastBreak + 1, end: ns.length)
             else { return false }
             return closer.isClosingOnly && opener.char == closer.char && closer.count >= opener.count
+        default:
+            return false
         }
     }
 

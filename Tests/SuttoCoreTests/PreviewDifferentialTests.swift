@@ -241,6 +241,45 @@ struct PreviewDifferentialTests {
         }
     }
 
+    @Test("ATX edits preserve duplicate, generated and reserved heading IDs downstream")
+    func headingEdits() async throws {
+        let source = """
+        # Same
+
+        Text.
+
+        ## Change
+
+        ## Same 1
+
+        - item
+
+        ### Same
+
+        ```markmap
+        # Map
+        ```
+
+        ## sutto-root
+
+        ## Same 1 1
+
+        ## Same
+        """
+        let range = (source as NSString).range(of: "Change")
+        for name in ["Same", "Same 1", "sutto-root", "sutto-fn-1", "**見出し** 🌷", "[link](#same)"] {
+            try await check(.init(initial: source, edits: [
+                EditDelta(utf16Location: range.location, utf16Length: range.length, replacement: name, generation: 2),
+                EditDelta(utf16Location: range.location, utf16Length: name.utf16.count, replacement: "Change", generation: 3)
+            ]), local: true)
+        }
+        for extra in ["\n\n> ## Same", "\n\n- # Same", "\n\nSetext\n---", "\n\n# Closing ###"] {
+            try await check(.init(initial: source + extra, edits: [
+                EditDelta(utf16Location: range.location, utf16Length: range.length, replacement: "Same", generation: 2)
+            ]), local: false)
+        }
+    }
+
     @Test("A large table, long list, repeated headings and multiple embedded trees")
     func largeContainers() async throws {
         let table = "| A | B |\n| - | - |\n" + String(repeating: "| 🐳 | 値 & 行 |\n", count: 4096)
