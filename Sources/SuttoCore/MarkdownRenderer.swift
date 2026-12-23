@@ -1,5 +1,6 @@
 import CMD4C
 import Foundation
+import os
 
 public enum BlockKind: UInt32, Sendable, Equatable, Codable {
     case paragraph = 0
@@ -153,7 +154,6 @@ public enum MarkdownRenderer {
             flags |= SUTTO_OPT_MARKMAP.rawValue
         }
 
-        let markdownNS = markdown as NSString
         var utf8 = parseInput
         return utf8.withUTF8 { buffer -> RenderedDocument in
             guard let base = buffer.baseAddress else {
@@ -170,38 +170,28 @@ public enum MarkdownRenderer {
                 return RenderedDocument(blocks: prefixBlocks, hasMath: false, hasMermaid: false, hasAlerts: false, hasMarkmap: false, didFail: false)
             }
 
+            let mapHTML = (cResult.doc_flags & SUTTO_BLOCK_FLAG_HAS_MARKMAP.rawValue) == 0
+                ? [] : renderMaps(in: UnsafeBufferPointer(start: cBlocks, count: cResult.block_count),
+                                  source: markdown, utf16Offset: utf16Offset, lineOffset: lineOffset)
+            var mapIndex = 0
             var blocks: [RenderedBlock] = prefixBlocks
             blocks.reserveCapacity(prefixBlocks.count + cResult.block_count)
 
             for i in 0..<cResult.block_count {
                 let b = cBlocks[i]
                 let blockHasMarkmap = (b.flags & SUTTO_BLOCK_FLAG_HAS_MARKMAP.rawValue) != 0
-                let rawHTML: String
-                // Embedded trees acquire absolute positions after the C comparison.
-                if b.html_backref != 0 && !blockHasMarkmap {
-                    rawHTML = blocks[blocks.count - Int(b.html_backref)].html
-                } else if let htmlPtr = b.html, b.html_len > 0 {
-                    let bytes = UnsafeBufferPointer(
-                        start: UnsafeRawPointer(htmlPtr).assumingMemoryBound(to: UInt8.self),
-                        count: b.html_len
-                    )
-                    rawHTML = String(decoding: bytes, as: UTF8.self)
+                let html: String
+                if blockHasMarkmap {
+                    html = mapHTML[mapIndex]
+                    mapIndex += 1
+                } else if b.html_backref != 0 {
+                    html = blocks[blocks.count - Int(b.html_backref)].html
                 } else {
-                    rawHTML = ""
+                    html = rawHTML(b)
                 }
                 let blockLineStart = Int(b.line_start) + lineOffset
                 let blockUTF16Start = Int(b.utf16_start) + utf16Offset
                 let blockUTF16End = Int(b.utf16_end) + utf16Offset
-                let html = blockHasMarkmap
-                    ? attachMarkmapTrees(
-                        inHTML: rawHTML,
-                        standalone: b.kind == SUTTO_BLOCK_CODE,
-                        sourceNS: markdownNS,
-                        blockUTF16Start: blockUTF16Start,
-                        blockUTF16End: blockUTF16End,
-                        blockLineStart: blockLineStart
-                    )
-                    : rawHTML
                 blocks.append(
                     RenderedBlock(
                         kind: BlockKind(cKind: b.kind),
@@ -327,6 +317,48 @@ public enum MarkdownRenderer {
             }
         }
         return String(decoding: bytes, as: UTF8.self)
+    }
+
+    private static func rawHTML(_ block: SuttoRenderedBlock) -> String {
+        guard let html = block.html, block.html_len > 0 else { return "" }
+        let bytes = UnsafeRawPointer(html).assumingMemoryBound(to: UInt8.self)
+        return String(decoding: UnsafeBufferPointer(start: bytes, count: block.html_len), as: UTF8.self)
+    }
+
+    private struct MapInput: Sendable {
+        let html: String
+        let standalone: Bool
+        let start: Int
+        let end: Int
+        let line: Int
+    }
+
+    private static func renderMaps(
+        in blocks: UnsafeBufferPointer<SuttoRenderedBlock>, source: String, utf16Offset: Int, lineOffset: Int
+    ) -> [String] {
+        // Only immutable Swift values cross threads. The C arena and block
+        // pointers remain confined to this call, and the two ranges stay ordered.
+        let inputs = blocks.compactMap { block -> MapInput? in
+            guard block.flags & SUTTO_BLOCK_FLAG_HAS_MARKMAP.rawValue != 0 else { return nil }
+            return MapInput(html: rawHTML(block), standalone: block.kind == SUTTO_BLOCK_CODE,
+                            start: Int(block.utf16_start) + utf16Offset, end: Int(block.utf16_end) + utf16Offset,
+                            line: Int(block.line_start) + lineOffset)
+        }
+        @Sendable func render(_ range: Range<Int>) -> [String] {
+            let ns = source as NSString
+            return inputs[range].map {
+                attachMarkmapTrees(inHTML: $0.html, standalone: $0.standalone, sourceNS: ns,
+                                   blockUTF16Start: $0.start, blockUTF16End: $0.end, blockLineStart: $0.line)
+            }
+        }
+        // Keep small renders and individual fence edits on the caller's thread.
+        guard inputs.count >= 32 else { return render(inputs.indices) }
+        let halves = OSAllocatedUnfairLock(initialState: [[String]](repeating: [], count: 2))
+        DispatchQueue.concurrentPerform(iterations: 2) { part in
+            let html = render((part * inputs.count / 2)..<((part + 1) * inputs.count / 2))
+            halves.withLock { $0[part] = html }
+        }
+        return halves.withLock { $0[0] + $0[1] }
     }
 
     private static let markmapOpenMarker = "<div class=\"sutto-markmap-block\"><pre class=\"sutto-markmap-source\"><code class=\"language-markmap\">"

@@ -6,6 +6,28 @@ import Testing
 struct MarkmapPreviewTests {
     private let settings = ExtensionSettings(markmapEnabled: true)
 
+    @Test("Independent maps preserve input order, positions and bytes across repeated full renders")
+    func orderedMaps() throws {
+        var source = "---\ntitle: 地図\n---\n\n"
+        var expected: [MarkmapDocument] = []
+        for i in 0..<33 {
+            source += "第 \(i) 章 🌱\n\n```markmap\n"
+            let body = "# 設計 \(i)\n- [x] 子 \(i) & 🍀\n"
+            expected.append(MarkmapParser.parse(body, baseLineOffset: source.utf8.filter { $0 == 10 }.count,
+                                                 baseUTF16Offset: source.utf16.count))
+            source += body + "```\n\n"
+        }
+        let first = MarkdownRenderer.render(source, settings: settings)
+        let initial = try trees(in: first.blocks.map(\.html))
+        #expect(initial == expected)
+        for _ in 0..<10 {
+            let next = MarkdownRenderer.render(source, settings: settings)
+            #expect(next.blocks.count == first.blocks.count)
+            #expect(zip(first.blocks, next.blocks).allSatisfy { $0.html.utf8.elementsEqual($1.html.utf8) })
+            #expect(BlockDiffer.diff(old: first.blocks, new: next.blocks).hunks.isEmpty)
+        }
+    }
+
     @Test("Standalone map fences retain their raw body, escaping and absolute tree locations")
     func standaloneFences() throws {
         for newline in ["\n", "\r\n"] {
