@@ -579,16 +579,33 @@ public actor PreviewPipeline {
             html: localBlock.html
         )
 
-        var updatedBlocks = lastRenderedBlocks
-        updatedBlocks[fast.blockIndex] = updatedBlock
+        // Append the shifted suffix once instead of copying and then replacing every block.
+        var updatedBlocks: [RenderedBlock] = []
+        updatedBlocks.reserveCapacity(lastRenderedBlocks.count)
+        updatedBlocks.append(contentsOf: lastRenderedBlocks[..<fast.blockIndex])
+        updatedBlocks.append(updatedBlock)
+        let suffix = lastRenderedBlocks[(fast.blockIndex + 1)...]
+        var shiftedMarkmap = false
         if fast.utf16Delta != 0 || fast.utf8Delta != 0 {
-            for i in (fast.blockIndex + 1)..<updatedBlocks.count {
-                updatedBlocks[i] = updatedBlocks[i].shifted(byteDelta: fast.utf8Delta, utf16Delta: fast.utf16Delta)
+            for block in suffix {
+                let html: String
+                if block.hasMarkmap && fast.utf16Delta != 0 {
+                    guard let shifted = block.shiftingMarkmapHTML(by: fast.utf16Delta) else { return nil }
+                    html = shifted
+                    shiftedMarkmap = true
+                } else {
+                    html = block.html
+                }
+                updatedBlocks.append(block.shifted(byteDelta: fast.utf8Delta, utf16Delta: fast.utf16Delta, html: html))
             }
+        } else {
+            updatedBlocks.append(contentsOf: suffix)
         }
 
         let patch: BlockDiffPatch
-        if updatedBlock.contentHash == oldBlock.contentHash && updatedBlock.html == oldBlock.html {
+        if shiftedMarkmap {
+            patch = BlockDiffer.diff(old: lastRenderedBlocks, new: updatedBlocks)
+        } else if updatedBlock.contentHash == oldBlock.contentHash && updatedBlock.html == oldBlock.html {
             patch = BlockDiffPatch(hunks: [])
         } else {
             let hunk = BlockEditHunk(
@@ -642,7 +659,28 @@ public actor PreviewPipeline {
 }
 
 private extension RenderedBlock {
-    func shifted(byteDelta: Int, utf16Delta: Int) -> RenderedBlock {
+    // Markmap nodes store absolute UTF-16 offsets. A container can hold several trees.
+    // Keep the MD4C hash, which is computed before MarkdownRenderer embeds these trees.
+    func shiftingMarkmapHTML(by delta: Int) -> String? {
+        let marker = "<div class=\"sutto-markmap-block\" data-markmap-tree=\""
+        var remaining = html[...]
+        var result = ""
+        while let start = remaining.range(of: marker)?.upperBound {
+            guard let end = remaining[start...].firstIndex(of: "\"") else { return nil }
+            let json = MarkdownExportHTML.unescapeHTML(String(remaining[start..<end]))
+            guard let tree = try? JSONDecoder().decode(MarkmapDocument.self, from: Data(json.utf8)) else { return nil }
+            let moved = MarkmapDocument(root: tree.root.shifted(by: delta), options: tree.options, nodeCount: tree.nodeCount)
+            guard let updated = MarkmapParser.encodeJSON(moved) else { return nil }
+            result += remaining[..<start]
+            result += MarkdownExportHTML.escapeHTML(updated)
+            remaining = remaining[end...]
+        }
+        guard !result.isEmpty else { return nil }
+        result += remaining
+        return result
+    }
+
+    func shifted(byteDelta: Int, utf16Delta: Int, html: String) -> RenderedBlock {
         RenderedBlock(
             kind: kind,
             srcByteStart: srcByteStart + byteDelta,
@@ -658,6 +696,16 @@ private extension RenderedBlock {
             hasMedia: hasMedia,
             hasMarkmap: hasMarkmap,
             html: html
+        )
+    }
+}
+
+private extension MarkmapNode {
+    func shifted(by delta: Int) -> MarkmapNode {
+        MarkmapNode(
+            id: id, title: title, tokens: tokens, depth: depth,
+            lineStart: lineStart, utf16Start: utf16Start + delta, checked: checked,
+            children: children.map { $0.shifted(by: delta) }
         )
     }
 }
