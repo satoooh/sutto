@@ -194,12 +194,16 @@ struct MarkmapPreviewTests {
         """#
         let outputs = try await render("a" + suffix, edits: [
             EditDelta(utf16Location: 1, utf16Length: 0, replacement: String(repeating: "🎌", count: 51), generation: 2),
-            EditDelta(utf16Location: 1, utf16Length: 102, replacement: "", generation: 3)
+            EditDelta(utf16Location: 1, utf16Length: 102, replacement: "", generation: 3),
+            EditDelta(utf16Location: 1, utf16Length: 0, replacement: "\n\n新段落", generation: 4),
+            EditDelta(utf16Location: 1, utf16Length: 5, replacement: "", generation: 5)
         ])
-        try #require(outputs.count == 3)
+        try #require(outputs.count == 5)
         _ = try checkUpdate(from: outputs[0], to: outputs[1], expected: "a" + String(repeating: "🎌", count: 51) + suffix)
         _ = try checkUpdate(from: outputs[1], to: outputs[2], expected: "a" + suffix)
-        #expect(outputs[0].rendered == outputs[2].rendered)
+        _ = try checkUpdate(from: outputs[2], to: outputs[3], expected: "a\n\n新段落" + suffix)
+        _ = try checkUpdate(from: outputs[3], to: outputs[4], expected: "a" + suffix)
+        #expect(outputs[0].rendered == outputs[4].rendered)
     }
 
     private func render(_ initial: String, edits: [EditDelta], composing: Bool = false) async throws -> [PreviewRenderOutput] {
