@@ -157,7 +157,7 @@ struct PreviewLocalEdit {
                 source.append("\n\n")
                 count += 1
             case .list, .quote, .alert, .footnoteSection, .other:
-                if block.html.contains("<h") { return nil }
+                if Self.hasNestedHeading(in: block.html) { return nil }
             default:
                 continue
             }
@@ -214,8 +214,8 @@ struct PreviewLocalEdit {
             // A heading inside a container participates in global slug numbering.
             // An open fence in a list can consume blank lines beyond the old span.
             return blocks.count == 1 && blocks[0].kind == .list
-                && !old.html.contains("<h") && !blocks[0].html.contains("<h")
-                && !old.html.contains("<pre") && !blocks[0].html.contains("<pre")
+                && !Self.hasNestedHeading(in: old.html, checkCode: true)
+                && !Self.hasNestedHeading(in: blocks[0].html, checkCode: true)
                 && !slice.utf8.contains(13)
                 && slice.utf8.split(separator: 10, omittingEmptySubsequences: false).allSatisfy {
                     $0.starts(with: [0x2D, 0x20]) && $0.count > 2
@@ -232,6 +232,19 @@ struct PreviewLocalEdit {
             else { return false }
             return closer.isClosingOnly && opener.char == closer.char && closer.count >= opener.count
         default:
+            return false
+        }
+    }
+
+    // MD4C escapes user-provided '<' and emits its own tags in lowercase ASCII.
+    // No Unicode collation or substring construction is needed on this path.
+    private static func hasNestedHeading(in html: String, checkCode: Bool = false) -> Bool {
+        var text = html
+        return text.withUTF8 { bytes in
+            for i in bytes.indices where bytes[i] == 0x3C {
+                let tag = bytes[(i + 1)...]
+                if tag.first == 0x68 || (checkCode && tag.starts(with: "pre".utf8)) { return true }
+            }
             return false
         }
     }
