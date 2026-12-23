@@ -540,8 +540,17 @@ static void build_unique_slug(SuttoRenderCtx *r) {
         snprintf(suffix, sizeof(suffix), "-%u", base->next_suffix++);
         buf_append_cstr(slug, suffix);
         if (slug->oom) return;
+        /* For "sutto-fn" and "sutto-fnref-<digits>", every numeric suffix
+         * is reserved. Normalization collapses adjacent dashes, so "--N"
+         * cannot collide with a normalized heading or its ordinary "-N". */
+        if (slug_is_reserved(slug->data, slug->len)) {
+            slug->len = len;
+            buf_append_cstr(slug, "-");
+            buf_append_cstr(slug, suffix);
+            if (slug->oom) return;
+        }
         hash = fnv1a_hash(0, 0, slug->data, slug->len);
-    } while (slug_is_reserved(slug->data, slug->len) || slug_map_find(&r->slugs, slug->data, hash));
+    } while (slug_map_find(&r->slugs, slug->data, hash));
     if (slug_map_insert(&r->slugs, slug->data, slug->len, hash) == NULL) r->oom = 1;
 }
 

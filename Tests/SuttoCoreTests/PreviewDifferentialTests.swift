@@ -155,6 +155,59 @@ struct PreviewDifferentialTests {
         #expect(headings.last?.id == "a-203")
     }
 
+    @Test("Duplicate headings cannot consume footnote or reference IDs")
+    func footnotePrefixHeadings() {
+        let names = [
+            "sutto-fn", "SUTTO FN", "sutto--fn", "sutto-fn--1", "sutto-fn-1-1",
+            "sutto-fnref-1", "Sutto FNREF 1", "sutto-fnref-1--1",
+            "sutto-fnref-007", "sutto-fnref-007", "sutto-fnref-x", "sutto-fnref-x"
+        ]
+        let source = names.map { "# \($0)" }.joined(separator: "\n") + "\n\nBody[^n]\n\n[^n]: Note"
+        let document = MarkdownRenderer.render(source)
+        let ids = MarkdownRenderer.extractHeadingTargets(from: document.blocks).map(\.id)
+        #expect(ids == [
+            "sutto-fn", "sutto-fn--1", "sutto-fn--2", "sutto-fn-1-1", "sutto-fn-1-1-1",
+            "sutto-fnref-1", "sutto-fnref-1--1", "sutto-fnref-1-1-1",
+            "sutto-fnref-007", "sutto-fnref-007--1", "sutto-fnref-x", "sutto-fnref-x-1"
+        ])
+        let html = document.blocks.map(\.html).joined()
+        for id in ["sutto-fn-1", "sutto-fnref-1-1"] {
+            #expect(html.components(separatedBy: "id=\"\(id)\"").count == 2)
+        }
+        #expect(MarkdownRenderer.findHeadingTarget(matchingFragment: "#sutto-fn--2", in: source)?.lineStart == 2)
+
+        // A previously generated ID can be the first occurrence of a problematic base.
+        let generated = MarkdownRenderer.render("# sutto-fnref\n# sutto-fnref\n# sutto-fnref-1")
+        #expect(MarkdownRenderer.extractHeadingTargets(from: generated.blocks).map(\.id) == [
+            "sutto-fnref", "sutto-fnref-1", "sutto-fnref-1--1"
+        ])
+    }
+
+    @Test("Thousands of reserved-prefix duplicates have deterministic independent suffixes")
+    func manyFootnotePrefixHeadings() {
+        let text = String(repeating: "# sutto-fn\n# sutto-fnref-1\n", count: 1_025)
+        let expected = ["sutto-fn", "sutto-fnref-1"] + (1...1_024).flatMap {
+            ["sutto-fn--\($0)", "sutto-fnref-1--\($0)"]
+        }
+        for _ in 0..<2 {
+            let doc = MarkdownRenderer.render(text)
+            let ids = MarkdownRenderer.extractHeadingTargets(from: doc.blocks).map(\.id)
+            #expect(ids == expected)
+        }
+    }
+
+    @Test("A local heading edit can introduce and remove a footnote-prefix duplicate")
+    func editFootnotePrefixHeading() async throws {
+        for name in ["sutto-fn", "sutto-fnref-1"] {
+            let initial = "# \(name)\n\n## Edit\n\n```markmap\n# Tree\n```\n\n# \(name)"
+            let offset = (initial as NSString).range(of: "Edit").location
+            try await check(.init(initial: initial, edits: [
+                EditDelta(utf16Location: offset, utf16Length: 4, replacement: name, generation: 2),
+                EditDelta(utf16Location: offset, utf16Length: name.utf16.count, replacement: "Edit", generation: 3)
+            ]), local: true)
+        }
+    }
+
     @Test("Task offsets are relative to each container across CR, CRLF, LF and surrogate pairs")
     func taskPositions() throws {
         for newline in ["\r", "\r\n", "\n"] {
