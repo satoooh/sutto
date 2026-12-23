@@ -347,7 +347,8 @@ public enum MarkmapParser {
         }
 
         var totalNodes = 0
-        let rootNode = finalizeNode(rootBuilder, depth: 0, parentId: "", siblingIndex: 0, nodeCount: &totalNodes)
+        let rootNode = finalizeNode(rootBuilder, slug: normalizeTitleForID(rootBuilder.title),
+                                    depth: 0, parentId: "", siblingIndex: 0, nodeCount: &totalNodes)
         return MarkmapDocument(root: rootNode, options: options, nodeCount: totalNodes)
     }
 
@@ -361,13 +362,13 @@ public enum MarkmapParser {
 
     private static func finalizeNode(
         _ builder: NodeBuilder,
+        slug: String,
         depth: Int,
         parentId: String,
         siblingIndex: Int,
         nodeCount: inout Int
     ) -> MarkmapNode {
         nodeCount += 1
-        let slug = normalizeTitleForID(builder.title)
         let id = "\(parentId)/\(slug)#\(siblingIndex)"
 
         var seenByTitle: [String: Int] = [:]
@@ -378,7 +379,7 @@ public enum MarkmapParser {
             let occ = seenByTitle[childSlug, default: 0]
             seenByTitle[childSlug] = occ + 1
             finalizedChildren.append(
-                finalizeNode(child, depth: depth + 1, parentId: id, siblingIndex: occ, nodeCount: &nodeCount)
+                finalizeNode(child, slug: childSlug, depth: depth + 1, parentId: id, siblingIndex: occ, nodeCount: &nodeCount)
             )
         }
 
@@ -396,7 +397,7 @@ public enum MarkmapParser {
 
     private static func normalizeTitleForID(_ title: String) -> String {
         var out = ""
-        out.reserveCapacity(title.count)
+        out.reserveCapacity(title.utf8.count)
         var prevDash = false
         for scalar in title.lowercased().unicodeScalars {
             let v = scalar.value
@@ -545,6 +546,14 @@ public enum MarkmapParser {
     }
 
     private static func parseInline(_ raw: String) -> (title: String, tokens: [MarkmapInlineToken]) {
+        // Only an escape, code span, link/image or delimiter can split a label.
+        guard raw.utf8.contains(where: {
+            switch $0 {
+            case 0x5C, 0x60, 0x5B, 0x2A, 0x5F, 0x7E: return true
+            default: return false
+            }
+        }) else { return (raw, raw.isEmpty ? [] : [.text(raw)]) }
+
         let ns = raw as NSString
         let end = ns.length
         var tokens: [MarkmapInlineToken] = []
