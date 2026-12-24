@@ -46,6 +46,9 @@ public enum BlockDiffer {
     public static func diff(old: [RenderedBlock], new: [RenderedBlock]) -> BlockDiffPatch {
         let oldCount = old.count
         let newCount = new.count
+        if oldCount == newCount && sharesStorage(old, new) {
+            return BlockDiffPatch(hunks: [])
+        }
 
         var prefix = 0
         let maxPrefix = min(oldCount, newCount)
@@ -61,73 +64,104 @@ public enum BlockDiffer {
             suffix += 1
         }
 
-        let oldMidStart = prefix
-        let oldMidEnd = oldCount - suffix
-        let newMidStart = prefix
-        let newMidEnd = newCount - suffix
-
-        if oldMidStart == oldMidEnd && newMidStart == newMidEnd {
-            return BlockDiffPatch(hunks: [])
-        }
-
-        var buckets: [UInt64: [Int]] = [:]
-        buckets.reserveCapacity(max(0, oldMidEnd - oldMidStart))
-        for oi in oldMidStart..<oldMidEnd {
-            buckets[old[oi].contentHash, default: []].append(oi)
-        }
-
-        var anchors: [(oldIdx: Int, newIdx: Int)] = []
-        var oldCursor = oldMidStart
-        for ni in newMidStart..<newMidEnd {
-            let hash = new[ni].contentHash
-            if let candidates = buckets[hash],
-               let matchedOld = candidates.first(where: { $0 >= oldCursor && sameVisualContent(old[$0], new[ni]) })
-            {
-                anchors.append((matchedOld, ni))
-                oldCursor = matchedOld + 1
-            }
-        }
-
+        let oldEnd = oldCount - suffix
+        let newEnd = newCount - suffix
+        var oldStart = prefix
+        var newStart = prefix
         var hunks: [BlockEditHunk] = []
-        var curOld = oldMidStart
-        var curNew = newMidStart
 
-        for anchor in anchors {
-            if anchor.oldIdx > curOld || anchor.newIdx > curNew {
-                let inserted = (curNew..<anchor.newIdx).map { BlockPatchItem(block: new[$0]) }
-                hunks.append(
-                    BlockEditHunk(
-                        oldStart: curOld,
-                        deleteCount: anchor.oldIdx - curOld,
-                        inserted: inserted
-                    )
-                )
+        // Preserve aligned interior blocks before searching for moved content.
+        // Otherwise a renumbered heading can steal a later duplicate's match and
+        // cause the intervening paragraphs and maps to be removed and reinserted.
+        let overlap = min(oldEnd, newEnd) - prefix
+        for offset in 0..<overlap {
+            let oi = oldEnd - overlap + offset
+            let ni = newEnd - overlap + offset
+            guard sameVisualContent(old[oi], new[ni]) else { continue }
+            if oldStart < oi || newStart < ni {
+                appendChanges(old: old[oldStart..<oi], new: new[newStart..<ni], to: &hunks)
             }
-            curOld = anchor.oldIdx + 1
-            curNew = anchor.newIdx + 1
+            oldStart = oi + 1
+            newStart = ni + 1
         }
-
-        if oldMidEnd > curOld || newMidEnd > curNew {
-            let inserted = (curNew..<newMidEnd).map { BlockPatchItem(block: new[$0]) }
-            hunks.append(
-                BlockEditHunk(
-                    oldStart: curOld,
-                    deleteCount: oldMidEnd - curOld,
-                    inserted: inserted
-                )
-            )
+        if oldStart < oldEnd || newStart < newEnd {
+            appendChanges(old: old[oldStart..<oldEnd], new: new[newStart..<newEnd], to: &hunks)
         }
-
         return BlockDiffPatch(hunks: hunks)
     }
 
-    private static func sameVisualContent(_ a: RenderedBlock, _ b: RenderedBlock) -> Bool {
+    // Compare addresses only while both immutable buffers are alive. Independent
+    // arrays still need the exact byte and flag comparisons below.
+    private static func sharesStorage(_ a: [RenderedBlock], _ b: [RenderedBlock]) -> Bool {
+        a.withUnsafeBufferPointer { lhs in
+            b.withUnsafeBufferPointer { rhs in lhs.baseAddress == rhs.baseAddress }
+        }
+    }
+
+    // The C hash precedes tree embedding. Bucket identical fences by their
+    // final bytes to avoid probing every other absolute position in the gap.
+    private static func anchorHash(_ block: RenderedBlock) -> UInt64 {
+        guard block.hasMarkmap else { return block.contentHash }
+        var html = block.html
+        var hasher = Hasher()
+        html.withUTF8 { hasher.combine(bytes: UnsafeRawBufferPointer($0)) }
+        return UInt64(truncatingIfNeeded: hasher.finalize())
+    }
+
+    private static func appendChanges(
+        old: ArraySlice<RenderedBlock>, new: ArraySlice<RenderedBlock>, to hunks: inout [BlockEditHunk]
+    ) {
+        var oldStart = old.startIndex
+        var newStart = new.startIndex
+        func emit(untilOld oi: Int, new ni: Int) {
+            guard oldStart < oi || newStart < ni else { return }
+            hunks.append(BlockEditHunk(
+                oldStart: oldStart, deleteCount: oi - oldStart,
+                inserted: new[newStart..<ni].map(BlockPatchItem.init)
+            ))
+        }
+
+        if !old.isEmpty && !new.isEmpty && (old.count > 1 || new.count > 1) {
+            var candidates: [UInt64: [Int]] = [:]
+            candidates.reserveCapacity(old.count)
+            for i in old.indices.reversed() {
+                candidates[anchorHash(old[i]), default: []].append(i)
+            }
+            for ni in new.indices {
+                let key = anchorHash(new[ni])
+                while let i = candidates[key]?.last, i < oldStart {
+                    candidates[key]?.removeLast()
+                }
+                guard let oi = candidates[key]?.last(where: { sameVisualContent(old[$0], new[ni]) }) else { continue }
+                emit(untilOld: oi, new: ni)
+                oldStart = oi + 1
+                newStart = ni + 1
+            }
+        }
+        emit(untilOld: old.endIndex, new: new.endIndex)
+    }
+
+    static func sameVisualContent(_ a: RenderedBlock, _ b: RenderedBlock) -> Bool {
         a.contentHash == b.contentHash
             && a.kind == b.kind
             && a.hasMath == b.hasMath
             && a.hasMermaid == b.hasMermaid
             && a.hasAlert == b.hasAlert
+            && a.hasMedia == b.hasMedia
             && a.hasMarkmap == b.hasMarkmap
-            && a.html == b.html
+            && sameHTML(a.html, b.html)
+    }
+
+    // Swift String equality allows canonical equivalence. Compare the actual
+    // bytes and skip the scan for shared storage in unchanged preview blocks.
+    private static func sameHTML(_ a: String, _ b: String) -> Bool {
+        var lhs = a, rhs = b
+        return lhs.withUTF8 { left in
+            rhs.withUTF8 { right in
+                guard left.count == right.count else { return false }
+                guard let l = left.baseAddress, let r = right.baseAddress else { return left.isEmpty }
+                return l == r || memcmp(l, r, left.count) == 0
+            }
+        }
     }
 }

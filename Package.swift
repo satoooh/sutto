@@ -56,7 +56,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "SuttoBench",
-            dependencies: ["SuttoCore"],
+            dependencies: ["SuttoCore", "CMD4C"],
             path: "Sources/SuttoBench"
         ),
         .testTarget(

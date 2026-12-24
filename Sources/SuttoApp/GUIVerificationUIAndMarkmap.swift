@@ -551,6 +551,41 @@ extension BenchAndCaptureRunner {
             return text.contains("Sutto Markmap") && text.contains("PDF・印刷品質") && !text.contains("```markmap")
         }()
 
+        // An edit before a map moves source links without rebuilding the SVG.
+        let savedMap = await evalPreviewBool(wc, """
+            (() => {
+                const map = document.querySelector('.sutto-markmap-block');
+                const svg = map?.querySelector('svg.sutto-markmap-svg');
+                if (!svg || !map._suttoMarkmap) return false;
+                svg.dataset.beforeEdit = String(map._suttoMarkmap.treeData.root.utf16Start);
+                return true;
+            })()
+            """)
+        let insertAt = (embeddedDoc as NSString).range(of: "標準的").location
+        wc.textView.insertText("🌱", replacementRange: NSRange(location: insertAt, length: 0))
+        let movedMapOK = await waitUntil(attempts: 35, intervalMs: 90) {
+            await evalPreviewBool(wc, """
+                (() => {
+                    const map = document.querySelector('.sutto-markmap-block');
+                    const svg = map?.querySelector('svg.sutto-markmap-svg[data-before-edit]');
+                    if (!svg || !map._suttoMarkmap) return false;
+                    const tree = map._suttoMarkmap.treeData;
+                    return tree.root.utf16Start === Number(svg.dataset.beforeEdit) + 2
+                        && JSON.stringify(tree) === JSON.stringify(JSON.parse(map.dataset.markmapTree));
+                })()
+                """)
+        }
+
+        let unchangedOK = await evalPreviewBool(wc, """
+            (() => {
+                const api = window.__sutto;
+                const generation = api.isExtensionsIdle().generation;
+                const before = api.getMetrics().patchCount;
+                const result = api.applyPatch({ generation, isFullRefresh: false, patch: { hunks: [] } });
+                return !result.skipped && api.getMetrics().patchCount === before;
+            })()
+            """)
+
         let wholeDocMD = """
         # Sutto プロダクト戦略 2026
 
@@ -654,6 +689,8 @@ extension BenchAndCaptureRunner {
         let ok = toolbarShowOK
             && embeddedRenderedOK
             && embeddedInteractiveOK
+            && savedMap && movedMapOK
+            && unchangedOK
             && embeddedPDFOK
             && wholeDocRenderedOK
             && fullPreviewWidthOK
@@ -661,7 +698,7 @@ extension BenchAndCaptureRunner {
             && revertedToolbarOK
             && revertedDomOK
         if !ok {
-            fputs("SUTTO_MARKMAP_E2E_FAIL toolbar=\(toolbarShowOK) embedded=\(embeddedRenderedOK) interactive=\(embeddedInteractiveOK) embedded_pdf=\(embeddedPDFOK) wholedoc=\(wholeDocRenderedOK) full_preview_w=\(fullPreviewWidthOK) wholedoc_pdf=\(wholeDocPDFOK) rev_toolbar=\(revertedToolbarOK) rev_dom=\(revertedDomOK)\n", stderr)
+            fputs("SUTTO_MARKMAP_E2E_FAIL toolbar=\(toolbarShowOK) embedded=\(embeddedRenderedOK) interactive=\(embeddedInteractiveOK) moved=\(savedMap && movedMapOK) unchanged=\(unchangedOK) embedded_pdf=\(embeddedPDFOK) wholedoc=\(wholeDocRenderedOK) full_preview_w=\(fullPreviewWidthOK) wholedoc_pdf=\(wholeDocPDFOK) rev_toolbar=\(revertedToolbarOK) rev_dom=\(revertedDomOK)\n", stderr)
         }
         return ok
     }

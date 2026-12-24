@@ -1514,6 +1514,33 @@
     window.addEventListener('afterprint', restoreAfterPrintAll);
   }
 
+  // Layout and click handlers retain the original node objects. Update their
+  // absolute source positions in place, including children hidden by a fold.
+  function reuseEmbedded(previous, replacement, mapKey) {
+    var inst = previous._suttoMarkmap;
+    if (!inst || !activeInstances.has(inst) || inst.mode !== 'embedded' || inst.mapKey !== mapKey) return;
+    var raw = replacement.dataset.markmapTree;
+    if (!raw) return;
+    var tree;
+    try { tree = JSON.parse(raw); } catch (_) { return; }
+    function visualValue(key, value) {
+      return key === 'lineStart' || key === 'utf16Start' ? undefined : value;
+    }
+    if (JSON.stringify(inst.treeData, visualValue) !== JSON.stringify(tree, visualValue)) return;
+    function move(node, next) {
+      node.lineStart = next.lineStart;
+      node.utf16Start = next.utf16Start;
+      for (var i = 0; i < node.children.length; i++) move(node.children[i], next.children[i]);
+    }
+    move(inst.treeData.root, tree.root);
+    previous.dataset.markmapTree = raw;
+    previous.dataset.renderedMarkmapKey = raw;
+    // A fence can move out of a list or quote into a wider container.
+    var changedBlock = previous.closest('.sutto-block').dataset.hash !== replacement.closest('.sutto-block').dataset.hash;
+    replacement.replaceWith(previous);
+    if (changedBlock && !inst.hasUserPannedOrZoomed && !inst.printSavedState) inst.fitToView();
+  }
+
   function render(container, treeData, config) {
     ensurePrintListeners();
     pruneDisconnected();
@@ -1530,6 +1557,7 @@
 
   global.SuttoMarkmap = {
     render: render,
+    reuseEmbedded: reuseEmbedded,
     prepareAllForPrint: prepareAllForPrint,
     restoreAfterPrint: restoreAfterPrintAll,
     getWholeDocAspectRatio: getWholeDocAspectRatio,

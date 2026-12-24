@@ -39,7 +39,7 @@ public struct FrontmatterExtraction: Sendable, Equatable {
 /// Requires at least one valid top-level YAML `key:` entry so horizontal rules and Setext headings
 /// are never misclassified as frontmatter. Bounded to 64 KiB and 500 lines.
 public enum FrontmatterParser {
-    private static let maxFrontmatterBytes = 64 * 1024
+    static let maxFrontmatterBytes = 64 * 1024
     private static let maxFrontmatterLines = 500
 
     public static func extract(from markdown: String) -> FrontmatterExtraction? {

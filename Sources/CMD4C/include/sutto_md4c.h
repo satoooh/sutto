@@ -49,6 +49,8 @@ typedef struct {
     uint32_t utf16_end;
     uint64_t content_hash;
     uint32_t flags;
+    /* Distance to a preceding block with identical raw HTML, or zero. */
+    uint32_t html_backref;
     const char *html;
     size_t html_len;
 } SuttoRenderedBlock;

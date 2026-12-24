@@ -4,6 +4,18 @@ import Testing
 
 @Suite("Markmap Core: Parser, Renderer, Settings, Security, Highlighting, and Pipeline")
 struct MarkmapCoreTests {
+    @Test("Plain labels keep their original scalars, empty task tokens and duplicate sibling IDs")
+    func plainLabels() {
+        let label = "🌙 か\u{3099} & 漢字"
+        let document = MarkmapParser.parse("# A\n- \(label)\n- \(label)\n- [ ] \n- **A**\n- a")
+        let children = document.root.children
+        #expect(children.map(\.id) == ["/a#0/🌙-か\u{3099}-漢字#0", "/a#0/🌙-か\u{3099}-漢字#1",
+                                       "/a#0/node#0", "/a#0/a#0", "/a#0/a#1"])
+        #expect(children.first?.tokens == [.text(label)])
+        #expect(children.first?.title.utf8.elementsEqual(label.utf8) == true)
+        #expect(children.first(where: { $0.checked == false })?.tokens.isEmpty == true)
+    }
+
     @Test("MarkmapParser builds single-root vs synthetic-root trees across headings, Setext, nested lists, tasks, and paragraphs")
     func hierarchyAndRootNormalization() {
         let singleRootMD = """
